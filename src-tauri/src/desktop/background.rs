@@ -465,9 +465,17 @@ pub fn spawn_startup_scan(db: Arc<Db>) {
                     "startup",
                     true,
                     started.elapsed().as_millis() as u64,
+                    // 跳过数要说出来：用户删过号、客户端还留着登录态时，
+                    // 这一行是他唯一能看到「为什么列表里没有它」的依据
                     format!(
-                        "启动自动扫描：{} 个账号（新增 {}）",
-                        report.scanned, report.added
+                        "启动自动扫描：{} 个账号（新增 {}{}）",
+                        report.scanned,
+                        report.added,
+                        if report.skipped > 0 {
+                            format!("，跳过 {} 个已从账号库删除", report.skipped)
+                        } else {
+                            String::new()
+                        }
                     ),
                 );
                 // 扫描完通知界面重拉列表与「当前登录」

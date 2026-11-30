@@ -27,6 +27,8 @@ use serde_json::json;
 /// 失败只记账不中断扫描：收编是扫描的**附加**收益，不能让一条读不出来的端
 /// 把其它平台的扫描结果一起带掉。
 pub fn adopt_codebuddy(db: &Db, roots: &Roots, report: &mut ScanReport) {
+    // 收编也是「自动收录」：用户删掉的号不能因为端上还登着就被悄悄收回来
+    let erased = repo::tombstones(db).unwrap_or_default();
     for target in [Target::Software, Target::IdeaPlugin] {
         let Some(end) = codebuddy::current_login(roots, target) else {
             continue;
@@ -36,6 +38,10 @@ pub fn adopt_codebuddy(db: &Db, roots: &Roots, report: &mut ScanReport) {
             continue;
         }
         let iid = format!("workbuddy:{}", end.uid);
+        if erased.contains(&iid) {
+            report.skipped += 1;
+            continue;
+        }
         match repo::identity(db, &iid) {
             Ok(Some(_)) => continue,
             Ok(None) => {}

@@ -323,7 +323,9 @@ export function AddAccountDialog({
           ? `已保存「${reauthTarget.name}」的客户端登录与凭据`
           : `这次客户端登录的不是「${reauthTarget.name}」，已保存当前登录账号`);
       } else {
-        toast(`扫描完成：${report.scanned} 个账号（新增 ${report.added}）`);
+        // 跳过的是「用户删过、客户端还留着登录态」的号：说清楚，免得他以为没删干净
+        const skipped = report.skipped > 0 ? `，跳过 ${report.skipped} 个已删除账号` : '';
+        toast(`扫描完成：${report.scanned} 个账号（新增 ${report.added}${skipped}）`);
       }
       onScanned();
       onClose();

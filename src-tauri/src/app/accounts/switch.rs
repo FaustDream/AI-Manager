@@ -12,7 +12,7 @@ use crate::app::clients::Roots;
 use crate::app::db::Db;
 use crate::app::error::{AppError, ErrorKind, Result};
 use crate::app::log;
-use crate::app::{process, providers};
+use crate::app::providers;
 use serde::Serialize;
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -173,12 +173,16 @@ pub fn switch(db: &Db, roots: &Roots, iid: &str) -> Result<SwitchResult> {
     // 切完把客户端以新账号打开：**exe 也要按版本取**，只拿平台前缀会开成国内版。
     // 启动失败不算切换失败，只落日志。
     let started_client = start_client(key);
-    if started_client {
+    if let Some(outcome) = &started_client {
         message.push_str(if closed {
             "，客户端已重新启动"
         } else {
             "，已打开客户端"
         });
+        // 进程在 ≠ 用户看得见：窗口没到前台要说明，别让用户对着桌面发呆
+        if !outcome.window {
+            message.push_str("（窗口未出现，可能在托盘）");
+        }
     }
 
     // 收尾必须写清「现在停在什么状态」：切完到底登录了谁，出问题时这是第一手信息
@@ -187,7 +191,7 @@ pub fn switch(db: &Db, roots: &Roots, iid: &str) -> Result<SwitchResult> {
             .reason("已完成")
             .evidence(format!(
                 "当前登录={subject} | 客户端={} | 原账号={}",
-                if started_client {
+                if started_client.is_some() {
                     "已启动"
                 } else {
                     "未启动"
@@ -246,25 +250,21 @@ pub fn switch_codebuddy(db: &Db, roots: &Roots, iid: &str, target: &str) -> Resu
 }
 
 /// 拉起客户端（切换前关过、或切换完该以新账号进入）。
-/// 找不到 exe 或启动失败都只落日志，不影响「登录态已经切好」这个结论。
-fn start_client(key: &str) -> bool {
-    let Some(exe) = super::add::client_exe(key) else {
-        crate::app::log::log(
-            crate::app::log::Level::Warn,
-            "accounts",
-            format!("没找到 {key} 的客户端安装位置，请手动打开"),
-        );
-        return false;
-    };
-    match process::start_detached(&exe) {
-        Ok(()) => true,
+/// 启动失败只落日志，不影响「登录态已经切好」这个结论。
+///
+/// 走 `add::launch_client`：它会确认窗口真的出现，并把卡死在启动阶段的进程清掉
+/// 再换一条路重开——切换后「客户端没反应」最常见的原因就是那一个卡死的进程
+/// 占着单实例锁（用户自己双击也进不去）。
+fn start_client(key: &str) -> Option<super::add::LaunchOutcome> {
+    match super::add::launch_client(key) {
+        Ok(outcome) => Some(outcome),
         Err(e) => {
             crate::app::log::log(
                 crate::app::log::Level::Warn,
                 "accounts",
                 format!("启动客户端失败：{}", e.message),
             );
-            false
+            None
         }
     }
 }

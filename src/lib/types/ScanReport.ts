@@ -10,6 +10,11 @@ scanned: number,
  */
 added: number, 
 /**
+ * 跳过的条数：客户端还留着登录态、但用户已经从账号库删掉的号。
+ * 不回写、不提示成错误——这是尊重用户删除，不是扫描失败。
+ */
+skipped: number, 
+/**
  * 每个平台的明细：平台标签 → 条数
  */
 by_platform: { [key: string]: number }, errors: Array<string>, };

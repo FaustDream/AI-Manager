@@ -1065,6 +1065,15 @@ pub(crate) fn save(
             format!("清理失败标记失败：{}", e.message),
         );
     }
+    // 用户显式登录 = 明确要把这个号加回来，删过的墓碑到此为止。
+    // 自动扫描不会走这条路，所以「删了又回来」不会再发生。
+    if let Err(e) = repo::clear_tombstone(db, &iid) {
+        crate::app::log::log(
+            crate::app::log::Level::Warn,
+            "accounts",
+            format!("清理已删除账号标记失败：{}", e.message),
+        );
+    }
     Ok(LoginOutcome {
         ok: true,
         // 「重新授权」不该说成「已添加」：同一个 iid 是覆盖凭据，不是新增账号

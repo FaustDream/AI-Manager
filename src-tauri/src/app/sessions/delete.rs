@@ -117,7 +117,7 @@ fn restart_clients(closed: &[String], warnings: &mut Vec<String>) {
     for platform in closed {
         match client_exe(platform) {
             Some(exe) if exe.exists() => match start_detached(&exe) {
-                Ok(()) => {
+                Ok(_) => {
                     // 起来 ≠ 活着：等进程真的出现在列表里，否则「重启」只是自欺欺人
                     let names = crate::app::accounts::add::client_process_names(platform);
                     let refs: Vec<&str> = names.iter().map(String::as_str).collect();

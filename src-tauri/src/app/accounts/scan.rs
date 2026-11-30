@@ -21,6 +21,10 @@ pub struct ScanReport {
     /// 新增的字段
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub added: usize,
+    /// 跳过的条数：客户端还留着登录态、但用户已经从账号库删掉的号。
+    /// 不回写、不提示成错误——这是尊重用户删除，不是扫描失败。
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub skipped: usize,
     /// 每个平台的明细：平台标签 → 条数
     pub by_platform: std::collections::BTreeMap<String, usize>,
     pub errors: Vec<String>,
@@ -50,12 +54,33 @@ fn scan_providers(db: &Db, providers: Vec<Box<dyn providers::Provider>>) -> Resu
     let mut report = ScanReport::default();
     let known: std::collections::HashSet<String> =
         repo::list(db)?.into_iter().map(|v| v.iid).collect();
+    // 墓碑一次读全：扫到的每个号都要比一次，逐条查库没必要。
+    // 读失败就当作没有墓碑——扫描本身不该因为这张表挂掉。
+    let erased = repo::tombstones(db).unwrap_or_else(|e| {
+        crate::app::log::log(
+            crate::app::log::Level::Warn,
+            "accounts",
+            format!(
+                "读取已删除账号标记失败，本次扫描按未删除处理：{}",
+                e.message
+            ),
+        );
+        std::collections::HashSet::new()
+    });
 
     for provider in providers {
         let label = provider.label();
         let mut added = 0usize;
+        let mut skipped = 0usize;
         let count = provider.scan(&mut |scanned| {
-            let is_new = !known.contains(&scanned.identity.iid);
+            let iid = &scanned.identity.iid;
+            if erased.contains(iid) {
+                // 用户删过这个号，客户端还留着登录态：不写库、不报错。
+                // 要恢复只有一条路——用户自己重新登录（那条路会清墓碑）。
+                skipped += 1;
+                return Ok(());
+            }
+            let is_new = !known.contains(iid);
             persist(db, scanned, provider.as_ref())?;
             if is_new {
                 added += 1;
@@ -67,6 +92,7 @@ fn scan_providers(db: &Db, providers: Vec<Box<dyn providers::Provider>>) -> Resu
                 *report.by_platform.entry(label.to_string()).or_insert(0) += count;
                 report.scanned += count;
                 report.added += added;
+                report.skipped += skipped;
             }
             // 单个平台失败不拖垮整次扫描：其他平台照常入库，错误汇总给界面
             Err(e) => report.errors.push(format!("{label}：{}", e.message)),
@@ -433,6 +459,58 @@ mod tests {
         let cred =
             Credential::parse(&repo::secret_of(&db, "workbuddy:u1").unwrap().unwrap()).unwrap();
         assert_eq!(cred.token, "new");
+    }
+
+    /// 回归（真实机实测）：删掉 WorkBuddy 国际版账号后，启动扫描又把它收回来，
+    /// 用户看到的是「凭据没删干净」。
+    ///
+    /// 根因：删除只动本机记录（客户端登录态要留给用户自己用），客户端那份票据
+    /// 还在，扫描照样读得到。所以删除必须留墓碑，扫描看墓碑跳过；
+    /// 只有用户自己重新登录（显式添加）才清掉它。
+    #[test]
+    fn deleted_account_is_not_resurrected_by_scan() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = Db::open_at(&dir.path().join("app.db")).unwrap();
+        let auth = dir.path().join("auth");
+        std::fs::create_dir_all(&auth).unwrap();
+        // 客户端写的就是这份 `.info`：明文字段原样可读，不需要走客户端加密
+        let ticket = serde_json::json!({
+            "auth": {"accessToken": "tk-intl", "refreshToken": "rt-intl", "expiresAt": 4102444800000i64},
+            "account": {"uid": "u-intl", "nickname": "935411629@qq.com"},
+        });
+        std::fs::write(
+            auth.join("workbuddy-desktop-ai.info"),
+            serde_json::to_vec(&ticket).unwrap(),
+        )
+        .unwrap();
+
+        let provider = || -> Vec<Box<dyn providers::Provider>> {
+            vec![Box::new(providers::WorkBuddyProvider::at(
+                true,
+                auth.clone(),
+                dir.path().join("client"),
+                dir.path().join("profiles"),
+            ))]
+        };
+        const IID: &str = "workbuddy:u-intl@intl";
+
+        let first = scan_providers(&db, provider()).unwrap();
+        assert_eq!(first.added, 1, "{:?}", first.errors);
+        assert_eq!(first.skipped, 0);
+
+        assert!(repo::delete(&db, IID).unwrap(), "删除应命中这一行");
+
+        let second = scan_providers(&db, provider()).unwrap();
+        assert_eq!(second.added, 0, "删掉的号不能被自动扫描收回来");
+        assert_eq!(second.skipped, 1, "跳过数要能让界面/日志说清原因");
+        assert!(repo::identity(&db, IID).unwrap().is_none());
+
+        // 用户自己重新登录（显式添加会清墓碑）→ 扫描恢复收录
+        assert!(repo::clear_tombstone(&db, IID).unwrap());
+        let third = scan_providers(&db, provider()).unwrap();
+        assert_eq!(third.added, 1, "显式登录后必须能被重新收录");
+        assert_eq!(third.skipped, 0);
+        assert!(repo::identity(&db, IID).unwrap().is_some());
     }
 
     /// 真实机验证：`cargo test --lib scan_all_real -- --ignored --nocapture`

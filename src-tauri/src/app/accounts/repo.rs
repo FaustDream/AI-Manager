@@ -362,9 +362,45 @@ fn secret_on(conn: &rusqlite::Connection, iid: &str) -> Result<Option<Vec<u8>>> 
     }
 }
 
+/// 从账号库移除，并**留下墓碑**。
+///
+/// 删除只动本机记录、不动客户端登录态（用户还要用客户端），所以客户端那份票据
+/// 下次扫描照样能被读到。没有墓碑就是「删了又回来」：用户点一次删除，下次启动
+/// 扫描又把它收回来，看起来像没删干净。墓碑只在用户**重新登录**这个号时清掉
+/// （`login::save` / 添加账号流程），自动扫描永远不越权恢复。
 pub fn delete(db: &Db, iid: &str) -> Result<bool> {
+    let now = crate::app::timeutil::now_ms();
     db.write(|conn| {
-        let affected = conn.execute("DELETE FROM accounts WHERE iid = ?1", [iid])?;
+        let tx = conn.unchecked_transaction()?;
+        let affected = tx.execute("DELETE FROM accounts WHERE iid = ?1", [iid])?;
+        if affected > 0 {
+            tx.execute(
+                "INSERT OR REPLACE INTO account_tombstones (iid, deleted_at) VALUES (?1, ?2)",
+                rusqlite::params![iid, now],
+            )?;
+        }
+        tx.commit()?;
+        Ok(affected > 0)
+    })
+}
+
+/// 全部墓碑的 iid。扫描用它跳过「用户已经删掉、客户端还留着登录态」的账号。
+pub fn tombstones(db: &Db) -> Result<std::collections::HashSet<String>> {
+    db.read(|conn| {
+        let mut stmt = conn.prepare("SELECT iid FROM account_tombstones")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = std::collections::HashSet::new();
+        for row in rows {
+            out.insert(row?);
+        }
+        Ok(out)
+    })
+}
+
+/// 清掉墓碑：用户显式把这个号加了回来（重新授权 / 重新登录）。
+pub fn clear_tombstone(db: &Db, iid: &str) -> Result<bool> {
+    db.write(|conn| {
+        let affected = conn.execute("DELETE FROM account_tombstones WHERE iid = ?1", [iid])?;
         Ok(affected > 0)
     })
 }
@@ -484,5 +520,21 @@ mod tests {
         upsert_identity(&db, &identity("a:1", "A"), 1).unwrap();
         assert!(delete(&db, "a:1").unwrap());
         assert!(!delete(&db, "a:1").unwrap());
+    }
+
+    /// 删除要留墓碑：客户端登录态没动，下次扫描必须靠它把这一行挡住。
+    #[test]
+    fn delete_records_a_tombstone_that_explicit_login_can_clear() {
+        let (_dir, db) = setup();
+        upsert_identity(&db, &identity("workbuddy:u1@intl", "国际版"), 1).unwrap();
+        assert!(delete(&db, "workbuddy:u1@intl").unwrap());
+
+        assert!(tombstones(&db).unwrap().contains("workbuddy:u1@intl"));
+        assert!(!tombstones(&db).unwrap().contains("workbuddy:u1"));
+
+        assert!(clear_tombstone(&db, "workbuddy:u1@intl").unwrap());
+        assert!(tombstones(&db).unwrap().is_empty());
+        // 再清一次没有这个键了：界面不该以为清掉了什么
+        assert!(!clear_tombstone(&db, "workbuddy:u1@intl").unwrap());
     }
 }

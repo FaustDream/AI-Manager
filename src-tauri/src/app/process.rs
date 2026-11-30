@@ -9,11 +9,18 @@
 //!     （这是历史上反复重启的根因之一）。
 //!   - **单实例句柄持有到进程退出**（AGENTS §6）：不手工 CloseHandle，
 //!     否则互斥体可能提前释放，第二次启动就能进来。
+//!
+//! 另有一条实测教训：GUI 客户端（Electron 系）偶尔会卡死在启动最早期——进程活着、
+//! 窗口永远不出现、连一个子进程都没 fork 出来，而它还占着客户端的单实例锁，
+//! 用户随后自己双击也进不去。所以「启动」必须能给出 pid（`start_detached`），
+//! 并且提供回收手段（`kill_pid`）与备用启动路径（`open_via_shell`）。
 
 use crate::app::error::{AppError, ErrorKind, Result};
 use std::path::{Path, PathBuf};
 use windows::core::HSTRING;
-use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
+use windows::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, WAIT_TIMEOUT,
+};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
@@ -21,9 +28,10 @@ use windows::Win32::System::Registry::{
     RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, KEY_READ,
 };
 use windows::Win32::System::Threading::{
-    CreateMutexW, CreateProcessW, OpenProcess, TerminateProcess, CREATE_NO_WINDOW,
-    CREATE_UNICODE_ENVIRONMENT, DETACHED_PROCESS, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION,
-    PROCESS_TERMINATE, STARTF_USESHOWWINDOW, STARTUPINFOW,
+    CreateMutexW, CreateProcessW, OpenProcess, TerminateProcess, WaitForSingleObject,
+    CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, DETACHED_PROCESS, PROCESS_CREATION_FLAGS,
+    PROCESS_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, STARTF_USESHOWWINDOW,
+    STARTUPINFOW,
 };
 
 /// 给定进程名（如 `WorkBuddy.exe`）是否正在运行。比较时不区分大小写。
@@ -92,25 +100,103 @@ pub fn kill_by_name(name: &str) -> Result<usize> {
     Ok(killed)
 }
 
-/// 正常启动一个 GUI 程序（客户端）。**不能用 SW_HIDE**：
+/// 正常启动一个 GUI 程序（客户端），返回子进程 pid。**不能用 SW_HIDE**：
 /// 窗口出来就是隐藏的，用户以为没启动。
-/// 走 `DETACHED_PROCESS`：客户端不继承本进程的控制台，关终端不会连累它。
-pub fn start_detached(exe: &Path) -> Result<()> {
-    spawn(exe, false)
+///
+/// 返回 pid 是为了能回收「卡死在启动最早期」的那个进程：Electron 客户端偶发
+/// 只挂一个主线程、不 fork 任何子进程、永不建窗口，还占着单实例锁。没有 pid
+/// 就只能把用户丢在「客户端起不来，去任务管理器自己杀」的状态里。
+pub fn start_detached(exe: &Path) -> Result<u32> {
+    spawn_pid(exe, &[], false)
+}
+
+/// 用系统外壳（等同用户双击）启动一个已经存在的程序。
+///
+/// 这条路径不继承我们的控制台、环境块与工作目录：Electron 客户端在启动最早期
+/// 会 `AttachConsole(父进程)` 找控制台，父进程有控制台时它会挂在那里等输入，
+/// 永远进不到主界面（实测 ZCode：进程活着、一个子进程都没有、没有窗口）。
+/// 出问题时先走一次这条「和用户手动打开完全一样」的路。
+pub fn open_via_shell(exe: &Path) -> bool {
+    if !exe.is_file() {
+        return false;
+    }
+    shell_open(&exe.to_string_lossy())
 }
 
 /// 用系统默认程序打开一个 URL（浏览器登录页）。
 /// 走 ShellExecuteW：不产生控制台窗口，浏览器由 shell 拉起、不挂在我们的进程树上。
 pub fn open_url(url: &str) -> bool {
-    use windows::core::HSTRING;
+    shell_open(url)
+}
+
+fn shell_open(target: &str) -> bool {
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
     let verb = HSTRING::from("open");
-    let file = HSTRING::from(url);
+    let file = HSTRING::from(target);
     let result = unsafe { ShellExecuteW(None, &verb, &file, None, None, SW_SHOWNORMAL) };
     // 返回值 > 32 才算成功（历史约定：它不是句柄）
     result.0 as usize > 32
+}
+
+/// 只杀指定 pid（**不按进程名扫**）：清理我们刚拉起来却卡死的那个进程用。
+/// 返回它是否真的被结束。
+pub fn kill_pid(pid: u32) -> bool {
+    unsafe {
+        let Ok(handle) = OpenProcess(PROCESS_TERMINATE, false, pid) else {
+            return false;
+        };
+        let ok = TerminateProcess(handle, 1).is_ok();
+        let _ = CloseHandle(handle);
+        ok
+    }
+}
+
+/// 这个 pid 还在不在。判断「启动后有没有活着」用它，比按名字扫更准。
+pub fn pid_running(pid: u32) -> bool {
+    unsafe {
+        let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else {
+            return false;
+        };
+        // 已退出/正在退出都算不在；句柄可等待说明还活着
+        let alive = WaitForSingleObject(handle, 0) == WAIT_TIMEOUT;
+        let _ = CloseHandle(handle);
+        alive
+    }
+}
+
+/// pid 有没有子进程。
+///
+/// 用来分辨「还在启动」和「卡死」：Electron 主进程起来后一秒内一定 fork 出
+/// crashpad / GPU / utility 子进程。窗口没出现又没有任何子进程 = 卡死。
+///
+/// 判据只对 **GUI 子系统** 客户端成立：控制台程序即使带 `CREATE_NO_WINDOW`，
+/// 系统也会给它配一个 conhost.exe 子进程，看起来「有子进程」。
+pub fn has_children(pid: u32) -> bool {
+    let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+        return false;
+    };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut found = false;
+    unsafe {
+        if Process32FirstW(snapshot, &mut entry).is_ok() {
+            loop {
+                if entry.th32ParentProcessID == pid {
+                    found = true;
+                    break;
+                }
+                if Process32NextW(snapshot, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snapshot);
+    }
+    found
 }
 
 /// 读注册表原始值。字符串型用 `reg_read_string`，DWORD 用 `reg_read_dword`。
@@ -168,10 +254,6 @@ pub(crate) fn reg_read_dword(root: HKEY, subkey: &str, name: &str) -> Option<u32
     Some(u32::from_le_bytes(bytes))
 }
 
-fn spawn(exe: &Path, hidden: bool) -> Result<()> {
-    spawn_with_args(exe, &[], hidden)
-}
-
 /// 把裸程序名（如 `explorer.exe`）解析成绝对路径后再预检。
 ///
 /// `Path::exists` 只认当前工作目录，而 CreateProcessW 对裸名会按
@@ -214,6 +296,11 @@ fn resolve_bare_exe(exe: &Path) -> Result<PathBuf> {
 /// 被启动的客户端会以 Node 模式跑一遍就退出（退出码 0、没有窗口），
 /// 表现就是「客户端关了再也起不来」。这几个变量在这里剥掉。
 pub fn spawn_with_args(exe: &Path, args: &[&str], hidden: bool) -> Result<()> {
+    spawn_pid(exe, args, hidden).map(|_| ())
+}
+
+/// 同 `spawn_with_args`，但把子进程 pid 交出去（回收卡死进程要用）。
+pub fn spawn_pid(exe: &Path, args: &[&str], hidden: bool) -> Result<u32> {
     let exe = &resolve_bare_exe(exe)?;
     let path = HSTRING::from(exe.to_string_lossy().as_ref());
     let mut command_line = build_command_line(exe, args);
@@ -265,8 +352,8 @@ pub fn spawn_with_args(exe: &Path, args: &[&str], hidden: bool) -> Result<()> {
         // 进程/线程句柄与后续无关，可以关；互斥体句柄不能关（见 SingleInstance）
         let _ = CloseHandle(info.hProcess);
         let _ = CloseHandle(info.hThread);
+        Ok(info.dwProcessId)
     }
-    Ok(())
 }
 
 /// 启动外部进程用的基础创建标志。单抽出来是为了能测——标志拼错只会在真机上表现为
@@ -472,5 +559,56 @@ mod tests {
     fn hidden_spawn_suppresses_console() {
         assert!(base_flags(true).contains(CREATE_NO_WINDOW));
         assert!(!base_flags(true).contains(DETACHED_PROCESS));
+    }
+
+    /// 启动后必须能拿到 pid，并且能只结束这一个进程。
+    ///
+    /// 这是「客户端卡死在启动阶段」唯一可行的回收手段：按进程名杀会连用户
+    /// 自己开着的客户端一起杀掉，只有 pid 是精确的。
+    #[test]
+    fn spawned_process_reports_its_pid_and_can_be_killed() {
+        let pid = spawn_pid(Path::new("ping.exe"), &["-n", "30", "127.0.0.1"], true)
+            .expect("应能启动 ping.exe");
+        assert!(pid_running(pid), "刚启动的进程应该还活着");
+
+        assert!(kill_pid(pid), "应能结束自己拉起的进程");
+        let mut gone = false;
+        for _ in 0..50 {
+            if !pid_running(pid) {
+                gone = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(gone, "被结束的进程不应继续存活");
+    }
+
+    /// 「有没有子进程」是分辨「还在启动」与「卡死」的判据：
+    /// Electron 主进程起来后一定会 fork 出子进程，一个都没有就是卡住了。
+    #[test]
+    fn child_processes_are_detected() {
+        let pid = spawn_pid(
+            Path::new("cmd.exe"),
+            &["/c", "ping", "-n", "4", "127.0.0.1"],
+            true,
+        )
+        .expect("应能启动 cmd.exe");
+        let mut has_child = false;
+        for _ in 0..100 {
+            if has_children(pid) {
+                has_child = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let _ = kill_pid(pid);
+        assert!(has_child, "cmd /c 应该 fork 出 ping 子进程");
+    }
+
+    /// 备用启动路径：不存在的程序要如实返回失败，不能假装成功。
+    #[test]
+    fn shell_launch_fails_for_missing_file() {
+        let missing = std::env::temp_dir().join("definitely-missing-shell-42.exe");
+        assert!(!open_via_shell(&missing));
     }
 }

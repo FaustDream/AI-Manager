@@ -92,59 +92,138 @@ pub fn prepare(platform: &str) -> Result<AddOutcome> {
         _ => unreachable!(),
     }
 
-    // 3) 启动、确认进程起来、再把窗口叫到前台
-    let mut last_error = String::new();
-    for attempt in 1..=2 {
-        match process::start_detached(&exe) {
-            Ok(()) => {}
-            Err(e) => {
-                last_error = e.message;
-                continue;
+    // 3) 启动、确认真的进到主界面（卡死会被清掉并换一条启动路径）
+    let outcome = launch_client(platform)?;
+    crate::app::log::log(
+        crate::app::log::Level::Info,
+        "accounts",
+        format!(
+            "添加账号：{label} 客户端已启动（窗口{}）",
+            if outcome.window {
+                "已到前台"
+            } else {
+                "未出现，可能在托盘"
             }
-        }
-        // Electron 起来要几秒；先等进程，再等窗口
-        if !wait_until_running(platform, 40) {
-            last_error = format!("{} 启动后没有出现在进程列表里", exe.display());
-            crate::app::log::log(
-                crate::app::log::Level::Warn,
-                "accounts",
-                format!("添加账号：{label} 第 {attempt} 次启动没起来，重试"),
-            );
-            continue;
-        }
-        // 进程在 ≠ 用户看得见：客户端可能直接收进托盘，或者窗口开在别的窗口后面。
-        // 这里主动把主窗口叫到前台，叫不出来就在结果里说清楚，别假装成功。
-        let window = wait_for_window(platform, 60);
-        crate::app::log::log(
-            crate::app::log::Level::Info,
-            "accounts",
-            format!(
-                "添加账号：{label} 客户端已启动（第 {attempt} 次，窗口{}）",
-                if window {
-                    "已到前台"
-                } else {
-                    "未出现，可能在托盘"
-                }
-            ),
-        );
-        return Ok(AddOutcome {
-            platform: platform.to_string(),
-            label,
-            exe: exe.display().to_string(),
-            restarted: true,
-            window,
+        ),
+    );
+    Ok(AddOutcome {
+        platform: platform.to_string(),
+        label,
+        exe: exe.display().to_string(),
+        restarted: true,
+        window: outcome.window,
+    })
+}
+
+/// 客户端启动结果。**进程在**是 `Ok` 的前提；`window=false` 表示窗口没到前台（多半在托盘）。
+#[derive(Debug, Clone, Copy)]
+pub struct LaunchOutcome {
+    pub window: bool,
+}
+
+/// 启动客户端，并确认它**真的进到了主界面**。
+///
+/// `CreateProcessW` 返回成功只说明进程被创建，不代表客户端起来了。实测 ZCode 会偶发
+/// 卡死在启动最早期：进程活着、窗口永远不出现、连一个子进程都没 fork 出来，
+/// 而卡死的那个进程还占着 Electron 的单实例锁——用户随后自己双击也进不去。
+/// 所以这里分三步：
+///   1. 常规启动，等窗口；
+///   2. 没有窗口：有子进程 = 还在启动（再等一轮）；一个子进程都没有 = 卡死；
+///   3. 卡死就结束**刚拉起的这个 pid**（不按名字扫，免得误杀用户自己开的客户端），
+///      改用系统外壳重开一次——与用户双击完全同一条路径，不继承我们的控制台与工作目录。
+pub fn launch_client(platform: &str) -> Result<LaunchOutcome> {
+    let exe = client_exe(platform).ok_or_else(|| {
+        AppError::new(
+            ErrorKind::Io,
+            "没有找到客户端安装位置，请先安装并打开一次客户端",
+        )
+    })?;
+    let label = crate::app::providers::for_platform(platform)
+        .map(|provider| provider.label().to_string())
+        .unwrap_or_else(|| platform.to_string());
+
+    // 已经在跑就别再拉一个：Electron 会用单实例锁把新进程吞掉再退出，
+    // 这里多拉两次只是白折腾（还会让「窗口没出现」的判断失真）。
+    if process::process_running(process_names(platform)) {
+        return Ok(LaunchOutcome {
+            window: wait_for_window(platform, 25),
         });
     }
 
-    // 登录态已经清掉，客户端却没起来：至少把路径给用户，让他手动双击
-    Err(AppError::new(
-        ErrorKind::Io,
-        format!(
-            "{label} 没能自动打开：{last_error}\n\
-             请手动双击 {} 打开客户端完成登录。",
-            exe.display()
+    match process::start_detached(&exe) {
+        Ok(pid) => {
+            if wait_for_window(platform, 60) {
+                return Ok(LaunchOutcome { window: true });
+            }
+            if process::has_children(pid) {
+                // 子进程已经 fork 出来：还在启动（冷启动 + 杀软扫描可以很慢），
+                // 再给一轮时间；还是没有窗口就如实说「可能在托盘」，不要杀它
+                if wait_for_window(platform, 60) {
+                    return Ok(LaunchOutcome { window: true });
+                }
+                crate::app::log::log(
+                    crate::app::log::Level::Warn,
+                    "accounts",
+                    format!("{label} 的子进程已在运行，但主窗口没出现（可能在托盘）"),
+                );
+                return Ok(LaunchOutcome { window: false });
+            }
+            if process::pid_running(pid) {
+                let killed = process::kill_pid(pid);
+                crate::app::log::log(
+                    crate::app::log::Level::Warn,
+                    "accounts",
+                    format!(
+                        "{label} 启动后卡住（无窗口、无子进程），{}改用系统外壳重新打开",
+                        if killed {
+                            format!("已结束 pid {pid}，")
+                        } else {
+                            format!("结束 pid {pid} 失败，")
+                        }
+                    ),
+                );
+                wait_pid_gone(pid, 25);
+            }
+        }
+        Err(e) => crate::app::log::log(
+            crate::app::log::Level::Warn,
+            "accounts",
+            format!("{label} 常规启动失败：{}", e.message),
         ),
-    ))
+    }
+
+    // 备用路径：系统外壳（等同双击）。控制台、环境块、工作目录都不继承
+    if !process::open_via_shell(&exe) {
+        return Err(AppError::new(
+            ErrorKind::Io,
+            format!(
+                "{label} 没能打开：系统外壳也拒绝启动 {}\n请手动双击打开。",
+                exe.display()
+            ),
+        ));
+    }
+    let window = wait_for_window(platform, 60);
+    if !process::process_running(process_names(platform)) {
+        return Err(AppError::new(
+            ErrorKind::Io,
+            format!(
+                "{label} 启动后没有出现在进程列表里\n\
+                 请手动双击 {} 打开客户端。",
+                exe.display()
+            ),
+        ));
+    }
+    Ok(LaunchOutcome { window })
+}
+
+/// 等指定 pid 真正退出（单实例锁要等句柄回收才放）。
+fn wait_pid_gone(pid: u32, rounds: usize) {
+    for _ in 0..rounds {
+        if !process::pid_running(pid) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(80));
+    }
 }
 
 pub fn finish(db: &crate::app::db::Db, platform: &str) -> Result<super::ScanReport> {
@@ -156,11 +235,22 @@ pub fn finish(db: &crate::app::db::Db, platform: &str) -> Result<super::ScanRepo
     }
     let provider = crate::app::providers::for_platform(platform)
         .ok_or_else(|| AppError::new(ErrorKind::Unsupported, "不是已知平台"))?;
-    if provider.current_id().is_none() {
+    let Some(current) = provider.current_id() else {
         return Err(AppError::new(
             ErrorKind::SessionStateMissing,
             "客户端尚未完成登录，请登录后再刷新凭据",
         ));
+    };
+    // 用户在客户端里登录完再点「扫描」= 显式添加：这个号如果以前被删过，
+    // 现在是他主动加回来的，墓碑要清掉（只清当前登录的这一个，旁的照旧）。
+    // 不做这一步，删除过的号永远加不回来，只剩一句「扫描不到」。
+    let iid = format!("{}:{current}", provider.platform());
+    if let Err(e) = super::repo::clear_tombstone(db, &iid) {
+        crate::app::log::log(
+            crate::app::log::Level::Warn,
+            "accounts",
+            format!("清理已删除账号标记失败：{}", e.message),
+        );
     }
     close_client(platform)?;
     let result = provider
@@ -175,14 +265,7 @@ pub fn finish(db: &crate::app::db::Db, platform: &str) -> Result<super::ScanRepo
 /// 只打开客户端，不动任何登录态（自动启动失败时的手动兜底）。
 /// 返回窗口是否到了前台——没到就说明它在托盘里。
 pub fn open_client(platform: &str) -> Result<bool> {
-    let exe = client_exe(platform).ok_or_else(|| {
-        AppError::new(
-            ErrorKind::Io,
-            "没有找到客户端安装位置，请先安装并打开一次客户端",
-        )
-    })?;
-    process::start_detached(&exe)?;
-    Ok(wait_for_window(platform, 25))
+    Ok(launch_client(platform)?.window)
 }
 
 /// 等进程彻底退出（250ms 一轮）。`rounds` 轮内没退干净返回 false。
@@ -195,18 +278,6 @@ fn wait_until_gone(platform: &str, rounds: usize) -> bool {
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
     !process::process_running(names)
-}
-
-/// 等进程出现（200ms 一轮）。
-fn wait_until_running(platform: &str, rounds: usize) -> bool {
-    let names = process_names(platform);
-    for _ in 0..rounds {
-        if process::process_running(names) {
-            return true;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(200));
-    }
-    false
 }
 
 /// 把客户端主窗口叫到前台；窗口还没创建出来就重试。

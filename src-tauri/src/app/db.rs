@@ -71,6 +71,13 @@ impl Db {
                      created_at       INTEGER NOT NULL,
                      updated_at       INTEGER NOT NULL
                  );
+                 -- 已删除账号的墓碑。删除只动本机记录、不动客户端登录态（用户可能还要用客户端），
+                 -- 客户端那份票据下次扫描照样读得到——没有墓碑就会「删了又回来」。
+                 -- 用户重新登录这个号（显式添加 / 重新授权）时才清掉，见 accounts::repo。
+                 CREATE TABLE IF NOT EXISTS account_tombstones (
+                     iid        TEXT PRIMARY KEY,
+                     deleted_at INTEGER NOT NULL
+                 );
                  CREATE TABLE IF NOT EXISTS checkin_log (
                      iid        TEXT NOT NULL,
                      checked_at INTEGER NOT NULL,
