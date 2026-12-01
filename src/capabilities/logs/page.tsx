@@ -210,7 +210,7 @@ function LogsPane() {
     queryFn: () => [],
     staleTime: Infinity,
   });
-  // 最近领取从仪表盘迁来：它本来就是「已经发生过的事」，与日志同源同视角
+  // 最近领取与日志同源同视角：它本来就是「已经发生过的事」
   const claims = useQuery<RecentClaim[]>({
     queryKey: ['recent-claims'],
     queryFn: () => queryCmd('credit_claims_recent', { limit: 50 }),
@@ -834,7 +834,7 @@ const claimColumns: Column<RecentClaim>[] = [
 ];
 
 /**
- * 最近领取：从仪表盘迁来的「已经发生过的事」。
+ * 最近领取：已经发生过的事。
  * 放在日志页而不是设置页——它回答的是「发生过什么」，与执行动作同源。
  */
 function ClaimsTable({

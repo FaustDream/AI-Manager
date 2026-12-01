@@ -45,7 +45,7 @@ fn main() {
     config::init(&state.db);
 
     // 后台任务：调度器、启动扫描、技能同步、ZCode 领取、事件源桥、
-    // 用量采集、会话扫描、模型接口自启、资料库最新更新热刷新。
+    // 会话扫描、模型接口自启、资料库最新更新热刷新。
     // 事件经统一总线 → SSE 送浏览器。
     let (db, checkin, activity, hub, catalog) = (
         state.db.clone(),
@@ -59,7 +59,6 @@ fn main() {
     background::spawn_hub_auto_sync(db.clone(), hub);
     background::spawn_zcode_auto_claim(checkin);
     background::spawn_source_bridges();
-    background::spawn_usage_scan(db.clone());
     background::spawn_session_scan(state.sessions.clone());
     background::spawn_model_api(db);
     background::spawn_catalog_hot_sync(catalog.clone());

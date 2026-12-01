@@ -32,7 +32,6 @@ Since 2.0.26 the interface lives in your browser: a local backend serves the pag
 
 | Module | What it does |
 | --- | --- |
-| Dashboard | Account verdicts, credit flow and token usage on one screen |
 | Account center | Scan local accounts, switch login state, daily check-in, credit ledger |
 | Sessions | Browse and preview the local session library, delete to trash, restore |
 | Skills & MCP | Import, distribute to each client, remove to trash, collect official skills |

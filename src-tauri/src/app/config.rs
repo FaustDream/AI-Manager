@@ -95,16 +95,6 @@ pub struct NetworkConfig {
 #[cfg_attr(feature = "ts", ts(export, export_to = "../../src/lib/types/"))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct UsageConfig {
-    /// 用量自动采集的间隔分钟（采集器只读客户端本地文件）
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
-    pub scan_interval_min: u64,
-}
-
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(export, export_to = "../../src/lib/types/"))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
 pub struct ActivityConfig {
     /// 每个账号保留的本机旅行记录条数
     #[cfg_attr(feature = "ts", ts(type = "number"))]
@@ -191,8 +181,6 @@ pub struct AppConfig {
     #[serde(default)]
     pub catalog: CatalogConfig,
     #[serde(default)]
-    pub usage: UsageConfig,
-    #[serde(default)]
     pub sessions: SessionsConfig,
     #[serde(default)]
     pub activity: ActivityConfig,
@@ -230,13 +218,6 @@ impl Default for NetworkConfig {
         Self {
             timeout_secs: 15,
             get_retry: 1,
-        }
-    }
-}
-impl Default for UsageConfig {
-    fn default() -> Self {
-        Self {
-            scan_interval_min: 30,
         }
     }
 }
@@ -308,10 +289,6 @@ retry_delay_ms = 1500
 request_gap_ms = 700
 countries = ["CN", "JP", "KR", "US", "GB", "TH", "HK", "TW", "FR", "DE", "ES", "IT", "AU", "CA"]
 source_timeout_secs = 600
-
-[usage]
-# 用量自动采集的间隔分钟
-scan_interval_min = 30
 
 [sessions]
 # 本机会话索引增量扫描的间隔分钟

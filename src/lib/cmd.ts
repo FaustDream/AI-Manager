@@ -29,14 +29,12 @@ import type {
   ConfigSnapshot,
   HealthReport,
   LogStat,
-  TrendPoint,
   UpdateInfo,
   ActivityOverview,
   AddOutcome,
   ClaimOutcome,
   ClaimPlan,
   CodebuddyTargetStatus,
-  CreditFlowReport,
   CreditSnapshot,
   DailyActive,
   DeployReport,
@@ -76,9 +74,6 @@ import type {
   ScanReport,
   SessionScanReport,
   ExportReport,
-  SessionStats,
-  UsageOverview,
-  UsageScanReport,
   Schedule,
   SessionRow,
   SpaceEntry,
@@ -167,7 +162,6 @@ export interface CmdArgs {
   session_open_body: { key: string };
   session_open_client: { key: string };
   session_suggest_titles: { keys: string[] };
-  session_stats: { from?: string | null; to?: string | null };
   activity_overview: { iid: string };
   activity_claim: { iid: string };
   activity_depart: { iid: string; location: number | null };
@@ -180,9 +174,7 @@ export interface CmdArgs {
   checkin_batch: { iids: string[] };
   daily_state: void;
   daily_run_now: void;
-  credit_trend: { iid?: string | null; from?: string | null; to?: string | null };
   credit_claims_recent: { limit?: number | null };
-  credit_flow: { from?: string | null; to?: string | null };
   dida_state: void;
   dida_token_set: { token: string };
   dida_token_clear: void;
@@ -237,8 +229,6 @@ export interface CmdArgs {
   system_health: void;
   platform_capabilities: void;
   platform_features: void;
-  usage_scan: void;
-  usage_overview: { from?: string | null; to?: string | null };
   diagnose_bundle: void;
   update_check: void;
   config_snapshot_list: void;
@@ -352,7 +342,6 @@ export interface CmdReturn {
   session_open_body: boolean;
   session_open_client: boolean;
   session_suggest_titles: [string, string][];
-  session_stats: SessionStats;
   activity_overview: ActivityOverview;
   activity_claim: ActionResult;
   activity_depart: ActionResult;
@@ -365,9 +354,7 @@ export interface CmdReturn {
   checkin_batch: RoundResult;
   daily_state: RoundResult | null;
   daily_run_now: RoundResult;
-  credit_trend: TrendPoint[];
   credit_claims_recent: RecentClaim[];
-  credit_flow: CreditFlowReport;
   dida_state: DidaState;
   dida_token_set: DidaState;
   dida_token_clear: DidaState;
@@ -407,8 +394,6 @@ export interface CmdReturn {
   system_health: HealthReport;
   platform_capabilities: CapabilityMatrix;
   platform_features: FeatureMatrix;
-  usage_scan: UsageScanReport;
-  usage_overview: UsageOverview;
   diagnose_bundle: string;
   update_check: UpdateInfo;
   config_snapshot_list: ConfigSnapshot[];
@@ -566,7 +551,6 @@ const CMD_LABELS: Record<string, string> = {
   session_open_body: '打开会话正文目录',
   session_open_client: '打开会话所属客户端',
   session_suggest_titles: '生成会话标题建议',
-  session_stats: '读取会话统计',
   activity_overview: '读取猫猫旅行',
   activity_claim: '领取旅行奖励',
   activity_depart: '派出猫猫',
@@ -588,8 +572,6 @@ const CMD_LABELS: Record<string, string> = {
   system_health: '读取健康报告',
   platform_capabilities: '读取平台能力',
   platform_features: '读取平台功能开关',
-  usage_scan: '扫描本地用量',
-  usage_overview: '读取用量总览',
   diagnose_bundle: '导出诊断包',
   update_check: '检查更新',
   config_snapshot_list: '读取配置历史',
@@ -599,9 +581,7 @@ const CMD_LABELS: Record<string, string> = {
   config_reset_builtin: '恢复内置任务默认值',
   network_selfcheck: '网络与档案自检',
   config_set: '保存应用配置',
-  credit_trend: '读取积分趋势',
   credit_claims_recent: '读取最近领取',
-  credit_flow: '读取积分收支',
   dida_state: '读取滴答清单状态',
   dida_token_set: '保存滴答清单口令',
   dida_token_clear: '清除滴答清单口令',

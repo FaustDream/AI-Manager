@@ -1,4 +1,4 @@
-//! 后台常驻任务：调度器、启动扫描、用量采集、活动轮询、事件桥。
+//! 后台常驻任务：调度器、启动扫描、活动轮询、事件桥。
 //!
 //! 全部是「启动后自转」的 spawn 点，只负责把业务服务按节奏叫起来；
 //! 规则与业务都在 `app/` 对应模块。新增后台任务加在这里，
@@ -368,39 +368,6 @@ pub fn spawn_session_scan(service: Arc<crate::app::sessions::Service>) {
                 Err(e) => log::fail("sessions", "session_fts", "正文索引失败", e.evidence()),
             }
             let interval_min = crate::app::config::get().sessions.scan_interval_min.max(1);
-            tokio::time::sleep(std::time::Duration::from_secs(interval_min * 60)).await;
-        }
-    });
-}
-
-/// 本地用量采集：启动 15 秒后跑一次，之后按 `usage.scan_interval_min`（缺省 30 分钟）一轮。
-///
-/// 只读客户端落盘文件，慢一点没关系；失败只记日志，不影响任何业务。
-pub fn spawn_usage_scan(db: Arc<Db>) {
-    crate::app::runtime::runtime().spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_secs(15)).await;
-        loop {
-            let db = db.clone();
-            match crate::app::runtime::blocking(move || {
-                crate::app::usage::scan_all(&db, &crate::app::clients::Roots::system())
-            })
-            .await
-            {
-                Ok(Ok(report)) if report.inserted > 0 => log::log(
-                    Level::Info,
-                    "usage",
-                    format!(
-                        "用量采集：新增 {} 条（扫描 {}）",
-                        report.inserted, report.scanned
-                    ),
-                ),
-                Ok(Ok(_)) => {}
-                Ok(Err(e)) | Err(e) => {
-                    log::fail("usage", "usage_scan", "用量采集失败", e.evidence())
-                }
-            }
-            // 间隔每轮都读一次配置：设置界面改完，下一轮就按新值走
-            let interval_min = crate::app::config::get().usage.scan_interval_min.max(1);
             tokio::time::sleep(std::time::Duration::from_secs(interval_min * 60)).await;
         }
     });

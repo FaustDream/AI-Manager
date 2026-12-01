@@ -3,10 +3,9 @@
 // 这一层只做三件事：
 //   1. 态势带（AccountBand）：五个数字即筛选器，数据与操作同屏闭环；
 //   2. 模块切换（ModuleDock）：底部浮动胶囊，切模块只换内容区，态势带与壳层不动；
-//   3. 账号模块：工具条 + 非表格账号列表 + 折叠的账目区（原仪表盘内容）。
+//   3. 账号模块：工具条 + 非表格账号列表。
 //
-// 其余三个模块的页面原样嵌入（懒加载），不改它们的信息结构——迁移的是入口，
-// 不是功能。仪表盘（overview）已下线：它的图表在「账目与用量」里，删除的是重复入口。
+// 其余三个模块的页面原样嵌入（懒加载），不改它们的信息结构——迁移的是入口，不是功能。
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { confirmAction } from '@/components/ui/confirm';
 import { queryCmd, runCmd, useBusy } from '@/lib/cmd';
@@ -31,7 +30,6 @@ import { RestoreDialog, SwitchDialog } from './actions';
 import { AccountList } from './list';
 import { AddAccountDialog, AccountToolbar } from './toolbar';
 import { moveBy, useRowDrag } from './use-row-drag';
-import { Ledger } from './dashboard/ledger';
 
 /** 嵌入的模块按需加载：不打开就不会下载它们的 chunk。 */
 const HostedHub = lazy(() => import('@/capabilities/hub/page'));
@@ -537,9 +535,6 @@ export default function AccountCenterPage() {
               total={rows.length}
             />
           )}
-
-          {/* 账目与用量：默认折叠成一行摘要，展开才建立图表查询 */}
-          <Ledger accounts={rows} />
         </div>
       ) : (
         <div id={`module-panel-${module}`} role="tabpanel" className="min-w-0">

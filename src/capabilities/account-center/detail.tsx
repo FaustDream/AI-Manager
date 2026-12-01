@@ -226,7 +226,7 @@ function Stat({
   tone?: 'ok' | 'warn' | 'bad';
   strong?: boolean;
 }) {
-  // 瓦片上只有 label + 数值；hint 是解释或建议，进 tooltip（dashboard-design：wordless）
+  // 瓦片上只有 label + 数值；hint 是解释或建议，进 tooltip（wordless）
   return (
     <div className="min-w-0 bg-card px-4 py-3">
       <div className="text-xs text-muted">

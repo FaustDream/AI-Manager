@@ -352,7 +352,7 @@ function ConfigPane() {
             />
           </label>
         </div>
-        {/* 用量采集、ZCode 领取、启动扫描属于后台循环，统一放到「自动任务 → 内置任务」里改 */}
+        {/* ZCode 领取、启动扫描属于后台循环，统一放到「自动任务 → 内置任务」里改 */}
         <div>
           <label className="flex items-center gap-4 text-sm">
             <Hint
@@ -767,7 +767,7 @@ function SelfcheckPane() {
 }
 
 /**
- * 「运行与存储」：仪表盘只留「要不要动手」的结论，运行细节归设置页。
+ * 「运行与存储」：只放「要不要动手」的结论与运行细节，不重复别页已有的信息。
  * 数据目录逐项占用与健康报告合在一张卡，一个入口看全。
  */
 function RuntimePane() {
@@ -1396,20 +1396,6 @@ function BuiltinCard() {
               data.sessions.scan_interval_min,
               (n) => patch((c) => ({ ...c, sessions: { ...c.sessions, scan_interval_min: n } })),
               '会话扫描间隔',
-              '1-1440 分钟',
-            )}
-            <span className="text-xs text-muted">分钟</span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            <Hint className="w-40 shrink-0 text-muted" content="后台多久扫一次各账号用量；只读本地文件">
-              用量采集
-            </Hint>
-            <span className="text-xs text-muted">每</span>
-            {minuteInput(
-              data.usage.scan_interval_min,
-              (n) => patch((c) => ({ ...c, usage: { ...c.usage, scan_interval_min: n } })),
-              '用量采集间隔',
               '1-1440 分钟',
             )}
             <span className="text-xs text-muted">分钟</span>

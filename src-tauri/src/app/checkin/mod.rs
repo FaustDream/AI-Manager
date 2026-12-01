@@ -19,7 +19,6 @@ use crate::app::net::Http;
 use crate::app::progress;
 use crate::app::providers;
 use crate::app::runtime::blocking;
-use crate::app::window::DayWindow;
 use crate::contracts::{CheckinStore, Ledger};
 use crate::types::{ActionResult, CreditSnapshot, StatusResult};
 use chrono::{DateTime, Local, TimeZone};
@@ -200,7 +199,7 @@ pub struct RoundResult {
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(export, export_to = "../../src/lib/types/"))]
-/// 跨账号的一条领取记录（仪表盘「最近领取」用）。
+/// 跨账号的一条领取记录（日志页「最近领取」用）。
 #[derive(Debug, Clone, Serialize)]
 pub struct RecentClaim {
     pub iid: String,
@@ -211,188 +210,6 @@ pub struct RecentClaim {
     pub description: String,
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub claimed_at: i64,
-}
-
-/// 把「(date, iid, 当日首笔余额)」明细聚合成按天的收支。
-///
-/// 首笔余额是**当天起点**：某天的变动 = 下一天首笔（或今天的最新余额）− 当天首笔。
-/// 因此差值归属于「发生变动的那一天」，而不是下一天；否则整张图会整体错一天。
-fn aggregate_flow(
-    rows: Vec<(String, String, f64)>,
-    latest: &std::collections::HashMap<String, f64>,
-    today: &str,
-) -> Vec<CreditFlowPoint> {
-    let mut per_account: std::collections::BTreeMap<String, Vec<(String, f64)>> =
-        Default::default();
-    for (date, iid, balance) in rows {
-        per_account.entry(iid).or_default().push((date, balance));
-    }
-
-    let mut by_date: std::collections::BTreeMap<String, CreditFlowPoint> = Default::default();
-    for (iid, mut series) in per_account {
-        series.sort_by(|a, b| a.0.cmp(&b.0));
-        for (index, (date, balance)) in series.iter().enumerate() {
-            // 历史日：下一天的首笔就是当天结束时的余额；
-            // 今天：最新一次查询才是「现在」，没有就退回首笔。
-            let end = series.get(index + 1).map(|pair| pair.1).or_else(|| {
-                if date == today {
-                    latest.get(&iid).copied()
-                } else {
-                    None
-                }
-            });
-            let point = by_date
-                .entry(date.clone())
-                .or_insert_with(|| CreditFlowPoint {
-                    date: date.clone(),
-                    earned: 0.0,
-                    spent: 0.0,
-                    net: 0.0,
-                    balance: 0.0,
-                });
-            point.balance += end.unwrap_or(*balance);
-            let Some(end) = end else {
-                continue;
-            };
-            let delta = end - *balance;
-            // 浮点噪声（1e-12 级）不算变动
-            if delta.abs() < 0.005 {
-                continue;
-            }
-            if delta > 0.0 {
-                point.earned += delta;
-            } else {
-                point.spent += -delta;
-            }
-        }
-    }
-
-    by_date
-        .into_values()
-        .map(|mut point| {
-            point.net = point.earned - point.spent;
-            point
-        })
-        .collect()
-}
-
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(export, export_to = "../../src/lib/types/"))]
-/// 一天的积分收支：由「按账号的日余额增量」汇总而来。
-///
-/// 正增量记 `earned`（签到/活动/旅行到账），负增量记 `spent`（平台侧消耗）。
-/// 平台不提供消费流水，这是**唯一能观测到消耗的途径**，所以只做汇总、不做明细归因。
-#[derive(Debug, Clone, Serialize)]
-pub struct CreditFlowPoint {
-    pub date: String,
-    pub earned: f64,
-    pub spent: f64,
-    pub net: f64,
-    /// 当日末全部账号余额合计
-    pub balance: f64,
-}
-
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(export, export_to = "../../src/lib/types/"))]
-/// 一个软件的积分收支。口径与总览完全一致，区别只是**先分组再汇总**：
-/// 跨软件直接相加会把「A 号到账 100、B 号消耗 100」抹成没变化。
-#[derive(Debug, Clone, Serialize)]
-pub struct CreditPlatformFlow {
-    /// 展示键：`workbuddy` / `workbuddy_intl` / `zcode` …
-    pub platform: String,
-    /// 账号表里的平台名（`platform_label`）
-    pub label: String,
-    /// 参与统计的账号数
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
-    pub accounts: usize,
-    /// 按天明细，日期轴与总览一致
-    pub points: Vec<CreditFlowPoint>,
-}
-
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(export, export_to = "../../src/lib/types/"))]
-/// 积分收支的两层口径：全部账号合计 + 按软件拆分。
-#[derive(Debug, Clone, Serialize)]
-pub struct CreditFlowReport {
-    /// 全部账号合计（按天，升序）
-    pub total: Vec<CreditFlowPoint>,
-    /// 每个软件一条，按区间消耗降序
-    pub platforms: Vec<CreditPlatformFlow>,
-}
-
-/// iid → (软件展示键, 中文名)。
-///
-/// WorkBuddy 国内版与国际版在账号表里共用 `platform = "workbuddy"`，积分却各算各的，
-/// 所以靠 iid 的 `@intl` 后缀拆成两条；账号表里查不到（已删除）就按平台前缀兜底。
-fn platform_of(iid: &str, view: Option<&AccountView>) -> (String, String) {
-    let platform = view
-        .map(|view| view.platform.as_str())
-        .unwrap_or_else(|| iid.split(':').next().unwrap_or(iid));
-    let key = if platform == "workbuddy" && crate::app::accounts::is_intl_account(iid) {
-        "workbuddy_intl"
-    } else {
-        platform
-    };
-    let label = view
-        .map(|view| view.platform_label.clone())
-        .unwrap_or_else(|| key.to_string());
-    (key.to_string(), label)
-}
-
-#[derive(Default)]
-struct PlatformGroup {
-    label: String,
-    rows: Vec<(String, String, f64)>,
-    accounts: std::collections::HashSet<String>,
-}
-
-/// 按软件分组后各自沿用总览的算法。排序按区间消耗降序——「钱花在哪」是第一眼要回答的问题。
-fn aggregate_platforms(
-    rows: Vec<(String, String, f64)>,
-    views: &std::collections::HashMap<String, AccountView>,
-    latest: &std::collections::HashMap<String, f64>,
-    today: &str,
-) -> Vec<CreditPlatformFlow> {
-    let mut groups: std::collections::HashMap<String, PlatformGroup> = Default::default();
-    for (date, iid, balance) in rows {
-        let (key, label) = platform_of(&iid, views.get(&iid));
-        let group = groups.entry(key.clone()).or_default();
-        // 已删除账号排在前面时会先占住兜底名（就是平台键），后续有名字的账号要能改回来
-        if group.label.is_empty() || group.label == key {
-            group.label = label;
-        }
-        group.accounts.insert(iid.clone());
-        group.rows.push((date, iid, balance));
-    }
-
-    let mut out: Vec<CreditPlatformFlow> = groups
-        .into_iter()
-        .map(|(platform, group)| CreditPlatformFlow {
-            platform,
-            label: group.label,
-            accounts: group.accounts.len(),
-            points: aggregate_flow(group.rows, latest, today),
-        })
-        .collect();
-    out.sort_by(|a, b| {
-        spent_of(b)
-            .total_cmp(&spent_of(a))
-            .then_with(|| a.platform.cmp(&b.platform))
-    });
-    out
-}
-
-fn spent_of(flow: &CreditPlatformFlow) -> f64 {
-    flow.points.iter().map(|point| point.spent).sum()
-}
-
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(export, export_to = "../../src/lib/types/"))]
-/// 积分趋势的一天。`date` 是本地自然日 `YYYY-MM-DD`。
-#[derive(Debug, Clone, Serialize)]
-pub struct TrendPoint {
-    pub date: String,
-    pub balance: f64,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -1002,61 +819,7 @@ impl Service {
         }
     }
 
-    /// 积分收支：一次取齐「全部账号合计」与「按软件拆分」两层口径。
-    ///
-    /// 平台只给余额，不给消费明细；把每个账号相邻两天的余额差相加，
-    /// 正数是到账、负数是消耗。缺数据的日子不补零，避免把「没记录」画成「没变化」。
-    /// 窗口由界面给定（`window.rs`），不设天数上限。
-    pub async fn credit_flow(&self, window: DayWindow) -> CreditFlowReport {
-        let today = self.clock.today();
-        // 收支是「相邻两天的余额差」：窗口起点再往前取一天当基线，否则窗口第一天
-        // 只有一条快照、永远算不出变动。基线日只参与计算，不返回给界面。
-        let since = (window.from - chrono::Duration::days(1))
-            .format("%Y-%m-%d")
-            .to_string();
-        let today_stamp = today.format("%Y-%m-%d").to_string();
-        let db = self.db.clone();
-        let rows = match blocking(move || SqliteCheckin::new(&db).balance_rows(&since)).await {
-            Ok(Ok(rows)) => rows,
-            Ok(Err(e)) | Err(e) => {
-                log::fail("checkin", "credit_flow", "读取积分收支失败", e.evidence());
-                return CreditFlowReport {
-                    total: Vec::new(),
-                    platforms: Vec::new(),
-                };
-            }
-        };
-        // 今天的最新余额在展示缓存里（每日快照只保留首笔）；历史日仍用快照。
-        let db = self.db.clone();
-        let latest = match blocking(move || SqliteCheckin::new(&db).latest_balances(today)).await {
-            Ok(Ok(map)) => map,
-            Ok(Err(e)) | Err(e) => {
-                log::fail("checkin", "credit_flow", "读取最新余额失败", e.evidence());
-                std::collections::HashMap::new()
-            }
-        };
-        // 账号表只用来拿平台展示名：账目本身只认 credit_snapshots 里的 iid
-        let views: std::collections::HashMap<String, AccountView> = self
-            .accounts()
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .map(|view| (view.iid.clone(), view))
-            .collect();
-        let mut platforms = aggregate_platforms(rows.clone(), &views, &latest, &today_stamp);
-        let mut total = aggregate_flow(rows, &latest, &today_stamp);
-        // 裁掉基线日、以及窗口终点之后的日子：界面只看请求的那个区间
-        let (from, to) = (window.from_iso(), window.to_iso());
-        total.retain(|point| point.date >= from && point.date <= to);
-        for platform in &mut platforms {
-            platform
-                .points
-                .retain(|point| point.date >= from && point.date <= to);
-        }
-        CreditFlowReport { total, platforms }
-    }
-
-    /// 跨账号最近领取：仪表盘用，最多 100 条。
+    /// 跨账号最近领取：日志页「最近领取」用，最多 100 条。
     pub async fn recent_claims(&self, limit: usize) -> Vec<RecentClaim> {
         let names = self.account_names().await;
         let db = self.db.clone();
@@ -1082,26 +845,6 @@ impl Service {
                     "读取最近领取失败",
                     e.evidence(),
                 );
-                Vec::new()
-            }
-        }
-    }
-
-    /// 积分趋势：读每日余额快照，窗口由界面给定。`iid` 为空时汇总全部账号。
-    pub async fn credit_trend(&self, iid: Option<String>, window: DayWindow) -> Vec<TrendPoint> {
-        let since = window.from_iso();
-        let to = window.to_iso();
-        let db = self.db.clone();
-        match blocking(move || SqliteCheckin::new(&db).snapshot_series(iid.as_deref(), &since))
-            .await
-        {
-            Ok(Ok(rows)) => rows
-                .into_iter()
-                .filter(|(date, _)| date.as_str() <= to.as_str())
-                .map(|(date, balance)| TrendPoint { date, balance })
-                .collect(),
-            Ok(Err(e)) | Err(e) => {
-                log::fail("checkin", "credit_trend", "读取积分趋势失败", e.evidence());
                 Vec::new()
             }
         }
@@ -2019,136 +1762,6 @@ mod tests {
         assert!(!throttled(30, Some(now - 30 * 60_000), now));
         // 时钟回拨（last_ok_at 在未来）按「刚查过」处理，不刷
         assert!(throttled(30, Some(now + 60_000), now));
-    }
-
-    fn row(date: &str, iid: &str, balance: f64) -> (String, String, f64) {
-        (date.into(), iid.into(), balance)
-    }
-
-    #[test]
-    fn flow_attributes_delta_to_start_day() {
-        let points = aggregate_flow(
-            vec![
-                row("2026-11-01", "a", 100.0),
-                row("2026-11-02", "a", 150.0),
-                row("2026-11-03", "a", 120.0),
-                row("2026-11-01", "b", 0.0),
-                row("2026-11-02", "b", 0.0),
-                row("2026-11-03", "b", 80.0),
-            ],
-            &std::collections::HashMap::new(),
-            "2026-11-04",
-        );
-        assert_eq!(points.len(), 3);
-        // 11-01 到 11-02 首笔：a 到账 50，b 没有变化
-        assert_eq!(points[0].earned, 50.0);
-        assert_eq!(points[0].spent, 0.0);
-        // 11-02 到 11-03 首笔：a 消耗 30、b 到账 80 —— 跨账号求和会互相抵消，必须分开算
-        assert_eq!(points[1].earned, 80.0);
-        assert_eq!(points[1].spent, 30.0);
-        assert_eq!(points[1].net, 50.0);
-        assert_eq!(points[1].balance, 200.0);
-        // 11-03 没有下一天首笔：只作为期末余额展示，不凭空算收支
-        assert_eq!(points[2].earned, 0.0);
-        assert_eq!(points[2].balance, 200.0);
-    }
-
-    #[test]
-    fn flow_uses_latest_balance_for_today() {
-        let latest = std::collections::HashMap::from([("a".to_string(), 150.0)]);
-        let points = aggregate_flow(
-            vec![row("2026-11-01", "a", 100.0), row("2026-11-02", "a", 120.0)],
-            &latest,
-            "2026-11-02",
-        );
-        // 昨天首笔 100 → 今天首笔 120；今天首笔 120 → 最新 150
-        assert_eq!(points[0].earned, 20.0);
-        assert_eq!(points[1].earned, 30.0);
-        assert_eq!(points[1].balance, 150.0);
-    }
-
-    #[test]
-    fn flow_ignores_first_day_and_float_noise() {
-        let points = aggregate_flow(
-            vec![
-                row("2026-11-01", "a", 100.0),
-                row("2026-11-02", "a", 100.0000000001),
-            ],
-            &std::collections::HashMap::new(),
-            "2026-11-03",
-        );
-        assert_eq!(points[0].earned, 0.0, "浮点噪声不算变动");
-        assert_eq!(points[1].earned, 0.0, "没有下一天也没有最新值，不算变动");
-    }
-
-    #[test]
-    fn platform_flow_splits_software_instead_of_cancelling_out() {
-        let rows = vec![
-            row("2026-11-01", "workbuddy:u1", 100.0),
-            row("2026-11-02", "workbuddy:u1", 150.0),
-            row("2026-11-01", "zcode:u1", 80.0),
-            row("2026-11-02", "zcode:u1", 30.0),
-        ];
-        let list = aggregate_platforms(
-            rows,
-            &std::collections::HashMap::new(),
-            &std::collections::HashMap::new(),
-            "2026-11-03",
-        );
-        assert_eq!(list.len(), 2);
-        // 消耗降序：zcode 花了 50，WorkBuddy 是到账
-        assert_eq!(list[0].platform, "zcode");
-        assert_eq!(list[0].accounts, 1);
-        assert_eq!(list[0].points[0].spent, 50.0);
-        assert_eq!(list[1].platform, "workbuddy");
-        assert_eq!(list[1].points[0].earned, 50.0);
-    }
-
-    /// 国内版与国际版都叫 workbuddy，但积分不互通：账目必须拆成两条。
-    #[test]
-    fn workbuddy_editions_are_separate_software() {
-        let rows = vec![
-            row("2026-11-01", "workbuddy:u1", 10.0),
-            row("2026-11-02", "workbuddy:u1", 20.0),
-            row("2026-11-01", "workbuddy:u2@intl", 300.0),
-            row("2026-11-02", "workbuddy:u2@intl", 260.0),
-        ];
-        let list = aggregate_platforms(
-            rows,
-            &std::collections::HashMap::new(),
-            &std::collections::HashMap::new(),
-            "2026-11-03",
-        );
-        assert_eq!(list.len(), 2);
-        assert_eq!(list[0].platform, "workbuddy_intl");
-        assert_eq!(list[0].points[0].spent, 40.0);
-        assert_eq!(list[1].platform, "workbuddy");
-    }
-
-    #[test]
-    fn platform_label_comes_from_account_table() {
-        let view = crate::app::accounts::AccountView::new(
-            crate::app::accounts::AccountIdentity {
-                iid: "zcode:u1".into(),
-                platform: "zcode".into(),
-                platform_label: "ZCode".into(),
-                account_id: "u1".into(),
-                ..Default::default()
-            },
-            1,
-        );
-        let mut views = std::collections::HashMap::new();
-        views.insert(view.iid.clone(), view);
-        let list = aggregate_platforms(
-            vec![
-                row("2026-11-01", "zcode:u1", 10.0),
-                row("2026-11-02", "zcode:u1", 5.0),
-            ],
-            &views,
-            &std::collections::HashMap::new(),
-            "2026-11-03",
-        );
-        assert_eq!(list[0].label, "ZCode");
     }
 
     #[test]

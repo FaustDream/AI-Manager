@@ -30,13 +30,13 @@
   --color-line: #e4e8f0;
   --color-line-strong: #cbd5e1;
 
-  /* ── 主色族：蓝色承载最大色域（选中态、主按钮、链接、图表主系列） ── */
+  /* ── 主色族：蓝色承载最大色域（选中态、主按钮、链接） ── */
   --color-accent: #2563eb;
   --color-accent-strong: #1d4ed8;
   --color-accent-soft: #e8efff;
   --color-on-accent: #ffffff;
 
-  /* ── 副色与语义色：借给边框、图标、发光与图表，不让界面停在默认灰 ── */
+  /* ── 副色与语义色：借给边框、图标、发光，不让界面停在默认灰 ── */
   --color-iris: #7c3aed;
   --color-info: #0e7490;
   --color-magenta: #db2777;
@@ -49,16 +49,6 @@
   --color-warn-soft: #fdf3e3;
   --color-bad-soft: #fdeceb;
   --color-info-soft: #e2f4f8;
-
-  /* ── 图表 8 色：色相 + 明度双重拉开，色盲下靠明度与直接标签仍可分辨 ── */
-  --chart-1: #2563eb;
-  --chart-2: #0891b2;
-  --chart-3: #7c3aed;
-  --chart-4: #16a34a;
-  --chart-5: #d97706;
-  --chart-6: #dc2626;
-  --chart-7: #db2777;
-  --chart-8: #64748b;
 
   /* ── 页面底纹：三处不同色相的径向渐变叠成网格光，不是同色深浅 ── */
   --mesh-1: #2563eb;
@@ -150,14 +140,6 @@
     --color-warn-soft: #2c2410;
     --color-bad-soft: #2e1717;
     --color-info-soft: #0d2630;
-    --chart-1: #8b6bff;
-    --chart-2: #22d3ee;
-    --chart-3: #4ade80;
-    --chart-4: #fbbf24;
-    --chart-5: #f472b6;
-    --chart-6: #60a5fa;
-    --chart-7: #a3e635;
-    --chart-8: #94a3b8;
     --mesh-1: #7c5cff;
     --mesh-2: #22d3ee;
     --mesh-3: #f472b6;
@@ -202,14 +184,6 @@
   --color-warn-soft: #fdf3e3;
   --color-bad-soft: #fdeceb;
   --color-info-soft: #e2f4f8;
-  --chart-1: #2563eb;
-  --chart-2: #0891b2;
-  --chart-3: #7c3aed;
-  --chart-4: #16a34a;
-  --chart-5: #d97706;
-  --chart-6: #dc2626;
-  --chart-7: #db2777;
-  --chart-8: #64748b;
   --mesh-1: #2563eb;
   --mesh-2: #0891b2;
   --mesh-3: #7c3aed;
@@ -253,14 +227,6 @@
   --color-warn-soft: #2c2410;
   --color-bad-soft: #2e1717;
   --color-info-soft: #0d2630;
-  --chart-1: #8b6bff;
-  --chart-2: #22d3ee;
-  --chart-3: #4ade80;
-  --chart-4: #fbbf24;
-  --chart-5: #f472b6;
-  --chart-6: #60a5fa;
-  --chart-7: #a3e635;
-  --chart-8: #94a3b8;
   --mesh-1: #7c5cff;
   --mesh-2: #22d3ee;
   --mesh-3: #f472b6;
@@ -304,14 +270,6 @@
   --color-warn-soft: #fdf2e2;
   --color-bad-soft: #fdecef;
   --color-info-soft: #e3f5f7;
-  --chart-1: #6366f1;
-  --chart-2: #22d3ee;
-  --chart-3: #a78bfa;
-  --chart-4: #34d399;
-  --chart-5: #fbbf24;
-  --chart-6: #fb7185;
-  --chart-7: #f472b6;
-  --chart-8: #94a3b8;
   --mesh-1: #6366f1;
   --mesh-2: #22d3ee;
   --mesh-3: #f472b6;
@@ -358,14 +316,6 @@
   --color-warn-soft: #f7eeda;
   --color-bad-soft: #f8e7e4;
   --color-info-soft: #e6eff1;
-  --chart-1: #a05a2c;
-  --chart-2: #7d8471;
-  --chart-3: #b7791f;
-  --chart-4: #48804a;
-  --chart-5: #8c6a9e;
-  --chart-6: #c0453e;
-  --chart-7: #4a7c8c;
-  --chart-8: #8f8574;
   --mesh-1: #a05a2c;
   --mesh-2: #7d8471;
   --mesh-3: #b7791f;
@@ -687,35 +637,6 @@ tr.switch-flash > td {
   background-repeat: no-repeat;
   background-position: 180% 0;
   animation: skeleton-sweep 1.45s var(--ease-std) infinite;
-}
-
-/*
- * 极光底纹：两层超大半径径向渐变，38s 一轮极慢漂移。
- * 只挂叙事页（仪表盘）顶部，表格页不挂——读表时底色在动会分神。
- * 只有「颜色在呼吸」，没有几何位移。
- */
-@keyframes aurora-drift {
-  0% {
-    transform: translate3d(-1.5%, -1%, 0) scale(1.04);
-  }
-  50% {
-    transform: translate3d(1.5%, 1%, 0) scale(1.1);
-  }
-  100% {
-    transform: translate3d(-1.5%, -1%, 0) scale(1.04);
-  }
-}
-.aurora-glow {
-  position: absolute;
-  inset: -6% -3% auto -3%;
-  height: 460px;
-  z-index: 0;
-  pointer-events: none;
-  background:
-    radial-gradient(56% 62% at 16% 0%, color-mix(in oklab, var(--mesh-1) 30%, transparent), transparent 70%),
-    radial-gradient(52% 58% at 84% 4%, color-mix(in oklab, var(--mesh-2) 24%, transparent), transparent 72%);
-  opacity: calc(var(--mesh-alpha) * 1.6);
-  animation: aurora-drift 38s var(--ease-std) infinite;
 }
 
 /* 侧栏选中项的左侧指示条：从 0 长到满高，切页时看得出「焦点移过来了」 */

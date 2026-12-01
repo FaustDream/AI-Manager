@@ -143,25 +143,3 @@ export function useThemeChoice(): ThemeChoice {
   );
 }
 
-// ── 令牌变化订阅 ────────────────────────────────────────────────────────
-// canvas 图表（ECharts）拿不到 CSS 变量，切换风格后必须由 JS 重读令牌重绘。
-// 两条变化路径都要覆盖——显式换肤改的是 data-theme；「跟随系统」下操作系统
-// 切换深浅色时 attribute 不动，靠媒体查询自己变。字号档位同理（图内文字要跟）。
-let listeners = new Set<() => void>();
-
-/** 订阅令牌变化（含跟随系统模式下 OS 层的深浅切换、字号档位切换）。返回解绑函数。 */
-export function onThemeChange(cb: () => void): () => void {
-  listeners.add(cb);
-  return () => listeners.delete(cb);
-}
-
-function notifyThemeChange(): void {
-  for (const cb of listeners) cb();
-}
-
-// 观察两处源头；本项目是桌面应用（一个 documentElement），常驻观察没有成本。
-new MutationObserver(notifyThemeChange).observe(document.documentElement, {
-  attributes: true,
-  attributeFilter: ['data-theme', 'data-font'],
-});
-window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', notifyThemeChange);

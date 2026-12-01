@@ -6,10 +6,9 @@ import type { CheckinConfig } from "./CheckinConfig";
 import type { CodebuddyConfig } from "./CodebuddyConfig";
 import type { NetworkConfig } from "./NetworkConfig";
 import type { SessionsConfig } from "./SessionsConfig";
-import type { UsageConfig } from "./UsageConfig";
 import type { WindowConfig } from "./WindowConfig";
 
-export type AppConfig = { checkin: CheckinConfig, network: NetworkConfig, catalog: CatalogConfig, usage: UsageConfig, sessions: SessionsConfig, activity: ActivityConfig, accounts: AccountsConfig, codebuddy: CodebuddyConfig, window: WindowConfig, 
+export type AppConfig = { checkin: CheckinConfig, network: NetworkConfig, catalog: CatalogConfig, sessions: SessionsConfig, activity: ActivityConfig, accounts: AccountsConfig, codebuddy: CodebuddyConfig, window: WindowConfig, 
 /**
  * 平台功能开关（设置 → 常规 → 各软件功能）：界面显示什么由用户定，不写死在页面里
  */

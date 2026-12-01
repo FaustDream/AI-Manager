@@ -332,13 +332,3 @@ pub async fn session_suggest_titles(
 ) -> std::result::Result<Vec<(String, String)>, String> {
     state.sessions.suggest_titles(keys).await.map_err(err_text)
 }
-
-/// 会话维度统计（仪表盘「会话」区块）。区间由界面给 `from` / `to`，不设天数上限。
-pub async fn session_stats(
-    state: &AppState,
-    from: Option<String>,
-    to: Option<String>,
-) -> std::result::Result<crate::app::sessions::SessionStats, String> {
-    let window = crate::app::window::DayWindow::parse(from.as_deref(), to.as_deref());
-    state.sessions.stats(window).await.map_err(err_text)
-}

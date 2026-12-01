@@ -15,12 +15,10 @@ pub mod marks;
 pub mod preview;
 pub mod restore;
 pub mod sources;
-pub mod stats;
 pub mod store;
 
 pub use export::ExportReport;
 pub use preview::Preview;
-pub use stats::SessionStats;
 pub use store::{Facets, Filter, RawRow, SqliteSessions};
 
 use crate::app::accounts::{is_intl_account, uid_of};
@@ -435,12 +433,6 @@ impl Service {
             Ok(out)
         })
         .await?
-    }
-
-    /// 会话维度统计（仪表盘用）。
-    pub async fn stats(&self, window: crate::app::window::DayWindow) -> Result<SessionStats> {
-        let db = self.db.clone();
-        blocking(move || stats::stats(&db, window)).await?
     }
 
     /// FTS 后台索引一批（后台任务与手动触发共用）。

@@ -44,12 +44,11 @@ pub fn config_set(config: crate::app::config::AppConfig) -> std::result::Result<
     Ok(())
 }
 
-/// 内置任务恢复默认：只重置代码里固定的后台循环参数（会话扫描、用量采集、
+/// 内置任务恢复默认：只重置代码里固定的后台循环参数（会话扫描、
 /// ZCode 自动领取、启动扫描），用户自己建的定时任务一律不动。
 pub fn config_reset_builtin() -> std::result::Result<crate::app::config::AppConfig, String> {
     let mut config = crate::app::config::get();
     let defaults = crate::app::config::AppConfig::default();
-    config.usage = defaults.usage;
     config.sessions = defaults.sessions;
     config.activity.zcode_auto_claim = defaults.activity.zcode_auto_claim;
     config.activity.zcode_claim_min = defaults.activity.zcode_claim_min;

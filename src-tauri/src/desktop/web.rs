@@ -495,10 +495,6 @@ pub async fn dispatch(state: &AppState, name: &str, v: &Value) -> Result<Value, 
             let keys = arg(v, "keys")?;
             to_json(cmd::sessions::session_suggest_titles(state, keys).await)
         }
-        "session_stats" => {
-            let (from, to) = (arg(v, "from")?, arg(v, "to")?);
-            to_json(cmd::sessions::session_stats(state, from, to).await)
-        }
 
         // ------------------------------------------------------------ activity
         "activity_overview" => {
@@ -554,17 +550,9 @@ pub async fn dispatch(state: &AppState, name: &str, v: &Value) -> Result<Value, 
             let (iid, plan_id) = (arg(v, "iid")?, arg(v, "plan_id")?);
             to_json(cmd::checkin::zcode_claim_run(state, iid, plan_id).await)
         }
-        "credit_trend" => {
-            let (iid, from, to) = (arg(v, "iid")?, arg(v, "from")?, arg(v, "to")?);
-            to_json(cmd::checkin::credit_trend(state, iid, from, to).await)
-        }
         "credit_claims_recent" => {
             let limit = arg(v, "limit")?;
             to_json(cmd::checkin::credit_claims_recent(state, limit).await)
-        }
-        "credit_flow" => {
-            let (from, to) = (arg(v, "from")?, arg(v, "to")?);
-            to_json(cmd::checkin::credit_flow(state, from, to).await)
         }
 
         // ------------------------------------------------------------ dida
@@ -792,13 +780,6 @@ pub async fn dispatch(state: &AppState, name: &str, v: &Value) -> Result<Value, 
             to_json(cmd::system::config_snapshot_restore(state, id).await)
         }
         "config_snapshot_clear" => to_json(cmd::system::config_snapshot_clear(state).await),
-
-        // ------------------------------------------------------------ usage
-        "usage_scan" => to_json(cmd::usage::usage_scan(state).await),
-        "usage_overview" => {
-            let (from, to) = (arg(v, "from")?, arg(v, "to")?);
-            to_json(cmd::usage::usage_overview(state, from, to).await)
-        }
 
         // ------------------------------------------------------------ maintenance
         "maintenance_space" => to_json(cmd::maintenance::maintenance_space().await),

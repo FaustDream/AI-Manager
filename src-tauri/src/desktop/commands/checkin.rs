@@ -105,32 +105,10 @@ pub async fn zcode_claim_run(
     service.zcode_claim(&iid, &plan_id).await.map_err(err_text)
 }
 
-/// 积分趋势：读每日余额快照，不查接口。`iid` 为空表示全部账号汇总。
-/// 区间由界面给 `from` / `to`（闭区间，本地日期），不设天数上限。
-pub async fn credit_trend(
-    state: &AppState,
-    iid: Option<String>,
-    from: Option<String>,
-    to: Option<String>,
-) -> std::result::Result<Vec<crate::app::checkin::TrendPoint>, String> {
-    let window = crate::app::window::DayWindow::parse(from.as_deref(), to.as_deref());
-    Ok(state.checkin.credit_trend(iid, window).await)
-}
-
-/// 跨账号最近领取：仪表盘「最近领取」用。
+/// 跨账号最近领取：日志页「最近领取」用。
 pub async fn credit_claims_recent(
     state: &AppState,
     limit: Option<usize>,
 ) -> std::result::Result<Vec<crate::app::checkin::RecentClaim>, String> {
     Ok(state.checkin.recent_claims(limit.unwrap_or(20)).await)
-}
-
-/// 积分收支：全部账号合计 + 按软件拆分（两层口径一次取齐）。
-pub async fn credit_flow(
-    state: &AppState,
-    from: Option<String>,
-    to: Option<String>,
-) -> std::result::Result<crate::app::checkin::CreditFlowReport, String> {
-    let window = crate::app::window::DayWindow::parse(from.as_deref(), to.as_deref());
-    Ok(state.checkin.credit_flow(window).await)
 }

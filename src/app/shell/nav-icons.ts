@@ -3,7 +3,6 @@
 import {
   Blocks,
   Clapperboard,
-  LayoutDashboard,
   ListTodo,
   MessagesSquare,
   Network,
@@ -14,7 +13,6 @@ import {
 import type { ComponentType } from 'react';
 
 const MAP: Record<string, ComponentType<{ size?: number; className?: string }>> = {
-  overview: LayoutDashboard,
   'account-center': Users,
   sessions: MessagesSquare,
   hub: Blocks,

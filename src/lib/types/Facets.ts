@@ -8,8 +8,8 @@ export type Facets = {
  */
 sources: Array<FacetItem>, 
 /**
- * 项目计数：活跃口径。项目名过 `project_name` 归一化，交给 Rust 聚合
- * （与 stats 同一条纪律：不在 SQL 里复刻这套规则）
+ * 项目计数：活跃口径。项目名过 `project_name` 归一化，交给 Rust 聚合，
+ * 不在 SQL 里复刻这套规则
  */
 projects: Array<FacetItem>, 
 /**

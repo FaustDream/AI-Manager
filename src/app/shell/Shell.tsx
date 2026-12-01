@@ -97,7 +97,7 @@ export function Shell() {
   const [pending, startTransition] = useTransition();
   // 连点保护：只认最后一次点击，先到的回包不许把页面切回去
   const latest = useRef(active);
-  // 导航栈：跨页跳转（仪表盘点数字 → 账号中心）之后能原路返回。
+  // 导航栈：跨页跳转之后能原路返回。
   // 用 ref 存栈 + 一个布尔驱动按钮显隐：栈本身不参与渲染，没必要每次进栈都重渲染整壳。
   const history = useRef<string[]>([]);
   const [backTo, setBackTo] = useState<string | null>(null);
@@ -204,7 +204,7 @@ export function Shell() {
     else setBackTo(null);
   }, [go]);
 
-  // 能力页之间的轻量跳转：仪表盘等页面只发事件，不必知道导航是怎么实现的。
+  // 能力页之间的轻量跳转：页面只发事件，不必知道导航是怎么实现的。
   // 只在能力清单里存在的 id 生效，避免页面写错 id 时整页空白。
   useEffect(() => {
     const onNavigate = (event: Event) => {

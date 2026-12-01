@@ -126,7 +126,7 @@ impl<'a> SqliteCheckin<'a> {
 
     /// 全部账号的最近领取（跨账号，按时间倒序）。
     ///
-    /// 仪表盘只关心「最近发生了什么」，不按账号分组；单个账号的历史仍走 `claims`。
+    /// 日志页只关心「最近发生了什么」，不按账号分组；单个账号的历史仍走 `claims`。
     pub fn recent_claims(&self, limit: usize) -> Result<Vec<(String, CreditClaim)>> {
         self.db.read(|conn| {
             let mut stmt = conn.prepare(
@@ -147,62 +147,6 @@ impl<'a> SqliteCheckin<'a> {
             })?;
             rows.collect::<std::result::Result<Vec<_>, _>>()
                 .map_err(Into::into)
-        })
-    }
-
-    /// 每日余额明细（date, iid, balance）。收支视图要**按账号**算日增量：
-    /// 先跨账号求和再算差值，会把「A 号赚 100、B 号花 100」算成没变化。
-    pub fn balance_rows(&self, since: &str) -> Result<Vec<(String, String, f64)>> {
-        self.db.read(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT date, iid, balance FROM credit_snapshots
-                 WHERE date >= ?1 ORDER BY iid, date",
-            )?;
-            let rows = stmt.query_map([since], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, f64>(2)?,
-                ))
-            })?;
-            rows.collect::<std::result::Result<Vec<_>, _>>()
-                .map_err(Into::into)
-        })
-    }
-
-    /// 每日余额序列（`date` 升序）。不传 `iid` 时按天汇总全部账号。
-    ///
-    /// 只读 `credit_snapshots`：这是每天刷新时顺手记下的余额，不额外打接口。
-    pub fn snapshot_series(&self, iid: Option<&str>, since: &str) -> Result<Vec<(String, f64)>> {
-        self.db.read(|conn| {
-            let mut out = Vec::new();
-            match iid {
-                Some(iid) => {
-                    let mut stmt = conn.prepare(
-                        "SELECT date, balance FROM credit_snapshots
-                         WHERE iid = ?1 AND date >= ?2 ORDER BY date",
-                    )?;
-                    let rows = stmt.query_map(rusqlite::params![iid, since], |row| {
-                        Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?))
-                    })?;
-                    for row in rows {
-                        out.push(row?);
-                    }
-                }
-                None => {
-                    let mut stmt = conn.prepare(
-                        "SELECT date, SUM(balance) FROM credit_snapshots
-                         WHERE date >= ?1 GROUP BY date ORDER BY date",
-                    )?;
-                    let rows = stmt.query_map([since], |row| {
-                        Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?))
-                    })?;
-                    for row in rows {
-                        out.push(row?);
-                    }
-                }
-            }
-            Ok(out)
         })
     }
 
@@ -523,32 +467,6 @@ impl SqliteCheckin<'_> {
         self.db.kv_set(&view_key(iid), &text)
     }
 
-    /// 今天各账号最新看到的余额（来自展示缓存，不是每日基线）。
-    /// 收支图要用它给「今天」算出日末余额和当日增量；历史日期仍用快照。
-    pub fn latest_balances(
-        &self,
-        today: NaiveDate,
-    ) -> Result<std::collections::HashMap<String, f64>> {
-        let mut out = std::collections::HashMap::new();
-        for (key, raw) in self.db.kv_entries()? {
-            let Some(iid) = key.strip_prefix("credit_view:") else {
-                continue;
-            };
-            let Ok(view) = serde_json::from_str::<CreditView>(&raw) else {
-                continue;
-            };
-            let Some(balance) = view.balance else {
-                continue;
-            };
-            let Some(at) = Local.timestamp_millis_opt(view.at).single() else {
-                continue;
-            };
-            if at.date_naive() == today {
-                out.insert(iid.to_string(), balance);
-            }
-        }
-        Ok(out)
-    }
 }
 
 /// WorkBuddy 国际版没有可靠的批次到期（CycleEndTime 是周期重置，不是到期）。

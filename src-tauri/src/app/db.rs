@@ -117,22 +117,8 @@ impl Db {
                  );
                  CREATE INDEX IF NOT EXISTS idx_credit_claims_recent
                      ON credit_claims(iid, claimed_at DESC, event_key DESC);
-                 CREATE TABLE IF NOT EXISTS token_usage_records (
-                     record_id         TEXT PRIMARY KEY,
-                     platform          TEXT NOT NULL,
-                     model             TEXT NOT NULL,
-                     prompt_tokens     INTEGER NOT NULL DEFAULT 0,
-                     completion_tokens INTEGER NOT NULL DEFAULT 0,
-                     total_tokens      INTEGER NOT NULL DEFAULT 0,
-                     credit            REAL,
-                     created_at        INTEGER NOT NULL,
-                     source            TEXT NOT NULL
-                 );
-                 CREATE INDEX IF NOT EXISTS idx_token_usage_time
-                     ON token_usage_records(created_at DESC);
-                 CREATE INDEX IF NOT EXISTS idx_token_usage_model
-                     ON token_usage_records(model);
                  CREATE TABLE IF NOT EXISTS credit_snapshots (
+
                      iid     TEXT NOT NULL,
                      date    TEXT NOT NULL,
                      balance REAL NOT NULL,

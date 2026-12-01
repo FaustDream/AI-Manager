@@ -39,5 +39,3 @@ pub mod selfcheck;
 pub mod sessions;
 pub mod timeutil;
 pub mod update;
-pub mod usage;
-pub mod window;
