@@ -1,18 +1,23 @@
-// 账号中心：八列列定义驱动 + 拖动排序 + 列宽持久化 + 操作列 + 详情面板。
-// 行 key = iid（四处共用的主键）；界面任何位置不渲染 uid（契约 17）。
+// 账号中心：四个模块的容器（账号 / 技能 MCP / 会话 / 接口反代）。
+//
+// 这一层只做三件事：
+//   1. 态势带（AccountBand）：五个数字即筛选器，数据与操作同屏闭环；
+//   2. 模块切换（ModuleDock）：底部浮动胶囊，切模块只换内容区，态势带与壳层不动；
+//   3. 账号模块：工具条 + 非表格账号列表 + 折叠的账目区（原仪表盘内容）。
+//
+// 其余三个模块的页面原样嵌入（懒加载），不改它们的信息结构——迁移的是入口，
+// 不是功能。仪表盘（overview）已下线：它的图表在「账目与用量」里，删除的是重复入口。
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { confirmAction } from '@/components/ui/confirm';
 import { queryCmd, runCmd, useBusy } from '@/lib/cmd';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronsUpDown, ChevronUp } from 'lucide-react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { errKind, errText } from '@/lib/ipc';
-import { Input, SkeletonRows, StateBlock } from '@/components/ui/form';
-import { Hint, Picker, Tooltip } from '@/components/ui';
-import { Button, cn } from '@/components/ui/button';
+import { Input, StateBlock } from '@/components/ui/form';
+import { Hint, Picker } from '@/components/ui';
+import { Button } from '@/components/ui/button';
 import { toast } from '@/components/ui/toast';
-import { ICONS } from '@/components/ui/icons';
 import { fmtMs } from '@/lib/format';
-import { matchesQuery, nextSort, sortRows, type SortState, type SortValue } from '@/lib/sort';
+import { matchesQuery, sortRows, type SortState, type SortValue } from '@/lib/sort';
 import {
   FEATURE_RESTORE,
   FEATURE_SWITCH,
@@ -20,77 +25,22 @@ import {
   usePlatformFeatures,
 } from '@/lib/features';
 import type { AccountView } from '@/lib/types';
-import { COLUMNS, WEB_LOGIN_SOURCE, webLoginUsable, type Cell } from './columns';
+import { ACCOUNT_MODULES, ModuleDock, type ModuleKey } from './dock';
 import { AccountDetailDialog } from './detail';
-import { OPS_WIDTH, RestoreDialog, RowActions, SwitchDialog } from './actions';
+import { RestoreDialog, SwitchDialog } from './actions';
+import { AccountList } from './list';
 import { AddAccountDialog, AccountToolbar } from './toolbar';
 import { moveBy, useRowDrag } from './use-row-drag';
+import { Ledger } from './dashboard/ledger';
 
-/** 昵称旁的徽章，两种互斥：这行是客户端当前登录的号 / 这行只有网页登录的凭据 */
-type Badge = { text: string; tone: 'ok' | 'muted'; title: string };
-
-function CellView({
-  cell,
-  badge,
-  onOpen,
-}: {
-  cell: Cell;
-  badge?: Badge;
-  /** 给了就渲染成链接样式的可点文本（目前只有昵称列）：整行不再承担打开详情的职责 */
-  onOpen?: () => void;
-}) {
-  // 图标由列定义给名字，这里才取组件——列定义是纯数据，不碰 JSX
-  const Icon = cell.icon ? ICONS[cell.icon] : null;
-  return (
-    <Hint
-      content={cell.title}
-      wide
-      className={cn(
-        'block',
-        cell.tone === 'ok' ? 'text-ok' : cell.tone === 'warn' ? 'text-warn' : cell.tone === 'bad' ? 'text-bad' : cell.tone === 'muted' ? 'text-muted' : '',
-      )}
-    >
-      <span className="flex min-w-0 items-center gap-1 leading-tight">
-        {Icon && <Icon size={13} className="shrink-0" />}
-        {cell.text && onOpen ? (
-          // 经典超链接样式：默认带下划线 + 手型光标，明确这是唯一可点开详情的入口
-          <button
-            type="button"
-            onClick={onOpen}
-            aria-label={`打开「${cell.text}」的账号详情`}
-            className="min-w-0 cursor-pointer truncate text-left underline underline-offset-2 transition-colors duration-[var(--dur-1)] hover:text-accent"
-          >
-            {cell.text}
-          </button>
-        ) : (
-          cell.text && <span className="truncate">{cell.text}</span>
-        )}
-        {badge && (
-          <Hint content={badge.title}>
-            <span
-              className={cn(
-                'shrink-0 rounded-full border px-1.5 py-0.5 text-xs leading-none',
-                badge.tone === 'muted'
-                  ? 'border-line bg-card text-muted'
-                  : 'border-ok/40 bg-ok/10 text-ok',
-              )}
-            >
-              {badge.text}
-            </span>
-          </Hint>
-        )}
-      </span>
-      {cell.sub && <span className="block truncate text-xs leading-tight text-muted">{cell.sub}</span>}
-    </Hint>
-  );
-}
+/** 嵌入的模块按需加载：不打开就不会下载它们的 chunk。 */
+const HostedHub = lazy(() => import('@/capabilities/hub/page'));
+const HostedSessions = lazy(() => import('@/capabilities/sessions/page'));
+const HostedModelApi = lazy(() => import('@/capabilities/model-api/page'));
 
 /**
- * 各列的可排序取值：返回 `null` 表示「没有这个值」，排序时沉底（不占第一屏）。
- *
- * 只用真正能比较的字段：`login` 用到期时刻（不是「剩几天」那个派生文案），
- * `checkin` 用三档枚举（不需要签到 < 未签 < 已签），这样点一次表头就能把
- * 「今天该签还没签的」排到最上面。
+ * 排序取值：与旧表头同一套口径（登录用到期时刻，签到用三档枚举），
+ * 这样从表头排序迁过来时，「谁该先处理」的结论不会变。
  */
 const SORT_VALUE: Record<string, (row: AccountView) => SortValue> = {
   platform: (row) => row.platform_label,
@@ -100,6 +50,8 @@ const SORT_VALUE: Record<string, (row: AccountView) => SortValue> = {
   expiring: (row) => row.expiring_10d,
   checkin: (row) => (row.requires_checkin ? (row.checked_in === true ? 2 : 1) : 0),
 };
+
+type StateFilter = 'all' | 'expired' | 'expiring' | 'unchecked' | 'failed' | 'credit';
 
 export default function AccountCenterPage() {
   const qc = useQueryClient();
@@ -117,8 +69,27 @@ export default function AccountCenterPage() {
     queryFn: () => queryCmd('account_switchable'),
   });
 
+  // 模块默认落在「账号」；从别处（命令面板 / 会话快搜）跳进来时带 aim.focusModule
+  const [module, setModule] = useState<ModuleKey>(() => {
+    const wanted = sessionStorage.getItem('aim.focusModule');
+    sessionStorage.removeItem('aim.focusModule');
+    return ACCOUNT_MODULES.some((m) => m.id === wanted) ? (wanted as ModuleKey) : 'accounts';
+  });
+
+  // 壳层把「go('sessions')」改道到本页时只发事件：已经在本页时不必重挂组件
+  useEffect(() => {
+    const onModule = (event: Event) => {
+      const id = (event as CustomEvent<string>).detail;
+      // 事件与 sessionStorage 是同一件事的两条路径：已经在本页时只走事件，
+      // 留下那个键会让下次重新挂载时莫名其妙跳到别的模块，所以在这里顺手清掉
+      sessionStorage.removeItem('aim.focusModule');
+      if (ACCOUNT_MODULES.some((m) => m.id === id)) setModule(id as ModuleKey);
+    };
+    window.addEventListener('aim:module', onModule);
+    return () => window.removeEventListener('aim:module', onModule);
+  }, []);
+
   const [selected, setSelected] = useState<string | null>(null);
-  const [widths, setWidths] = useState<Record<string, number>>({});
   const [addOpen, setAddOpen] = useState(false);
   const [switchTarget, setSwitchTarget] = useState<AccountView | null>(null);
   const [restoreTarget, setRestoreTarget] = useState<AccountView | null>(null);
@@ -131,7 +102,9 @@ export default function AccountCenterPage() {
   // ---- 筛选与排序（只看这一次，不落库：列表顺序的持久化仍归拖拽管）----
   const [query, setQuery] = useState('');
   const [platformFilter, setPlatformFilter] = useState('all');
-  const [stateFilter, setStateFilter] = useState<'all' | 'expired' | 'expiring' | 'unchecked'>('all');
+  // 一个下拉装两类状态：登录凭据（能不能用）与积分临期（要不要赶紧用掉），
+  // 字面写清是哪一个，别让人以为「7 天内到期」在说同一个东西
+  const [stateFilter, setStateFilter] = useState<StateFilter>('all');
   const [sort, setSort] = useState<SortState | null>(null);
 
   const filtered = useMemo(() => {
@@ -148,6 +121,13 @@ export default function AccountCenterPage() {
         return false;
       }
       if (stateFilter === 'unchecked' && !(row.requires_checkin && row.checked_in !== true)) return false;
+      if (stateFilter === 'failed' && !(row.last_fail_at !== null && now - row.last_fail_at <= 86400_000)) {
+        return false;
+      }
+      if (stateFilter === 'credit') {
+        const at = row.lot_expires_at;
+        if (at === null || at <= now || at - now > 7 * 86400_000 || (row.balance ?? 0) <= 0) return false;
+      }
       return matchesQuery([row.name, row.platform_label, row.iid, row.note], query);
     });
   }, [rows, platformFilter, stateFilter, query]);
@@ -157,7 +137,16 @@ export default function AccountCenterPage() {
     () => sortRows(filtered, sort, (row, key) => SORT_VALUE[key]?.(row)),
     [filtered, sort],
   );
-  const filtering = query.trim() !== '' || platformFilter !== 'all' || stateFilter !== 'all';
+
+  const filtering =
+    query.trim() !== '' || platformFilter !== 'all' || stateFilter !== 'all' || sort !== null;
+
+  const clearFilters = () => {
+    setQuery('');
+    setPlatformFilter('all');
+    setStateFilter('all');
+    setSort(null);
+  };
 
   // 平台下拉只列当前真正存在的平台：空着一半的下拉框只是噪音
   const platforms = useMemo(() => {
@@ -186,21 +175,21 @@ export default function AccountCenterPage() {
     return out;
   }, [rows]);
 
-  // 从总览等页面跳过来时带着要看的 iid：挂载后直接选中那一行。
+  // 从别处跳过来时带着要看的 iid：挂载后直接选中那一行，并切回账号模块。
   // 用 sessionStorage 而不是 URL 参数：壳层没有地址栏，页面间传值只活这一次。
   useEffect(() => {
     const iid = sessionStorage.getItem('aim.focusAccount');
     if (!iid) return;
     sessionStorage.removeItem('aim.focusAccount');
+    setModule('accounts');
     setSelected(iid);
   }, []);
 
-  // 每次进入账号中心补刷一轮余额（只刷积分，不签到）。
-  // 默认没有「积分刷新」定时任务：用户点进来就是要看最新数字，一次进入打一轮。
-  // 用 ref 保证同一次挂载只跑一次（React StrictMode 会双跑 effect）。
+  // 每次进入「账号」模块补刷一轮余额（只刷积分，不签到）。停在其他模块时不打平台接口：
+  // 用户点进来不是要看余额，多打一轮只是白白消耗请求。
   const creditsLooked = useRef(false);
   useEffect(() => {
-    if (creditsLooked.current || rows.length === 0) return;
+    if (module !== 'accounts' || creditsLooked.current || rows.length === 0) return;
     const iids = rows.filter((r) => r.has_secret && r.enabled).map((r) => r.iid);
     if (iids.length === 0) {
       creditsLooked.current = true;
@@ -214,48 +203,7 @@ export default function AccountCenterPage() {
         void qc.invalidateQueries({ queryKey: ['detail'] });
       },
     );
-  }, [rows, qc]);
-
-  // ---- 列宽：持久化在 kv ui.columns ----
-  useEffect(() => {
-    queryCmd('settings_get', { key: 'ui.columns' })
-      .then((saved) => saved && setWidths(saved as Record<string, number>))
-      .catch(() => {});
-  }, []);
-  const saveWidths = (next: Record<string, number>) => {
-    setWidths(next);
-    // 列宽是纯显示偏好，写失败静默即可；走 runCmd 统一入口，不自拼 catch
-    void runCmd('settings_set', { key: 'ui.columns', value: next }, { onError: () => {} });
-  };
-
-  // ---- 列宽拖拽 ----
-  const resizing = useRef<{ key: string; startX: number; startW: number } | null>(null);
-  const widthsRef = useRef(widths);
-  widthsRef.current = widths;
-  useEffect(() => {
-    const onMove = (e: MouseEvent) => {
-      if (!resizing.current) return;
-      const { key, startX, startW } = resizing.current;
-      const col = COLUMNS.find((c) => c.key === key);
-      const next = Math.max(col?.min ?? 60, startW + e.clientX - startX);
-      setWidths((w) => ({ ...w, [key]: next }));
-    };
-    const onUp = () => {
-      if (resizing.current) {
-        // 从 ref 取最新值：闭包里的 widths 是 effect 建立时的旧对象
-        saveWidths(widthsRef.current);
-        resizing.current = null;
-        document.body.classList.remove('resizing');
-      }
-    };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
-    return () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-    };
-    // onMove/onUp 全走 ref，不依赖渲染期值：只在挂载时装一次
-  }, []);
+  }, [rows, qc, module]);
 
   // 慢操作的按钮加载态：签到 · 积分 / 切换 / 恢复要等几秒，不给 busy 态看起来就像没点上
   const { busy, run: runBusy } = useBusy();
@@ -274,9 +222,7 @@ export default function AccountCenterPage() {
     qc.invalidateQueries({ queryKey: ['accounts'] });
   });
 
-  const widthOf = (key: string, fallback: number) => widths[key] ?? fallback;
-
-  /** 键盘上移/下移（P2-11）：与拖拽同一条命令；到边界时 moveBy 给 null，不发请求。 */
+  /** 键盘上移/下移：与拖拽同一条命令；到边界时 moveBy 给 null，不发请求。 */
   const moveRow = async (iid: string, delta: number) => {
     if (busy) return;
     const iids = moveBy(
@@ -288,33 +234,6 @@ export default function AccountCenterPage() {
     if ((await runCmd('account_reorder', { iids })) === undefined) return;
     qc.invalidateQueries({ queryKey: ['accounts'] });
   };
-
-  // 表格最小宽度 = 拖动列 + 各列实际宽度 + 操作列。跟着列宽/删列自动变，
-  // 不再写死一个数字（写死了删掉一列就多出一截空白滚动区）。
-  const minWidth = useMemo(
-    () =>
-      24 +
-      OPS_WIDTH +
-      COLUMNS.reduce((sum, col) => sum + (widths[col.key] ?? col.width), 0),
-    [widths],
-  );
-
-  // 窄窗口才把操作列钉在右侧：宽窗口表格本来就不滚，常驻 sticky 会多出一条
-  // 没必要的分隔线。观察表格自身宽度变化，列宽拖大时也能跟着切换。
-  const tableBox = useRef<HTMLTableElement | null>(null);
-  const [narrow, setNarrow] = useState(false);
-  useEffect(() => {
-    const table = tableBox.current;
-    const wrap = table?.parentElement;
-    if (!table || !wrap) return;
-    const check = () =>
-      setNarrow(table.getBoundingClientRect().width > wrap.clientWidth + 1);
-    check();
-    const ro = new ResizeObserver(check);
-    ro.observe(table);
-    ro.observe(wrap);
-    return () => ro.disconnect();
-  }, []);
 
   // 「签到 · 积分」：一个入口走完两件事。后端先刷余额（ima 这类平台的签到结论
   // 也在这一发里落地），再对今天还没签的账号签到；已签的只刷积分，不重复提交。
@@ -329,7 +248,6 @@ export default function AccountCenterPage() {
       if (report === undefined) return;
 
       // 只有后端标了 error 才算失败：成功但没拿到数值不能标红。
-      // 运行时状态，下次刷新成功自动消失，不进库。
       const errors: Record<string, string> = {};
       for (const row of report.credits) {
         if (row.snapshot.error) errors[row.iid] = row.snapshot.error;
@@ -360,7 +278,6 @@ export default function AccountCenterPage() {
 
   // 批量刷新凭据：重扫客户端，把每个账号的最新凭据、到期时间写回本地库，
   // 并同步登录态。余额不在这一步查（那是「签到 · 积分」按钮）。
-  // 不管是否过期都会刷——平台侧的有效期可能已经被客户端续过。
   const batchRefreshCredentials = () =>
     runBusy('refresh-credentials', async () => {
       const iids = visible.map((r) => r.iid);
@@ -406,8 +323,7 @@ export default function AccountCenterPage() {
   };
 
   // ---- 操作列 ----
-  /** 恢复/切换只改了客户端库；本地会话索引要重扫一次才会换成新账号名。
-   *  扫描是增量的，客户端库指纹变了才重扫 WorkBuddy 这一个来源。 */
+  /** 恢复/切换只改了客户端库；本地会话索引要重扫一次才会换成新账号名。 */
   const rescanSessions = () => {
     queryCmd('session_scan').catch(() => {});
   };
@@ -476,299 +392,172 @@ export default function AccountCenterPage() {
 
   const removeAccount = async (row: AccountView) => {
     // 不可逆动作（同页的会话归档 / 彻底删除都有确认）
-    if (!(await confirmAction({ title: '确认操作', message: `从账号库移除「${row.name}」？\n只删本机记录，客户端登录态不动。`, danger: true }))) return;
+    if (
+      !(await confirmAction({
+        title: '确认操作',
+        message: `从账号库移除「${row.name}」？\n只删本机记录，客户端登录态不动。`,
+        danger: true,
+      }))
+    )
+      return;
     if ((await runCmd('account_delete', { iid: row.iid })) === undefined) return;
     toast('已从账号库移除（客户端登录态未动）');
     if (selected === row.iid) setSelected(null);
     qc.invalidateQueries({ queryKey: ['accounts'] });
   };
 
+  const canSwitchAccount = (row: AccountView) =>
+    features.on(featurePlatform(row.platform, row.iid), FEATURE_SWITCH);
+  const canRestoreAccount = (row: AccountView) =>
+    features.on(featurePlatform(row.platform, row.iid), FEATURE_RESTORE);
+
   return (
-    <div className="stagger flex flex-col gap-2.5">
-      {/* 动作行 + 筛选行合成一张工具条：两圈边框会看着像两个控件区 */}
-      <div className="overflow-hidden rounded-md border border-line bg-card shadow-card">
-        <div className="border-b border-line bg-sunken px-2.5 py-2">
-        <AccountToolbar
-          busy={busy}
-          onAdd={() => setAddOpen(true)}
-          onRefreshAndCheckin={refreshAndCheckin}
-          onRefreshCredentials={batchRefreshCredentials}
-        />
+    <div className="mx-auto flex w-full max-w-[1680px] flex-col gap-4 pb-20">
 
-        </div>
-      {/* 筛选行：搜索 + 平台 + 状态 + 计数。列表是全量拉回来的，过滤与排序都在前端做，
-          敲一下就变，不额外打接口。 */}
-        <div className="flex flex-wrap items-center gap-1.5 px-2.5 py-2">
-          <Input
-            className="w-56"
-            value={query}
-            aria-label="搜索账号"
-            placeholder="搜索昵称 / UID / 平台 / 备注"
-            onChange={(e) => setQuery(e.target.value)}
-          />
-          <Picker
-            className="w-36"
-            value={platformFilter}
-            label="按平台筛选"
-            onValueChange={setPlatformFilter}
-            options={[
-              { value: 'all', label: '全部平台' },
-              ...platforms.map(([key, label]) => ({ value: key, label })),
-            ]}
-          />
-          {/* 这一组筛的是「登录凭据」，不是积分到期：列里已有一个「10 天内到期」（积分），
-              两者混用一套字面会读成同一件事 */}
-          <Picker
-            className="w-40"
-            value={stateFilter}
-            label="按登录凭据状态筛选"
-            onValueChange={(v) => setStateFilter(v as typeof stateFilter)}
-            options={[
-              { value: 'all', label: '全部状态' },
-              { value: 'expired', label: '凭据已过期' },
-              { value: 'expiring', label: '凭据 7 天内到期' },
-              { value: 'unchecked', label: '今日未签' },
-            ]}
-          />
-          {filtering && (
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => {
-                setQuery('');
-                setPlatformFilter('all');
-                setStateFilter('all');
-              }}
-            >
-              清除筛选
-            </Button>
-          )}
-          <span className="flex-1" />
-          <Hint content="当前显示 / 全部账号" focusable={false}>
-            <span className="text-xs text-muted tabular-nums">
-              {visible.length} / {rows.length}
-            </span>
-          </Hint>
-        </div>
-      </div>
+      {module === 'accounts' ? (
+        <div id="module-panel-accounts" role="tabpanel" className="flex min-w-0 flex-col gap-4">
+          {/* 动作行 + 筛选行合成一张工具条：两圈卡片会看着像两个控件区 */}
+          <div className="flex flex-col gap-3 rounded-xl bg-card p-4 shadow-card">
+            <AccountToolbar
+              busy={busy}
+              onAdd={() => setAddOpen(true)}
+              onRefreshAndCheckin={refreshAndCheckin}
+              onRefreshCredentials={batchRefreshCredentials}
+            />
 
-      {/* 窄窗口只在表格自己身上横向滚动，操作列 sticky 在右侧始终可点；
-          详情面板不跟着横向滚，避免整页左右晃 */}
-      <div className="overflow-x-auto rounded-md border border-line bg-card shadow-card">
-      <table ref={tableBox} className="w-full table-fixed border-collapse" style={{ minWidth }}>
-        <thead className="bg-sunken">
-          <tr>
-            <th className="w-6 border-b border-line-strong px-1 py-1.5" />
-            {COLUMNS.map((col) => {
-              const dir = sort?.key === col.key ? sort.dir : null;
-              const sortable = SORT_VALUE[col.key] !== undefined;
-              return (
-              <th
-                key={col.key}
-                className="relative select-none overflow-hidden whitespace-nowrap border-b border-line-strong px-2.5 py-1.5 text-left text-xs font-semibold text-muted"
-                style={{ width: widthOf(col.key, col.width) }}
-                aria-sort={dir ? (dir === 'asc' ? 'ascending' : 'descending') : sortable ? 'none' : undefined}
-              >
-                {sortable ? (
-                  <Tooltip
-                    wide
-                    content={[col.headerTitle, '点击排序：升序 → 降序 → 取消'].filter(Boolean).join('\n')}
-                  >
-                  <button
-                    type="button"
-                    className={cn(
-                      'inline-flex cursor-pointer items-center gap-1 rounded-sm transition-colors duration-[var(--dur-1)] hover:text-fg',
-                      dir && 'text-accent',
-                    )}
-                    aria-label={`${col.header}：点击排序（升序 → 降序 → 取消）`}
-                    onClick={() => setSort((current) => nextSort(current, col.key))}
-                  >
-                    {col.header}
-                    {dir === 'asc' ? (
-                      <ChevronUp size={12} aria-hidden className="shrink-0" />
-                    ) : dir === 'desc' ? (
-                      <ChevronDown size={12} aria-hidden className="shrink-0" />
-                    ) : (
-                      <ChevronsUpDown size={12} aria-hidden className="shrink-0 opacity-30" />
-                    )}
-                  </button>
-                  </Tooltip>
-                ) : (
-                  <Hint content={col.headerTitle} wide focusable={false}>
-                    {col.header}
-                  </Hint>
-                )}
-                <span
-                  className="absolute bottom-0 right-0 top-0 w-[7px] cursor-col-resize hover:bg-accent/35"
-                  title="拖动调宽，双击复位"
-                  onMouseDown={(e) => {
-                    resizing.current = {
-                      key: col.key,
-                      startX: e.clientX,
-                      startW: widthOf(col.key, col.width),
-                    };
-                    document.body.classList.add('resizing');
-                  }}
-                  onDoubleClick={() => saveWidths({ ...widths, [col.key]: col.width })}
-                />
-              </th>
-              );
-            })}
-            <th
-              className={`border-b border-line-strong px-2.5 py-1.5 text-right text-xs font-semibold text-muted ${
-                narrow
-                  ? 'sticky right-0 z-10 border-l border-line-strong bg-sunken shadow-sticky-edge'
-                  : ''
-              }`}
-              style={{ width: OPS_WIDTH }}
-            >
-              操作
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {accounts.isLoading && <SkeletonRows rows={4} cols={COLUMNS.length + 2} />}
-          {accounts.isError && (
-            <tr>
-              <td colSpan={COLUMNS.length + 2}>
-                <StateBlock
-                  kind="error"
-                  title="读账号失败"
-                  detail={errText(accounts.error)}
-                  onRetry={() => accounts.refetch()}
-                />
-              </td>
-            </tr>
-          )}
-          {!accounts.isLoading && visible.length === 0 && (
-            <tr>
-              <td colSpan={COLUMNS.length + 2}>
-                {filtering ? (
-                  <StateBlock
-                    kind="empty"
-                    title="没有符合条件的账号"
-                    detail={`共 ${rows.length} 个账号，当前筛选一个都没匹配上。`}
-                  />
-                ) : (
-                  <StateBlock
-                    kind="empty"
-                    title="还没有账号"
-                    detail="启动时默认扫描客户端（可在设置里关掉）；也可以点「添加账号」登录后入库。"
-                  />
-                )}
-              </td>
-            </tr>
-          )}
-          {visible.map((row) => {
-            const isCurrent = currentSet.has(row.iid);
-            const canSwitch = features.on(featurePlatform(row.platform, row.iid), FEATURE_SWITCH);
-            const canSwitchAccount = switchableSet.has(row.iid);
-            // 「仅网页登录」= 这个平台本来能切，但本机没有可写回的登录态。当前登录优先：
-            // 客户端此刻就登着这个号时，再挂「仅网页登录」会自相矛盾。
-            const nameBadge: Badge | undefined = isCurrent
-              ? { text: '当前登录', tone: 'ok', title: '客户端此刻登录的就是这个账号' }
-              : row.platform === 'workbuddy' && current.isSuccess && switchable.isSuccess && canSwitch && !canSwitchAccount && row.source === WEB_LOGIN_SOURCE
-                ? {
-                    text: '仅网页登录',
-                    tone: 'muted',
-                    title: `凭据来自网页登录：${webLoginUsable(row)}照常可用，` +
-                      '只有「切换客户端登录态」做不了。要能切，需在客户端里登录一次这个账号',
-                  }
-                : undefined;
-            const isDragging = dragging === row.iid;
-            const dropBefore = dropAt?.iid === row.iid && dropAt.before;
-            const dropAfter = dropAt?.iid === row.iid && !dropAt.before;
-            return (
-              <tr
-                key={row.iid}
-                data-iid={row.iid}
-                // 详情只由昵称链接触发：整行点击会把「选文字 / 看某一列」也当成打开弹窗
-                className={cn(
-                  'transition-colors duration-[var(--dur-1)]',
-                  // 底色只表示「正在看哪一行」：详情面板在表格下方，这是唯一能对上号的线索。
-                  // 「客户端当前登录」由昵称旁的徽章表达，不再和选中态抢同一块颜色。
-                  selected === row.iid ? 'bg-accent/15 hover:bg-accent/20' : 'hover:bg-hover',
-                  switchingIid === row.iid && 'switch-pending',
-                  switchedIid === row.iid && 'switch-flash',
-                  isDragging && 'opacity-40',
-                )}
-                style={
-                  dropBefore
-                    ? { boxShadow: 'inset 0 2px 0 var(--color-accent)' }
-                    : dropAfter
-                      ? { boxShadow: 'inset 0 -2px 0 var(--color-accent)' }
-                      : undefined
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                className="w-56"
+                value={query}
+                aria-label="搜索账号"
+                placeholder="搜索昵称 / UID / 平台 / 备注"
+                onChange={(e) => setQuery(e.target.value)}
+              />
+              <Picker
+                className="w-36"
+                value={platformFilter}
+                label="按平台筛选"
+                onValueChange={setPlatformFilter}
+                options={[
+                  { value: 'all', label: '全部平台' },
+                  ...platforms.map(([key, label]) => ({ value: key, label })),
+                ]}
+              />
+              {/* 一个下拉同时装「登录凭据」与「积分临期」两类状态，选项字面已区分清楚 */}
+              <Picker
+                className="w-44"
+                value={stateFilter}
+                label="按状态筛选"
+                onValueChange={(v) => setStateFilter(v as StateFilter)}
+                options={[
+                  { value: 'all', label: '全部状态' },
+                  { value: 'expired', label: '凭据已过期' },
+                  { value: 'expiring', label: '凭据 7 天内到期' },
+                  { value: 'credit', label: '积分 7 天内到期' },
+                  { value: 'unchecked', label: '今日未签' },
+                  { value: 'failed', label: '24 小时内失败' },
+                ]}
+              />
+              <Picker
+                className="w-40"
+                value={sort ? `${sort.key}:${sort.dir}` : 'manual'}
+                label="排序方式"
+                onValueChange={(v) => {
+                  if (v === 'manual') return setSort(null);
+                  const [key, dir] = v.split(':');
+                  setSort({ key, dir: dir as 'asc' | 'desc' });
+                }}
+                options={[
+                  { value: 'manual', label: '手动顺序' },
+                  { value: 'credit:desc', label: '积分 高 → 低' },
+                  { value: 'login:asc', label: '凭据 最早到期' },
+                  { value: 'name:asc', label: '昵称 A → Z' },
+                ]}
+              />
+              {filtering && (
+                <Button size="sm" variant="ghost" onClick={clearFilters}>
+                  清除筛选
+                </Button>
+              )}
+              <span className="flex-1" />
+              <Hint content="当前显示 / 全部账号" focusable={false}>
+                <span className="text-xs text-muted tabular-nums">
+                  {visible.length} / {rows.length}
+                </span>
+              </Hint>
+            </div>
+          </div>
+
+          {accounts.isError ? (
+            <div className="rounded-xl bg-card shadow-card">
+              <StateBlock
+                kind="error"
+                title="读账号失败"
+                detail={errText(accounts.error)}
+                onRetry={() => accounts.refetch()}
+              />
+            </div>
+          ) : !accounts.isLoading && visible.length === 0 ? (
+            <div className="rounded-xl bg-card shadow-card">
+              <StateBlock
+                kind="empty"
+                title={filtering ? '没有符合条件的账号' : '还没有账号'}
+                detail={
+                  filtering
+                    ? `共 ${rows.length} 个账号，当前筛选一个都没匹配上。`
+                    : '启动时默认扫描客户端（可在设置里关掉）；也可以点「添加账号」登录后入库。'
                 }
-              >
-                <td
-                  className={cn(
-                    'px-1 py-1.5 text-center text-muted select-none',
-                    // 选中行再来一条左侧竖条：只靠半透明底色在浅色主题下不够醒目
-                    selected === row.iid && 'shadow-[inset_2px_0_0_0_var(--color-accent)]',
-                  )}
-                  style={{ touchAction: 'none' }}
-                >
-                  {/* 拖拽柄同时是键盘入口（P2-11）：Alt+↑/↓ 走同一个 account_reorder。
-                      不在操作列再加两个按钮——那会把刻意收窄过的操作列重新撑宽。 */}
-                  <button
-                    type="button"
-                    className="cursor-grab rounded-sm px-0.5 hover:text-fg"
-                    onPointerDown={(e) => startDrag(e, row.iid)}
-                    onKeyDown={(e) => {
-                      if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
-                      e.preventDefault();
-                      void moveRow(row.iid, e.key === 'ArrowUp' ? -1 : 1);
-                    }}
-                    title="拖动排序；键盘：Alt+↑ 上移 / Alt+↓ 下移"
-                    aria-label={`调整「${row.name}」的顺序：拖动，或按 Alt+↑ / Alt+↓`}
-                  >
-                    ⠿
-                  </button>
-                </td>
-                {COLUMNS.map((col) => (
-                  <td
-                    key={col.key}
-                    className="overflow-hidden text-ellipsis whitespace-nowrap border-b border-line px-2.5 py-1.5 align-middle"
-                  >
-                    <CellView
-                      cell={col.cell(row, queryErrors, features.on)}
-                      // 昵称旁的徽章：「当前登录」或「仅网页登录」
-                      badge={col.key === 'name' ? nameBadge : undefined}
-                      // 只有昵称是打开详情的入口；其余列保持纯展示
-                      onOpen={col.key === 'name' ? () => setSelected(row.iid) : undefined}
-                    />
-                  </td>
-                ))}
-                <td
-                  className={`border-b border-line px-2 py-1.5 ${
-                    narrow
-                      ? `sticky right-0 z-10 border-l border-line shadow-sticky-edge ${
-                          selected === row.iid ? 'bg-hover' : 'bg-bg'
-                        }`
-                      : ''
-                  }`}
-                >
-                  <RowActions
-                    row={row}
-                    isCurrent={isCurrent}
-                    switchable={canSwitchAccount}
-                    canSwitch={canSwitch}
-                    canRestore={features.on(featurePlatform(row.platform, row.iid), FEATURE_RESTORE)}
-                    busy={!!busy}
-                    onSwitch={() => setSwitchTarget(row)}
-                    onRestore={() => setRestoreTarget(row)}
-                    onToggleEnabled={() => void toggleEnabled(row)}
-                    onDelete={() => void removeAccount(row)}
-                  />
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-      </div>
+              />
+            </div>
+          ) : (
+            <AccountList
+              rows={visible}
+              selected={selected}
+              onSelect={setSelected}
+              currentSet={currentSet}
+              switchableSet={switchableSet}
+              canJudgeSwitch={current.isSuccess && switchable.isSuccess}
+              featureOn={features.on}
+              canSwitch={canSwitchAccount}
+              canRestore={canRestoreAccount}
+              queryErrors={queryErrors}
+              busy={!!busy}
+              switchingIid={switchingIid}
+              switchedIid={switchedIid}
+              dragging={dragging}
+              dropAt={dropAt}
+              startDrag={startDrag}
+              moveRow={(iid, delta) => void moveRow(iid, delta)}
+              onSwitch={setSwitchTarget}
+              onRestore={setRestoreTarget}
+              onToggleEnabled={(row) => void toggleEnabled(row)}
+              onDelete={(row) => void removeAccount(row)}
+              loading={accounts.isLoading}
+              filtering={filtering}
+              total={rows.length}
+            />
+          )}
 
-      {/* 点昵称即开详情弹窗：概览 / 积分批次 / 领取记录 / 旅行分标签页，不再在表下铺长面板 */}
+          {/* 账目与用量：默认折叠成一行摘要，展开才建立图表查询 */}
+          <Ledger accounts={rows} />
+        </div>
+      ) : (
+        <div id={`module-panel-${module}`} role="tabpanel" className="min-w-0">
+          <Suspense
+            fallback={
+              <div className="h-64 skeleton-block rounded-xl bg-card shadow-card" aria-busy="true" />
+            }
+          >
+            {module === 'hub' && <HostedHub />}
+            {module === 'sessions' && <HostedSessions />}
+            {module === 'model-api' && <HostedModelApi />}
+          </Suspense>
+        </div>
+      )}
+
+      <ModuleDock value={module} onChange={setModule} />
+
+      {/* 详情：点昵称即开，不跳页、不占列表滚动 */}
       {selectedRow && (
         <AccountDetailDialog
           key={selectedRow.iid}

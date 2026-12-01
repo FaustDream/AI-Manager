@@ -654,6 +654,24 @@ pub async fn dispatch(state: &AppState, name: &str, v: &Value) -> Result<Value, 
             let project_id = arg(v, "project_id")?;
             to_json(cmd::dida::dida_project_members(state, project_id).await)
         }
+        "dida_list_options" => to_json(Ok(cmd::dida::dida_list_options(state).await)),
+        "dida_project_save" => {
+            let input = arg(v, "input")?;
+            to_json(cmd::dida::dida_project_save(state, input).await)
+        }
+        "dida_snapshot" => {
+            let (from, to) = (arg(v, "from")?, arg(v, "to")?);
+            to_json(Ok(cmd::dida::dida_snapshot(state, from, to).await))
+        }
+        "dida_view_get" => to_json(Ok(cmd::dida::dida_view_get(state).await)),
+        "dida_view_set" => {
+            let view = arg(v, "view")?;
+            to_json(cmd::dida::dida_view_set(state, view).await)
+        }
+        "dida_task_reopen" => {
+            let (project_id, task_id) = (arg(v, "project_id")?, arg(v, "task_id")?);
+            to_json(cmd::dida::dida_task_reopen(state, project_id, task_id).await)
+        }
 
         // ------------------------------------------------------------ catalog
         "catalog_status" => to_json(cmd::catalog::catalog_status(state).await),

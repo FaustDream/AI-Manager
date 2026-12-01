@@ -8,4 +8,5 @@ export const manifest: Manifest = {
   group: '分发与接口',
   note: '技能与 MCP 导入一次，按平台分发',
   fluid: true,
+  hidden: true,
 };

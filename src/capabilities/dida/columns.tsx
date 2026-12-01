@@ -1,4 +1,4 @@
-import { Bell, CheckCircle2, ChevronRight, Pencil, Plus, Repeat, Trash2 } from 'lucide-react';
+import { Bell, CheckCircle2, ChevronRight, Pencil, Plus, Repeat, RotateCcw, Trash2 } from 'lucide-react';
 import { Button, Hint, Tag, cn } from '@/components/ui';
 import type { Column, SideColumn } from '@/components/ui/table';
 import type { DidaTask } from '@/lib/types';
@@ -212,17 +212,32 @@ export function didaColumns(opts: {
   ];
 }
 
-/** 操作列：完成 / 加子任务 / 编辑 / 删除。已完成的任务不再给「完成」。 */
+/** 操作列：完成 / 恢复进行中 / 加子任务 / 编辑 / 删除。已完成的任务不再给「完成」。 */
 export function didaTrail(
   onComplete: (task: DidaTask) => void,
   onEdit: (task: DidaTask) => void,
   onDelete: (task: DidaTask) => void,
   onAddChild?: (task: DidaTask) => void,
+  onReopen?: (task: DidaTask) => void,
 ): SideColumn<DidaRow> {
   return {
     width: onAddChild ? 124 : 100,
     cell: ({ task }) => (
       <div className="flex items-center justify-end gap-0.5">
+        {isCompleted(task) && onReopen && (
+          <Hint content="恢复进行中">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-6 w-6 p-0"
+              aria-label={`恢复「${task.title}」进行中`}
+              onClick={() => onReopen(task)}
+            >
+              <RotateCcw size={13} />
+            </Button>
+          </Hint>
+        )}
         {!isCompleted(task) && (
           <Hint content="标记为已完成">
             <Button

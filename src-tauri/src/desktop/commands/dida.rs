@@ -195,3 +195,51 @@ pub async fn dida_project_members(
         .await
         .map_err(err_text)
 }
+
+/// 清单弹窗静态选项：纯本地常量，不联网。
+pub async fn dida_list_options(
+    _state: &AppState,
+) -> crate::app::dida::DidaListOptions {
+    crate::app::dida::Service::list_options()
+}
+
+/// 新建或更新清单。
+pub async fn dida_project_save(
+    state: &AppState,
+    input: crate::app::dida::DidaProjectInput,
+) -> std::result::Result<crate::app::dida::DidaProject, String> {
+    state.dida.save_project(input).await.map_err(err_text)
+}
+
+/// 一次取回清单、文件夹、任务、笔记与区间内已完成任务。
+pub async fn dida_snapshot(
+    state: &AppState,
+    from: String,
+    to: String,
+) -> std::result::Result<crate::app::dida::DidaSnapshot, String> {
+    Ok(state.dida.snapshot(&from, &to).await)
+}
+
+pub async fn dida_view_get(state: &AppState) -> crate::app::dida::DidaView {
+    state.dida.view_get().await
+}
+
+pub async fn dida_view_set(
+    state: &AppState,
+    view: crate::app::dida::DidaView,
+) -> std::result::Result<crate::app::dida::DidaView, String> {
+    state.dida.view_set(view).await.map_err(err_text)
+}
+
+/// 恢复进行中：先详情后更新，保留原任务字段。
+pub async fn dida_task_reopen(
+    state: &AppState,
+    project_id: String,
+    task_id: String,
+) -> std::result::Result<crate::app::dida::DidaTask, String> {
+    state
+        .dida
+        .reopen_task(&project_id, &task_id)
+        .await
+        .map_err(err_text)
+}

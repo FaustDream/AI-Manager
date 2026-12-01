@@ -152,6 +152,7 @@ export function TaskEditor({
       // 明确给出（含空串）：空串 = 解除父子关系。新建时若无父则不发。
       parent_id: task || parentId ? parentId : null,
       sort_order: task?.sort_order ?? null,
+      status: null,
     };
     const next = await runCmd('dida_task_save', { input });
     setSaving(false);

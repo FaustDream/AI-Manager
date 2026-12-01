@@ -10,7 +10,7 @@ import { useMemo, useState } from 'react';
 import type { CreditFlowPoint, CreditPlatformFlow } from '@/lib/types';
 import { fmtAmount, fmtDelta } from '@/lib/format';
 import { CreditFlowChart } from './credit-flow';
-import { ShareBar, shareText } from '@/capabilities/overview/metric';
+import { ShareBar, shareText } from '@/capabilities/account-center/dashboard/metric';
 import { Tooltip } from '@/components/ui';
 
 interface Row extends CreditPlatformFlow {

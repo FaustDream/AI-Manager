@@ -57,6 +57,16 @@ const PAGE_MOTION = {
 } as const;
 const PAGE_Y = 6;
 
+/**
+ * 收进账号中心的模块（能力 id）：导航里不再出现，跨页跳转要改道到宿主页。
+ *
+ * 为什么在这里集中映射：跳转入口散在命令面板、会话快搜、日志页与归档页，
+ * 让每个调用方都知道「sessions 现在住在 account-center 里」会把宿主关系抄得到处都是。
+ * 壳层是唯一知道导航结构的地方，改道就只写这一份。
+ */
+const HOSTED_MODULE = new Set(['hub', 'sessions', 'model-api']);
+const FOCUS_MODULE_KEY = 'aim.focusModule';
+
 export function Shell() {
   const caps = useMemo(() => capabilities(), []);
   // 菜单顺序由侧边栏拖拽决定，落 localStorage；存档里没有的能力（新上线）补在末尾。
@@ -142,7 +152,15 @@ export function Shell() {
    * 模块没到位时旧页面原地不动，用户只会看到顶栏多了一条细线。
    */
   const go = useCallback(
-    (id: string, opts?: { back?: boolean }) => {
+    (rawId: string, opts?: { back?: boolean }) => {
+      // 被收编的模块：改道到宿主页，并让它切到对应模块。已经停在该页时
+      // `setView` 不会触发重挂，所以模块切换走事件而不是路由。
+      let id = rawId;
+      if (HOSTED_MODULE.has(rawId)) {
+        sessionStorage.setItem(FOCUS_MODULE_KEY, rawId);
+        window.dispatchEvent(new CustomEvent('aim:module', { detail: rawId }));
+        id = 'account-center';
+      }
       latest.current = id;
       setActive(id);
       if (id === view) {

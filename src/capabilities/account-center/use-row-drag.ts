@@ -84,13 +84,14 @@ export function useRowDrag(
       if (dragRef.current?.raf) return;
       dragRef.current!.raf = requestAnimationFrame(() => {
         dragRef.current!.raf = 0;
-        const row = (ev.target as HTMLElement)?.closest?.('tr[data-iid]') as HTMLTableRowElement | null;
+        // 行元素即拖拽判定的容器：列表版是 li、表格版曾是 tr，所以只认 data-iid
+        const row = (ev.target as HTMLElement)?.closest?.('[data-iid]') as HTMLElement | null;
         if (!row) return;
         const iid2 = row.dataset.iid!;
         if (iid2 === dragRef.current?.lastKey) {
-          // 同一行内也要更新前后半区
+          // 同一行内也要更新前后半区：行列表是纵向排列，按纵坐标中点判断插入在上还是下
           const rect = row.getBoundingClientRect();
-          const before = ev.clientX - rect.left < rect.width / 2;
+          const before = ev.clientY - rect.top < rect.height / 2;
           setDropAt((old) =>
             old?.iid === iid2 && old.before === before ? old : { iid: iid2, before },
           );
@@ -98,7 +99,7 @@ export function useRowDrag(
         }
         dragRef.current!.lastKey = iid2;
         const rect = row.getBoundingClientRect();
-        setDropAt({ iid: iid2, before: ev.clientX - rect.left < rect.width / 2 });
+        setDropAt({ iid: iid2, before: ev.clientY - rect.top < rect.height / 2 });
       });
     };
 

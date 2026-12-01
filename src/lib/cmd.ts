@@ -44,6 +44,11 @@ import type {
   DidaTask,
   DidaTaskInput,
   DidaMember,
+  DidaListOptions,
+  DidaProject,
+  DidaProjectInput,
+  DidaSnapshot,
+  DidaView,
   Facets,
   Filter,
   HubSnapshot,
@@ -210,6 +215,12 @@ export interface CmdArgs {
   dida_task_assign: { project_id: string; task_id: string; username: string };
   dida_task_unassign: { project_id: string; task_id: string };
   dida_project_members: { project_id: string };
+  dida_list_options: void;
+  dida_project_save: { input: DidaProjectInput };
+  dida_snapshot: { from: string; to: string };
+  dida_view_get: void;
+  dida_view_set: { view: DidaView };
+  dida_task_reopen: { project_id: string; task_id: string };
   catalog_status: void;
   catalog_refresh: { request: CatalogSyncRequest };
   catalog_library: { query: CatalogQuery };
@@ -374,6 +385,12 @@ export interface CmdReturn {
   dida_task_assign: void;
   dida_task_unassign: void;
   dida_project_members: DidaMember[];
+  dida_list_options: DidaListOptions;
+  dida_project_save: DidaProject;
+  dida_snapshot: DidaSnapshot;
+  dida_view_get: DidaView;
+  dida_view_set: DidaView;
+  dida_task_reopen: DidaTask;
   catalog_status: CatalogSourceStatus[];
   catalog_refresh: CatalogRefreshReport;
   catalog_library: CatalogPage;
@@ -602,6 +619,12 @@ const CMD_LABELS: Record<string, string> = {
   dida_task_assign: '指派负责人',
   dida_task_unassign: '取消指派',
   dida_project_members: '读取清单成员',
+  dida_list_options: '读取清单选项',
+  dida_project_save: '保存滴答清单',
+  dida_snapshot: '刷新滴答全量快照',
+  dida_view_get: '读取滴答视图记忆',
+  dida_view_set: '保存滴答视图记忆',
+  dida_task_reopen: '恢复任务进行中',
   catalog_status: '读取剧集来源状态',
   catalog_refresh: '刷新剧集更新',
   catalog_library: '检索全球作品资料',
@@ -690,6 +713,8 @@ const KEY_ACTIONS = new Set<string>([
   'dida_tasks_move',
   'dida_task_assign',
   'dida_task_unassign',
+  'dida_project_save',
+  'dida_task_reopen',
   'catalog_refresh',
   'catalog_source_set',
   'catalog_retry',

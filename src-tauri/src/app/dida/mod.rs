@@ -15,6 +15,8 @@ use std::sync::Arc;
 
 const BASE: &str = "https://api.dida365.com/open/v1";
 const KV_TOKEN: &str = "dida.token";
+const KV_VIEW: &str = "dida.view";
+const KV_SMART_PREFIX: &str = "dida.smart.";
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(export, export_to = "../../src/lib/types/"))]
@@ -24,6 +26,110 @@ pub struct DidaProject {
     pub name: String,
     pub color: Option<String>,
     pub closed: bool,
+    /// 所属文件夹 id（平台 groupId 映射）
+    pub group_id: Option<String>,
+    pub view_mode: Option<String>,
+    /// TASK / NOTE：任务清单或笔记清单
+    pub kind: Option<String>,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub sort_order: i64,
+    /// **本机配置，不是滴答平台字段**：关闭后该清单任务不参与「全部清单」聚合。
+    /// 只影响本工具，不会写回开放平台。
+    pub show_in_smart_list: bool,
+}
+
+/// 清单文件夹（开放平台 GET /project/group 的条目）。
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export, export_to = "../../src/lib/types/"))]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct DidaProjectGroup {
+    pub id: String,
+    pub name: String,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub sort_order: i64,
+}
+
+/// 静态下拉选项：value 发往后端/平台，label 给界面显示。
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export, export_to = "../../src/lib/types/"))]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct DidaListOption {
+    pub value: String,
+    pub label: String,
+}
+
+/// 清单弹窗的静态选项集合。**不联网**：色板 / 视图类型 / 清单类型 / 智能清单开关。
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export, export_to = "../../src/lib/types/"))]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct DidaListOptions {
+    pub colors: Vec<DidaListOption>,
+    pub view_modes: Vec<DidaListOption>,
+    pub kinds: Vec<DidaListOption>,
+    pub smart_list_options: Vec<DidaListOption>,
+}
+
+/// 新建 / 更新清单的入参。`id` 空串走新建，否则走更新。
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export, export_to = "../../src/lib/types/"))]
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct DidaProjectInput {
+    #[serde(default)]
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub view_mode: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub group_id: Option<String>,
+    #[serde(default)]
+    pub show_in_smart_list: Option<bool>,
+}
+
+/// 界面视图记忆：本机 kv 持久化，读回时按白名单清洗。
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export, export_to = "../../src/lib/types/"))]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, serde::Deserialize)]
+pub struct DidaView {
+    /// 选中清单 id；空串 = 全部清单
+    pub project_id: String,
+    /// 标签页：open / done，非法值回落 open
+    pub tab: String,
+    /// 视图模式：list / board / timeline / quadrant（四象限），非法值回落 list
+    pub mode: String,
+    pub range: String,
+    pub search: String,
+    /// 优先级筛选："" 全部，否则 0/1/3/5
+    pub priority: String,
+    pub tag: String,
+    pub show_completed: bool,
+}
+
+/// 快照分区失败记录：分区名 + 可读错误文案。口令本身绝不进这里。
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export, export_to = "../../src/lib/types/"))]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct DidaSnapshotError {
+    pub partition: String,
+    pub message: String,
+}
+
+/// 一次取回清单、文件夹、未完成任务、笔记与区间内已完成任务。
+/// 单个分区失败只记进 `errors`，其余分区照常返回。
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export, export_to = "../../src/lib/types/"))]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct DidaSnapshot {
+    pub configured: bool,
+    pub projects: Vec<DidaProject>,
+    pub groups: Vec<DidaProjectGroup>,
+    pub tasks: Vec<DidaTask>,
+    pub notes: Vec<DidaTask>,
+    pub completed: Vec<DidaTask>,
+    pub errors: Vec<DidaSnapshotError>,
 }
 
 /// 清单式子任务（滴答的 `items[]`）。与「真父子任务」是两回事：
@@ -141,6 +247,10 @@ pub struct DidaTaskInput {
     #[serde(default)]
     #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub sort_order: Option<i64>,
+    /// 仅更新时发送：0 恢复进行中、2 标记完成。新建不读这个字段。
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
+    pub status: Option<u8>,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -219,6 +329,101 @@ impl Service {
         let db = self.db.clone();
         blocking(move || db.kv_delete(KV_TOKEN)).await??;
         Ok(DidaState::default())
+    }
+
+    /// 清单弹窗静态选项：纯本地常量，不联网。
+    pub fn list_options() -> DidaListOptions {
+        DidaListOptions {
+            colors: vec![
+                ("#E5484D", "珊瑚红"),
+                ("#F76B15", "橙色"),
+                ("#E8A218", "明黄"),
+                ("#30A46C", "翠绿"),
+                ("#12A594", "青色"),
+                ("#3E63DD", "靛蓝"),
+                ("#8E4EC6", "紫罗兰"),
+                ("#C9357E", "品红"),
+                ("#6E6D79", "石墨灰"),
+            ]
+            .into_iter()
+            .map(|(value, label)| DidaListOption {
+                value: value.into(),
+                label: label.into(),
+            })
+            .collect(),
+            view_modes: vec![
+                ("list", "列表"),
+                ("board", "看板"),
+                ("timeline", "时间线"),
+            ]
+            .into_iter()
+            .map(|(value, label)| DidaListOption {
+                value: value.into(),
+                label: label.into(),
+            })
+            .collect(),
+            kinds: vec![("TASK", "任务清单"), ("NOTE", "笔记清单")]
+                .into_iter()
+                .map(|(value, label)| DidaListOption {
+                    value: value.into(),
+                    label: label.into(),
+                })
+                .collect(),
+            smart_list_options: vec![("true", "在智能清单中显示"), ("false", "隐藏")]
+                .into_iter()
+                .map(|(value, label)| DidaListOption {
+                    value: value.into(),
+                    label: label.into(),
+                })
+                .collect(),
+        }
+    }
+
+    /// 读取视图记忆。无记录返回默认（全部清单 + 列表模式）；非法枚举值回落默认。
+    pub async fn view_get(&self) -> DidaView {
+        let db = self.db.clone();
+        let stored = match blocking(move || db.kv_get(KV_VIEW)).await {
+            Ok(Ok(Some(text))) => serde_json::from_str::<DidaView>(&text).ok(),
+            _ => None,
+        };
+        let view = stored.unwrap_or_default();
+        // 项目 id 存在性校验：取当前清单比对；取清单失败时保留原 id（无法证伪）。
+        let known: Option<Vec<String>> = match self.stored_token().await {
+            Ok(Some(token)) => self
+                .fetch_projects(&token)
+                .await
+                .ok()
+                .map(|projects| projects.into_iter().map(|p| p.id).collect()),
+            _ => None,
+        };
+        clean_view(view, known.as_deref())
+    }
+
+    /// 写入视图记忆。落库前同样做白名单清洗，脏数据进不了 kv。
+    pub async fn view_set(&self, view: DidaView) -> Result<DidaView> {
+        let cleaned = clean_view(view, None);
+        let text = serde_json::to_string(&cleaned)
+            .map_err(|e| AppError::new(ErrorKind::Invalid, format!("保存视图偏好失败：{e}")))?;
+        let db = self.db.clone();
+        blocking(move || db.kv_set(KV_VIEW, &text)).await??;
+        Ok(cleaned)
+    }
+
+    /// 单个清单的「智能清单显示」本机开关。**不落滴答平台**，只影响本工具聚合视图。
+    pub async fn set_smart_list_flag(&self, project_id: &str, on: bool) -> Result<()> {
+        let db = self.db.clone();
+        let key = smart_key(project_id);
+        blocking(move || db.kv_set(&key, if on { "true" } else { "false" })).await??;
+        Ok(())
+    }
+
+    async fn smart_list_flag(&self, project_id: &str) -> bool {
+        let db = self.db.clone();
+        let key = smart_key(project_id);
+        match blocking(move || db.kv_get(&key)).await {
+            Ok(Ok(Some(value))) => value == "true",
+            _ => true,
+        }
     }
 
     /// 新建任务（旧签名保留给既有调用点与测试，内部走统一的 save_task）。
@@ -513,6 +718,169 @@ impl Service {
             .unwrap_or_default())
     }
 
+    /// 新建或更新清单。`input.id` 空串走新建，否则走更新。
+    ///
+    /// 新建时开放平台不接受文件夹字段：先创建成功，再用更新接口补 `groupId`；
+    /// 两步任一失败都按统一错误类型抛出，不留下「建了清单但没挂上文件夹」的静默态。
+    pub async fn save_project(&self, input: DidaProjectInput) -> Result<DidaProject> {
+        let name = input.name.trim().to_string();
+        if name.is_empty() {
+            return Err(AppError::new(ErrorKind::Invalid, "清单名称不能为空"));
+        }
+        let token = self.token().await?;
+        let body = project_body(&input);
+
+        let project = if input.id.trim().is_empty() {
+            let req = HttpRequest::post(format!("{BASE}/project"))
+                .header("Authorization", format!("Bearer {token}"))
+                .json_body(&body);
+            let resp = check(self.http.send(req).await?, "新建清单")?;
+            let created = parse_project(&resp.json()?).ok_or_else(|| {
+                AppError::new(ErrorKind::Provider, "滴答清单新建清单的回执缺少清单 id")
+            })?;
+            // 新建接口带不了文件夹：成功后单独补写一次。
+            if let Some(group) = input.group_id.as_deref().filter(|s| !s.is_empty()) {
+                let req = HttpRequest::post(format!("{BASE}/project/{}", created.id))
+                    .header("Authorization", format!("Bearer {token}"))
+                    .json_body(&serde_json::json!({ "groupId": group }));
+                check(self.http.send(req).await?, "设置清单文件夹")?;
+            }
+            created
+        } else {
+            let url = format!("{BASE}/project/{}", input.id.trim());
+            let req = HttpRequest::post(url)
+                .header("Authorization", format!("Bearer {token}"))
+                .json_body(&body);
+            let resp = check(self.http.send(req).await?, "更新清单")?;
+            parse_project(&resp.json()?).ok_or_else(|| {
+                AppError::new(ErrorKind::Provider, "滴答清单更新清单的回执缺少清单 id")
+            })?
+        };
+
+        // 本机智能清单开关：只落 kv，绝不发往开放平台。
+        if let Some(on) = input.show_in_smart_list {
+            self.set_smart_list_flag(&project.id, on).await?;
+        }
+        Ok(project)
+    }
+
+    /// 一次快照：清单、文件夹、未完成任务、笔记、区间内已完成任务。
+    /// 单个分区失败只记进 `errors`，其余分区照常返回；未配置口令时不联网。
+    pub async fn snapshot(&self, from: &str, to: &str) -> DidaSnapshot {
+        let Ok(Some(token)) = self.stored_token().await else {
+            return DidaSnapshot::default();
+        };
+        let mut errors = Vec::new();
+
+        let projects = match self.fetch_projects(&token).await {
+            Ok(projects) => projects,
+            Err(e) => {
+                errors.push(DidaSnapshotError {
+                    partition: "projects".into(),
+                    message: e.message,
+                });
+                Vec::new()
+            }
+        };
+        let groups = match self.fetch_groups(&token).await {
+            Ok(groups) => groups,
+            Err(e) => {
+                errors.push(DidaSnapshotError {
+                    partition: "groups".into(),
+                    message: e.message,
+                });
+                Vec::new()
+            }
+        };
+
+        let task_ids: Vec<String> = projects
+            .iter()
+            .filter(|p| p.kind.as_deref() != Some("NOTE"))
+            .map(|p| p.id.clone())
+            .collect();
+        let note_ids: Vec<String> = projects
+            .iter()
+            .filter(|p| p.kind.as_deref() == Some("NOTE"))
+            .map(|p| p.id.clone())
+            .collect();
+
+        let tasks = match self.filter_undone(&token, &task_ids).await {
+            Ok(tasks) => tasks,
+            Err(e) => {
+                errors.push(DidaSnapshotError {
+                    partition: "tasks".into(),
+                    message: e.message,
+                });
+                Vec::new()
+            }
+        };
+        let notes = match self.filter_undone(&token, &note_ids).await {
+            Ok(notes) => notes,
+            Err(e) => {
+                errors.push(DidaSnapshotError {
+                    partition: "notes".into(),
+                    message: e.message,
+                });
+                Vec::new()
+            }
+        };
+
+        let all_ids: Vec<String> = projects.iter().map(|p| p.id.clone()).collect();
+        let completed = match self.completed_tasks(&all_ids, from, to).await {
+            Ok(completed) => completed,
+            Err(e) => {
+                errors.push(DidaSnapshotError {
+                    partition: "completed".into(),
+                    message: e.message,
+                });
+                Vec::new()
+            }
+        };
+
+        let mut projects_out = Vec::with_capacity(projects.len());
+        for mut project in projects {
+            project.show_in_smart_list = self.smart_list_flag(&project.id).await;
+            projects_out.push(project);
+        }
+        let projects = projects_out;
+
+        DidaSnapshot {
+            configured: true,
+            projects,
+            groups,
+            tasks,
+            notes,
+            completed,
+            errors,
+        }
+    }
+
+    /// 恢复进行中：先取详情保留原字段，再只发 status=0 的更新。
+    /// 不做「先删后建」，更新失败任务不会进入中间态。
+    pub async fn reopen_task(&self, project_id: &str, task_id: &str) -> Result<DidaTask> {
+        let detail = self.task_detail(project_id, task_id).await?;
+        let input = DidaTaskInput {
+            id: detail.id.clone(),
+            title: detail.title.clone(),
+            project_id: detail.project_id.clone(),
+            content: detail.content.clone(),
+            desc: detail.desc.clone(),
+            due_date: detail.due_date.clone(),
+            start_date: detail.start_date.clone(),
+            is_all_day: detail.is_all_day,
+            time_zone: detail.time_zone.clone(),
+            priority: Some(detail.priority),
+            reminders: detail.reminders.clone(),
+            repeat_flag: detail.repeat_flag.clone(),
+            tags: detail.tags.clone(),
+            items: detail.items.clone(),
+            parent_id: Some(detail.parent_id.clone()),
+            sort_order: Some(detail.sort_order),
+            status: Some(0),
+        };
+        self.save_task(input).await
+    }
+
     pub async fn complete_task(&self, project_id: &str, task_id: &str) -> Result<()> {
         let (project_id, task_id) = validate_pair(project_id, task_id)?;
         let token = self
@@ -550,20 +918,38 @@ impl Service {
                 "滴答清单返回的清单列表格式不符（预期数组）",
             )
         })?;
-        Ok(items
-            .iter()
-            .filter_map(|item| {
-                Some(DidaProject {
-                    id: text_field(item, "id")?,
-                    name: text_field(item, "name")?,
-                    color: text_field(item, "color"),
-                    closed: item
-                        .get("closed")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false),
-                })
-            })
-            .collect())
+        Ok(items.iter().filter_map(parse_project).collect())
+    }
+
+    /// 文件夹列表。回执既可能是裸数组，也可能包在 `groups` 字段里。
+    async fn fetch_groups(&self, token: &str) -> Result<Vec<DidaProjectGroup>> {
+        let req = HttpRequest::get(format!("{BASE}/project/group"))
+            .header("Authorization", format!("Bearer {token}"));
+        let resp = check(self.http.send(req).await?, "读取文件夹")?;
+        let value = resp.json()?;
+        let items = value
+            .as_array()
+            .or_else(|| value.get("groups").and_then(|v| v.as_array()))
+            .ok_or_else(|| {
+                AppError::new(
+                    ErrorKind::Provider,
+                    "滴答清单返回的文件夹列表格式不符（预期数组）",
+                )
+            })?;
+        Ok(items.iter().filter_map(parse_group).collect())
+    }
+
+    /// 按清单集合取未完成任务。空集合直接返回空，不打请求。
+    async fn filter_undone(&self, token: &str, project_ids: &[String]) -> Result<Vec<DidaTask>> {
+        if project_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let body = serde_json::json!({ "status": [0], "projectIds": project_ids });
+        let req = HttpRequest::post(format!("{BASE}/task/filter"))
+            .header("Authorization", format!("Bearer {token}"))
+            .json_body(&body);
+        let resp = check(self.http.send(req).await?, "读取未完成任务")?;
+        Ok(task_array(&resp.json()?))
     }
 
     async fn stored_token(&self) -> Result<Option<String>> {
@@ -606,6 +992,90 @@ fn text_field(value: &serde_json::Value, key: &str) -> Option<String> {
         .and_then(|v| v.as_str())
         .map(str::to_string)
         .filter(|s| !s.is_empty())
+}
+
+fn parse_project(value: &serde_json::Value) -> Option<DidaProject> {
+    Some(DidaProject {
+        id: text_field(value, "id")?,
+        name: text_field(value, "name")?,
+        color: text_field(value, "color"),
+        closed: value
+            .get("closed")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        group_id: text_field(value, "groupId"),
+        view_mode: text_field(value, "viewMode"),
+        kind: text_field(value, "kind"),
+        sort_order: value
+            .get("sortOrder")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0),
+        show_in_smart_list: true,
+    })
+}
+
+fn parse_group(value: &serde_json::Value) -> Option<DidaProjectGroup> {
+    Some(DidaProjectGroup {
+        id: text_field(value, "id")?,
+        name: text_field(value, "name").unwrap_or_default(),
+        sort_order: value
+            .get("sortOrder")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0),
+    })
+}
+
+/// 清单入参 → 请求体。新建与更新共用；文件夹字段由调用方在新建成功后单独补写。
+fn project_body(input: &DidaProjectInput) -> serde_json::Value {
+    let mut body = serde_json::json!({ "name": input.name.trim() });
+    if let Some(color) = input.color.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        body["color"] = serde_json::Value::String(color.to_string());
+    }
+    if let Some(mode) = input.view_mode.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        body["viewMode"] = serde_json::Value::String(mode.to_string());
+    }
+    if let Some(kind) = input.kind.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        body["kind"] = serde_json::Value::String(kind.to_string());
+    }
+    if let Some(group) = input.group_id.as_deref().filter(|s| !s.is_empty()) {
+        body["groupId"] = serde_json::Value::String(group.to_string());
+    }
+    body
+}
+
+/// 视图记忆读回清洗：枚举字段落白名单，项目 id 不存在于当前清单则回落全部清单。
+fn clean_view(view: DidaView, known: Option<&[String]>) -> DidaView {
+    let project_id = match view.project_id.trim() {
+        "" => String::new(),
+        pid => match known {
+            Some(ids) if ids.iter().any(|id| id == pid) => pid.to_string(),
+            Some(_) => String::new(),
+            None => pid.to_string(),
+        },
+    };
+    let tab = matches!(view.tab.as_str(), "open" | "done")
+        .then(|| view.tab)
+        .unwrap_or_else(|| "open".into());
+    let mode = matches!(view.mode.as_str(), "list" | "board" | "timeline" | "quadrant")
+        .then(|| view.mode)
+        .unwrap_or_else(|| "list".into());
+    let priority = matches!(view.priority.as_str(), "" | "0" | "1" | "3" | "5")
+        .then(|| view.priority)
+        .unwrap_or_default();
+    DidaView {
+        project_id,
+        tab,
+        mode,
+        range: view.range,
+        search: view.search.trim().to_string(),
+        priority,
+        tag: view.tag,
+        show_completed: view.show_completed,
+    }
+}
+
+fn smart_key(project_id: &str) -> String {
+    format!("{KV_SMART_PREFIX}{project_id}")
 }
 
 /// 任务回执与列表项共用一套字段映射；缺 id 的条目直接丢弃，避免界面上出现点不动的幽灵行。
@@ -773,6 +1243,12 @@ fn task_body(input: &DidaTaskInput, is_update: bool) -> serde_json::Value {
     // Some("") = 解除关系（平台文档语义）。默认不动，避免编辑标题时把子任务提成顶层。
     if let Some(parent) = input.parent_id.as_deref() {
         body["parentId"] = serde_json::json!(parent.trim());
+    }
+    // status 只在更新时带：0 恢复进行中、2 完成。新建不读这个字段。
+    if is_update {
+        if let Some(status) = input.status {
+            body["status"] = serde_json::json!(status);
+        }
     }
     body
 }
@@ -1359,5 +1835,280 @@ mod tests {
         let body: serde_json::Value =
             serde_json::from_str(&http.last_body(ASSIGN_URL).unwrap()).unwrap();
         assert_eq!(body["assigneeUsername"], "alice");
+    }
+
+    // ------------------------------------------------ 清单保存 / 文件夹 / 快照 / 视图 / 恢复
+
+    const GROUP_URL: &str = "https://api.dida365.com/open/v1/project/group";
+    const PROJECT_UPDATE_URL: &str = "https://api.dida365.com/open/v1/project/p9";
+
+    #[tokio::test]
+    async fn save_project_create_sends_fields_then_patches_group() {
+        let (_dir, _db, http, service) = service();
+        // 第一次 GET 是 set_token 取清单校验，第二次 POST 才是新建回执。
+        http.on_sequence(
+            PROJECT_URL,
+            vec![
+                (200, r#"[{"id":"p1","name":"工作"}]"#),
+                (200, r#"{"id":"p9","name":"新清单"}"#),
+            ],
+        );
+        http.on(
+            PROJECT_UPDATE_URL,
+            200,
+            r#"{"id":"p9","name":"新清单","groupId":"g1"}"#,
+        );
+        service.set_token("tk-123").await.unwrap();
+
+        let project = service
+            .save_project(DidaProjectInput {
+                name: "新清单".into(),
+                color: Some("#30A46C".into()),
+                view_mode: Some("list".into()),
+                kind: Some("TASK".into()),
+                group_id: Some("g1".into()),
+                show_in_smart_list: Some(false),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(project.id, "p9");
+        let calls = http.calls();
+        // calls[0] 是 set_token 的 GET 校验；之后才是创建、补文件夹两步。
+        assert_eq!(calls[1], PROJECT_URL, "先创建清单");
+        assert_eq!(calls[2], PROJECT_UPDATE_URL, "创建后再补文件夹");
+
+        let create_body: serde_json::Value =
+            serde_json::from_str(&http.last_body(PROJECT_URL).unwrap()).unwrap();
+        assert_eq!(create_body["name"], "新清单");
+        assert_eq!(create_body["color"], "#30A46C");
+        assert_eq!(create_body["viewMode"], "list");
+        assert_eq!(create_body["kind"], "TASK");
+
+        let patch_body: serde_json::Value =
+            serde_json::from_str(&http.last_body(PROJECT_UPDATE_URL).unwrap()).unwrap();
+        assert_eq!(patch_body["groupId"], "g1");
+    }
+
+    #[tokio::test]
+    async fn save_project_update_hits_project_url_with_new_fields() {
+        let (_dir, _db, http, service) = service();
+        http.on(
+            PROJECT_URL,
+            200,
+            r#"[{"id":"p1","name":"工作","closed":false}]"#,
+        );
+        http.on(
+            PROJECT_UPDATE_URL,
+            200,
+            r#"{"id":"p9","name":"改后清单","kind":"NOTE"}"#,
+        );
+        service.set_token("tk-123").await.unwrap();
+
+        service
+            .save_project(DidaProjectInput {
+                id: "p9".into(),
+                name: "改后清单".into(),
+                color: Some("#8E4EC6".into()),
+                view_mode: Some("board".into()),
+                kind: Some("NOTE".into()),
+                group_id: Some("g2".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        let body: serde_json::Value =
+            serde_json::from_str(&http.last_body(PROJECT_UPDATE_URL).unwrap()).unwrap();
+        assert_eq!(body["name"], "改后清单");
+        assert_eq!(body["color"], "#8E4EC6");
+        assert_eq!(body["viewMode"], "board");
+        assert_eq!(body["kind"], "NOTE");
+        assert_eq!(body["groupId"], "g2");
+    }
+
+    #[tokio::test]
+    async fn snapshot_splits_tasks_notes_and_completed_by_kind() {
+        let (_dir, _db, http, service) = service();
+        http.on(
+            PROJECT_URL,
+            200,
+            r#"[{"id":"p1","name":"工作","kind":"TASK"},{"id":"p2","name":"笔记","kind":"NOTE"}]"#,
+        );
+        http.on(
+            GROUP_URL,
+            200,
+            r#"[{"id":"g1","name":"工作夹","sortOrder":2},{"id":"g2","name":"随记","sortOrder":1}]"#,
+        );
+        http.on_sequence(
+            FILTER_URL,
+            vec![
+                (200, r#"[{"id":"t1","projectId":"p1","title":"任务"}]"#),
+                (200, r#"[{"id":"n1","projectId":"p2","title":"笔记"}]"#),
+            ],
+        );
+        http.on(
+            COMPLETED_URL,
+            200,
+            r#"[{"id":"d1","projectId":"p1","title":"已完成","status":2,"completedTime":"2026-11-20T10:00:00+0800"}]"#,
+        );
+        service.set_token("tk-123").await.unwrap();
+
+        let snap = service
+            .snapshot("2026-11-01T00:00:00+0800", "2026-11-25T23:59:59+0800")
+            .await;
+
+        assert!(snap.configured);
+        assert_eq!(snap.projects.len(), 2);
+        assert_eq!(snap.groups.len(), 2);
+        assert_eq!(snap.groups[0].sort_order, 2);
+        assert_eq!(snap.tasks.len(), 1);
+        assert_eq!(snap.tasks[0].project_id, "p1");
+        assert_eq!(snap.notes.len(), 1);
+        assert_eq!(snap.notes[0].project_id, "p2");
+        assert_eq!(snap.completed.len(), 1);
+        assert!(snap.errors.is_empty());
+    }
+
+    #[tokio::test]
+    async fn snapshot_keeps_other_partitions_when_notes_fail() {
+        let (_dir, _db, http, service) = service();
+        http.on(
+            PROJECT_URL,
+            200,
+            r#"[{"id":"p1","name":"工作","kind":"TASK"},{"id":"p2","name":"笔记","kind":"NOTE"}]"#,
+        );
+        http.on(GROUP_URL, 200, "[]");
+        http.on_sequence(
+            FILTER_URL,
+            vec![
+                (200, r#"[{"id":"t1","projectId":"p1","title":"任务"}]"#),
+                (500, ""),
+            ],
+        );
+        http.on(COMPLETED_URL, 200, "[]");
+        service.set_token("tk-123").await.unwrap();
+
+        let snap = service.snapshot("a", "b").await;
+
+        assert_eq!(snap.tasks.len(), 1, "任务分区照常返回");
+        assert!(snap.notes.is_empty());
+        assert_eq!(snap.errors.len(), 1);
+        assert_eq!(snap.errors[0].partition, "notes");
+        assert!(!snap.errors[0].message.is_empty());
+    }
+
+    #[tokio::test]
+    async fn snapshot_without_token_does_not_call_network() {
+        let (_dir, _db, http, service) = service();
+
+        let snap = service.snapshot("a", "b").await;
+
+        assert!(!snap.configured);
+        assert!(snap.projects.is_empty());
+        assert!(snap.tasks.is_empty());
+        assert_eq!(http.calls().len(), 0, "未配置口令不该发任何请求");
+    }
+
+    #[tokio::test]
+    async fn view_defaults_normalizes_dirty_values_and_roundtrips() {
+        let (_dir, _db, _http, service) = service();
+
+        let default = service.view_get().await;
+        assert_eq!(default.project_id, "");
+        assert_eq!(default.tab, "open");
+        assert_eq!(default.mode, "list");
+        assert_eq!(default.priority, "");
+        assert!(!default.show_completed);
+
+        let dirty = DidaView {
+            project_id: "ghost".into(),
+            tab: "archived".into(),
+            mode: "kanban".into(),
+            range: "30".into(),
+            search: "  找周报  ".into(),
+            priority: "9".into(),
+            tag: "工作".into(),
+            show_completed: true,
+        };
+        let cleaned = service.view_set(dirty).await.unwrap();
+        assert_eq!(cleaned.tab, "open");
+        assert_eq!(cleaned.mode, "list");
+        assert_eq!(cleaned.priority, "");
+        assert_eq!(cleaned.search, "找周报");
+
+        let reread = service.view_get().await;
+        assert_eq!(reread, cleaned);
+    }
+
+    #[tokio::test]
+    async fn view_persists_quadrant_mode_without_cleaning() {
+        let (_dir, _db, _http, service) = service();
+
+        let quadrant = DidaView {
+            mode: "quadrant".into(),
+            ..Default::default()
+        };
+        let cleaned = service.view_set(quadrant).await.unwrap();
+        assert_eq!(cleaned.mode, "quadrant");
+
+        let reread = service.view_get().await;
+        assert_eq!(reread.mode, "quadrant", "四象限写后读一致，不被清洗回落");
+        assert_eq!(reread, cleaned);
+    }
+
+    #[test]
+    fn clean_view_drops_unknown_project_and_illegal_enums() {
+        let view = DidaView {
+            project_id: "ghost".into(),
+            tab: "x".into(),
+            mode: "x".into(),
+            priority: "7".into(),
+            ..Default::default()
+        };
+        let cleaned = clean_view(view, Some(&["p1".to_string()]));
+        assert_eq!(cleaned.project_id, "", "未知清单回落全部清单");
+        assert_eq!(cleaned.tab, "open");
+        assert_eq!(cleaned.mode, "list");
+        assert_eq!(cleaned.priority, "");
+
+        // 白名单未整体放开：非法 mode 仍回落默认。
+        let weird = clean_view(
+            DidaView {
+                mode: "weird".into(),
+                ..Default::default()
+            },
+            None,
+        );
+        assert_eq!(weird.mode, "list");
+    }
+
+    #[tokio::test]
+    async fn reopen_fetches_detail_then_updates_status_zero_keeping_fields() {
+        let (_dir, http, service) = seeded().await;
+        http.on(
+            DETAIL_URL,
+            200,
+            r#"{"id":"t1","projectId":"p1","title":"原标题","content":"原备注","desc":"原描述","priority":3,"dueDate":"2026-11-25T18:00:00+0800","tags":["工作"],"items":[{"id":"i1","title":"子项"}]}"#,
+        );
+        http.on(
+            UPDATE_URL,
+            200,
+            r#"{"id":"t1","projectId":"p1","title":"原标题","status":0}"#,
+        );
+
+        let task = service.reopen_task("p1", "t1").await.unwrap();
+        assert_eq!(task.id, "t1");
+        assert_eq!(http.call_count(DETAIL_URL), 1, "先取详情");
+        assert_eq!(http.call_count(UPDATE_URL), 1, "再发更新");
+
+        let body: serde_json::Value =
+            serde_json::from_str(&http.last_body(UPDATE_URL).unwrap()).unwrap();
+        assert_eq!(body["status"], 0);
+        assert_eq!(body["title"], "原标题");
+        assert_eq!(body["content"], "原备注");
+        assert_eq!(body["priority"], 3);
+        assert_eq!(body["tags"][0], "工作");
     }
 }

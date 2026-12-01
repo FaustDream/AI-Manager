@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
+  comparePriority,
+  compareTasks,
+  filterSmartProjects,
   flattenTree,
   formatDue,
   formatDueInZone,
@@ -7,9 +10,12 @@ import {
   fromDidaInZone,
   isCompleted,
   itemProgress,
+  makeDebouncedSave,
   priorityLabel,
+  quadrantOf,
   reminderLabel,
   repeatLabel,
+  sortedFlatten,
   toDidaDue,
   toDidaInZone,
 } from './format';
@@ -208,5 +214,99 @@ describe('提醒与重复文案', () => {
     expect(repeatLabel('RRULE:FREQ=DAILY;INTERVAL=1')).toBe('每天');
     expect(repeatLabel('RRULE:FREQ=HOURLY')).toBe('自定义重复');
     expect(repeatLabel(null)).toBe('');
+  });
+});
+
+// ---------------------------------------------------------------- 排序与四象限
+
+const sortable = (
+  id: string,
+  priority: number,
+  due_date: string | null,
+  sort_order: number,
+  parent_id = '',
+) => ({ id, parent_id, sort_order, priority, due_date });
+
+describe('优先级比较', () => {
+  it('固定顺序 5 > 3 > 1 > 0', () => {
+    expect(comparePriority(5, 3)).toBeLessThan(0);
+    expect(comparePriority(3, 1)).toBeLessThan(0);
+    expect(comparePriority(1, 0)).toBeLessThan(0);
+    expect(comparePriority(0, 5)).toBeGreaterThan(0);
+  });
+
+  it('未知优先级兜底沉底', () => {
+    expect(comparePriority(99, 0)).toBeGreaterThan(0);
+  });
+});
+
+describe('任务比较器', () => {
+  it('先按优先级，同级按截止升序，空截止沉底', () => {
+    const early = sortable('early', 3, '2026-11-01T09:00:00+0800', 0);
+    const late = sortable('late', 3, '2026-12-01T09:00:00+0800', 0);
+    const none = sortable('none', 3, null, 0);
+    expect(compareTasks(early, late)).toBeLessThan(0);
+    expect(compareTasks(late, none)).toBeLessThan(0);
+    expect(compareTasks(none, early)).toBeGreaterThan(0);
+  });
+
+  it('同优先级同截止按 sort_order 兜底', () => {
+    const a = sortable('a', 1, '2026-11-01T09:00:00+0800', 2);
+    const b = sortable('b', 1, '2026-11-01T09:00:00+0800', 1);
+    expect(compareTasks(a, b)).toBeGreaterThan(0);
+  });
+});
+
+describe('兄弟节点排序', () => {
+  it('只排兄弟，父子层级不被拍平', () => {
+    const rows = sortedFlatten([
+      sortable('child', 1, '2026-12-01T09:00:00+0800', 0, 'p'),
+      sortable('p', 5, null, 0),
+      sortable('other', 3, '2026-11-01T09:00:00+0800', 0),
+    ]);
+    expect(rows.map((r) => [r.task.id, r.depth])).toEqual([
+      ['p', 0],
+      ['child', 1],
+      ['other', 0],
+    ]);
+  });
+});
+
+describe('四象限映射', () => {
+  it('5→I、3→II、1→III、0→IV，未知值兜底 IV', () => {
+    expect(quadrantOf(5)).toBe('I');
+    expect(quadrantOf(3)).toBe('II');
+    expect(quadrantOf(1)).toBe('III');
+    expect(quadrantOf(0)).toBe('IV');
+    expect(quadrantOf(99)).toBe('IV');
+  });
+});
+
+describe('智能清单聚合过滤', () => {
+  it('只保留 show_in_smart_list 为真的清单', () => {
+    const projects = [
+      { id: 'a', show_in_smart_list: true },
+      { id: 'b', show_in_smart_list: false },
+    ];
+    expect(filterSmartProjects(projects).map((p) => p.id)).toEqual(['a']);
+  });
+});
+
+describe('防抖保存', () => {
+  it('delay 内重复 schedule 只在尾部发一次，flush 立即触发', () => {
+    const cb = vi.fn();
+    const deb = makeDebouncedSave(1000, cb);
+    vi.useFakeTimers();
+    deb.schedule();
+    deb.schedule();
+    deb.schedule();
+    vi.advanceTimersByTime(500);
+    expect(cb).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1000);
+    expect(cb).toHaveBeenCalledTimes(1);
+    deb.flush();
+    expect(cb).toHaveBeenCalledTimes(2);
+    deb.cancel();
+    vi.useRealTimers();
   });
 });

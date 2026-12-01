@@ -19,4 +19,8 @@ id: string, title: string, project_id: string, content: string | null, desc: str
 /**
  * 空串 = 解除父子关系（平台文档语义）；None = 本次不动父子关系
  */
-parent_id: string | null, sort_order: number | null, };
+parent_id: string | null, sort_order: number | null, 
+/**
+ * 仅更新时发送：0 恢复进行中、2 标记完成。新建不读这个字段。
+ */
+status: number | null, };

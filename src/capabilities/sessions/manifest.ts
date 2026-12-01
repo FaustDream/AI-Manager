@@ -8,4 +8,5 @@ export const manifest: Manifest = {
   group: '账号与资产',
   note: '跨平台会话库：浏览、预览、删除与恢复',
   fluid: true,
+  hidden: true,
 };

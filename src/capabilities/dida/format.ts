@@ -307,3 +307,121 @@ export function flattenTree<T extends TreeTask>(tasks: T[]): { task: T; depth: n
 export function itemProgress(items: { status: number }[]): { done: number; total: number } {
   return { done: items.filter((i) => i.status === 1).length, total: items.length };
 }
+
+// ---------------------------------------------------------------- 排序与四象限
+
+/** 滴答默认优先级顺序：5 高 > 3 中 > 1 低 > 0 无。 */
+export const PRIORITY_ORDER = [5, 3, 1, 0] as const;
+
+const PRIORITY_RANK: Record<number, number> = { 5: 0, 3: 1, 1: 2, 0: 3 };
+
+/** 优先级比较：5>3>1>0；未知值兜底沉底。 */
+export function comparePriority(a: number, b: number): number {
+  const ra = PRIORITY_RANK[a] ?? Number.MAX_SAFE_INTEGER;
+  const rb = PRIORITY_RANK[b] ?? Number.MAX_SAFE_INTEGER;
+  return ra - rb;
+}
+
+interface SortableTask {
+  priority: number;
+  due_date: string | null;
+  sort_order: number;
+}
+
+/**
+ * 兄弟节点比较器：先按优先级 5>3>1>0，同级按截止时间升序（空截止沉底），
+ * 再按 sort_order 兜底。只用于同一父节点下的兄弟，不能跨层级拍平。
+ */
+export function compareTasks(a: SortableTask, b: SortableTask): number {
+  const byPriority = comparePriority(a.priority, b.priority);
+  if (byPriority !== 0) return byPriority;
+  const ea = a.due_date ? dueEpoch(a.due_date) : null;
+  const eb = b.due_date ? dueEpoch(b.due_date) : null;
+  if (ea === null && eb === null) return a.sort_order - b.sort_order;
+  if (ea === null) return 1;
+  if (eb === null) return -1;
+  if (ea !== eb) return ea - eb;
+  return a.sort_order - b.sort_order;
+}
+
+/** 递归排序树：只排兄弟节点，父子层级保留。 */
+export function sortTree<T extends TreeTask & SortableTask>(nodes: TaskNode<T>[]): TaskNode<T>[] {
+  return nodes
+    .slice()
+    .sort((a, b) => compareTasks(a.task, b.task))
+    .map((node) => ({ ...node, children: sortTree(node.children) }));
+}
+
+/** 建树 + 按比较器排序 + 压平，供表格行使用。 */
+export function sortedFlatten<T extends TreeTask & SortableTask>(tasks: T[]): { task: T; depth: number }[] {
+  const out: { task: T; depth: number }[] = [];
+  const visit = (nodes: TaskNode<T>[]) => {
+    for (const node of nodes) {
+      out.push({ task: node.task, depth: node.depth });
+      visit(node.children);
+    }
+  };
+  visit(sortTree(buildTree(tasks)));
+  return out;
+}
+
+/** 四象限映射：5→I 重要且紧急，3→II 重要不紧急，1→III 不重要但紧急，0→IV 不重要不紧急。 */
+export type QuadrantKey = 'I' | 'II' | 'III' | 'IV';
+
+export function quadrantOf(priority: number): QuadrantKey {
+  switch (priority) {
+    case 5:
+      return 'I';
+    case 3:
+      return 'II';
+    case 1:
+      return 'III';
+    case 0:
+      return 'IV';
+    default:
+      return 'IV';
+  }
+}
+
+/** 「全部清单」聚合：只收允许进智能清单的本机配置项（不写平台）。 */
+export function filterSmartProjects<T extends { show_in_smart_list: boolean }>(projects: T[]): T[] {
+  return projects.filter((p) => p.show_in_smart_list);
+}
+
+// ---------------------------------------------------------------- 防抖保存
+
+export interface DebouncedSave {
+  /** 安排一次保存：尾部触发，连点只发最后一次。 */
+  schedule: () => void;
+  /** 立即触发一次并取消待办。 */
+  flush: () => void;
+  cancel: () => void;
+}
+
+/**
+ * 有界防抖：delay 内重复 schedule 只在尾部跑一次；flush 用于页面隐藏/卸载前兜底。
+ * 定时器句柄收在闭包里，组件卸载时 cancel 即可，不会往已卸载组件上提交。
+ */
+export function makeDebouncedSave(delay: number, run: () => void): DebouncedSave {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const clear = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+  return {
+    schedule() {
+      clear();
+      timer = setTimeout(() => {
+        timer = null;
+        run();
+      }, delay);
+    },
+    flush() {
+      clear();
+      run();
+    },
+    cancel: clear,
+  };
+}

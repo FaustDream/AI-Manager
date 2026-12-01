@@ -1,45 +1,84 @@
-// 滴答清单任务台：多清单聚合 / 单清单、父子树、清单子项、已完成归档、
-// 批量完成与移动、删除后撤销。
+// 滴答清单任务台：全量快照（清单 / 文件夹 / 未完成任务 / 笔记 / 区间内已完成）、
+// 单清单或聚合、父子树、四象限、筛选与视图记忆。
 //
-// 三条口径：
-//   1. 未完成走 dida_tasks_undone（跨清单一次取回）或 dida_tasks（单清单）；
-//      已完成走 dida_tasks_completed，按时间区间取，不混进未完成表。
-//   2. 删除是真删除（平台没有回收站接口），所以先确认、删完给撤销窗口——
-//      撤销按原字段重建任务，并明确告知任务 id 会变。
+// 数据口径：
+//   1. 一次 dida_snapshot 拿全部分区；某分区失败只进 errors，其余照常渲染。
+//   2. 状态单一来源是页面状态，经 dida_view_get / dida_view_set 落本机 kv，不另写 localStorage。
 //   3. 乐观更新只用于「勾选子项」这类本地可逆动作；跨设备写入一律等回执。
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Archive, ListTodo, Plus, RefreshCw, Trash2, FolderInput, CheckCheck } from 'lucide-react';
+import {
+  Archive,
+  CheckCheck,
+  FolderInput,
+  LayoutGrid,
+  List,
+  ListTodo,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Trash2,
+} from 'lucide-react';
 import {
   Button,
   Checkbox,
   Field,
-  Hint,
   Input,
   Notice,
   Picker,
   Section,
   SkeletonBlock,
   StateBlock,
+  Switch,
   Tag,
   confirmAction,
   toast,
 } from '@/components/ui';
 import { DataTable } from '@/components/ui/table';
 import { queryCmd, runCmd } from '@/lib/cmd';
-import type { DidaTask } from '@/lib/types';
+import type { DidaProject, DidaTask, DidaView } from '@/lib/types';
 import { TaskEditor } from './editor';
+import { ProjectDialog } from './projectDialog';
 import { didaColumns, didaTrail, type DidaRow } from './columns';
-import { flattenTree, isCompleted } from './format';
+import {
+  compareTasks,
+  filterSmartProjects,
+  formatDueInZone,
+  isCompleted,
+  makeDebouncedSave,
+  quadrantOf,
+  sortedFlatten,
+  type QuadrantKey,
+} from './format';
 
-type Scope = 'all' | 'project';
-type View = 'open' | 'done';
+type Tab = 'open' | 'done';
+type Mode = 'list' | 'quadrant';
 
 /** 归档区间：平台按完成时间取，给几个常用窗口而不是让用户填两个时间戳。 */
 const RANGES = [
   { value: '7', label: '最近 7 天' },
   { value: '30', label: '最近 30 天' },
   { value: '90', label: '最近 90 天' },
+];
+
+/** 任务行低透明度语义底色：高=红、中=橙、低=蓝、无=透明；不用大面积高饱和填充。 */
+const ROW_PRIORITY_BG: Record<number, string> = {
+  5: 'bg-bad-soft/60',
+  3: 'bg-warn-soft/60',
+  1: 'bg-info-soft/60',
+  0: '',
+};
+
+const QUADRANTS: {
+  key: QuadrantKey;
+  title: string;
+  soft: string;
+  bar: string;
+}[] = [
+  { key: 'I', title: '重要且紧急', soft: 'bg-bad-soft/50', bar: 'bg-bad' },
+  { key: 'II', title: '重要不紧急', soft: 'bg-warn-soft/50', bar: 'bg-warn' },
+  { key: 'III', title: '不重要但紧急', soft: 'bg-info-soft/50', bar: 'bg-info' },
+  { key: 'IV', title: '不重要不紧急', soft: 'bg-ok-soft/50', bar: 'bg-ok' },
 ];
 
 const isoAt = (daysFromNow: number) => {
@@ -56,13 +95,17 @@ interface DeletedSnapshot {
 
 export default function DidaPage() {
   const qc = useQueryClient();
-  const [scope, setScope] = useState<Scope>('all');
+
+  // ---- 视图记忆：初始值先落默认，后端白名单清洗值回来后回填 ----
   const [projectId, setProjectId] = useState('');
-  const [view, setView] = useState<View>('open');
+  const [tab, setTab] = useState<Tab>('open');
+  const [mode, setMode] = useState<Mode>('list');
   const [range, setRange] = useState('30');
   const [search, setSearch] = useState('');
-  const [priorityFilter, setPriorityFilter] = useState('all');
-  const [tagFilter, setTagFilter] = useState('all');
+  const [priority, setPriority] = useState('');
+  const [tag, setTag] = useState('all');
+  const [showCompleted, setShowCompleted] = useState(false);
+
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<DidaTask | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
@@ -70,6 +113,10 @@ export default function DidaPage() {
   const [moveTarget, setMoveTarget] = useState('');
   const [undo, setUndo] = useState<DeletedSnapshot | null>(null);
 
+  const [projectDialogOpen, setProjectDialogOpen] = useState(false);
+  const [editingProject, setEditingProject] = useState<DidaProject | null>(null);
+
+  // ---- 后端数据 ----
   const stateQ = useQuery({
     queryKey: ['dida-state'],
     queryFn: () => queryCmd('dida_state'),
@@ -77,71 +124,146 @@ export default function DidaPage() {
     retry: false,
   });
   const configured = stateQ.data?.configured ?? false;
-  const projects = useMemo(() => stateQ.data?.projects ?? [], [stateQ.data?.projects]);
-  const projectNames = useMemo(
-    () => new Map(projects.map((p) => [p.id, p.name])),
-    [projects],
-  );
 
-  // 默认落在收件箱：单清单视图的初始选择
+  const snapshotQ = useQuery({
+    queryKey: ['dida-snapshot', range],
+    queryFn: () => queryCmd('dida_snapshot', { from: isoAt(-Number(range)), to: isoAt(1) }),
+    enabled: configured,
+    refetchOnWindowFocus: false,
+  });
+  const optionsQ = useQuery({
+    queryKey: ['dida-options'],
+    queryFn: () => queryCmd('dida_list_options'),
+    enabled: configured,
+    staleTime: Infinity,
+    retry: false,
+  });
+
+  const projects = snapshotQ.data?.projects ?? [];
+  const groups = snapshotQ.data?.groups ?? [];
+  const tasks = snapshotQ.data?.tasks ?? [];
+  const notes = snapshotQ.data?.notes ?? [];
+  const completed = snapshotQ.data?.completed ?? [];
+  const errors = snapshotQ.data?.errors ?? [];
+
+  // ---- 视图记忆：首次读回后端清洗值；之后状态变更防抖落 kv，隐藏/卸载前 flush ----
+  const viewQ = useQuery({
+    queryKey: ['dida-view'],
+    queryFn: () => queryCmd('dida_view_get'),
+    staleTime: Infinity,
+    retry: false,
+  });
+  const hydratedRef = useRef(false);
   useEffect(() => {
-    if (projectId || projects.length === 0) return;
-    const inbox = projects.find((p) => /收件箱|inbox/i.test(p.name) || p.id === 'inbox');
-    setProjectId((inbox ?? projects[0]).id);
-  }, [projects, projectId]);
+    if (hydratedRef.current || !viewQ.data) return;
+    hydratedRef.current = true;
+    const v = viewQ.data;
+    setProjectId(v.project_id);
+    setTab(v.tab === 'done' ? 'done' : 'open');
+    setMode(v.mode === 'quadrant' ? 'quadrant' : 'list');
+    setRange(v.range || '30');
+    setSearch(v.search);
+    setPriority(v.priority);
+    setTag(v.tag || 'all');
+    setShowCompleted(v.show_completed);
+  }, [viewQ.data]);
 
-  const openQ = useQuery({
-    queryKey: ['dida-open', scope, projectId],
-    queryFn: () =>
-      scope === 'all'
-        ? queryCmd('dida_tasks_undone')
-        : queryCmd('dida_tasks', { project_id: projectId }),
-    enabled: configured && view === 'open' && (scope === 'all' || !!projectId),
-    refetchOnWindowFocus: false,
+  const buildView = (): DidaView => ({
+    project_id: projectId,
+    tab,
+    mode,
+    range,
+    search,
+    priority,
+    tag,
+    show_completed: showCompleted,
   });
+  const viewRef = useRef<DidaView>(buildView());
+  viewRef.current = buildView();
 
-  const doneQ = useQuery({
-    queryKey: ['dida-done', scope, projectId, range],
-    queryFn: () =>
-      queryCmd('dida_tasks_completed', {
-        project_ids: scope === 'all' ? projects.map((p) => p.id) : [projectId],
-        from: isoAt(-Number(range)),
-        to: isoAt(1),
-      }),
-    enabled:
-      configured &&
-      view === 'done' &&
-      (scope === 'all' ? projects.length > 0 : !!projectId),
-    refetchOnWindowFocus: false,
-  });
+  const debRef = useRef<ReturnType<typeof makeDebouncedSave> | null>(null);
+  useEffect(() => {
+    const deb = makeDebouncedSave(1000, () => {
+      void runCmd('dida_view_set', { view: viewRef.current }, { onError: () => {} });
+    });
+    debRef.current = deb;
+    const onHide = () => {
+      if (document.visibilityState === 'hidden') deb.flush();
+    };
+    document.addEventListener('visibilitychange', onHide);
+    window.addEventListener('pagehide', onHide);
+    return () => {
+      document.removeEventListener('visibilitychange', onHide);
+      window.removeEventListener('pagehide', onHide);
+      deb.cancel();
+      debRef.current = null;
+    };
+  }, []);
 
-  const active = view === 'open' ? openQ : doneQ;
-  const raw = useMemo(() => active.data ?? [], [active.data]);
+  useEffect(() => {
+    if (!hydratedRef.current) return;
+    debRef.current?.schedule();
+  }, [projectId, tab, mode, range, search, priority, tag, showCompleted]);
+
+  // ---- 派生数据 ----
+  const selectedProject = projects.find((p) => p.id === projectId) ?? null;
+  const isNoteProject = selectedProject?.kind === 'NOTE';
+
+  const smartProjects = useMemo(() => filterSmartProjects(projects), [projects]);
+
+  /** 当前清单池：已完成页签取区间归档；笔记清单取笔记；其余取任务清单。 */
+  const pool = useMemo(() => {
+    if (tab === 'done') return completed;
+    if (isNoteProject) return notes;
+    if (projectId === '') {
+      const smartIds = new Set(smartProjects.map((p) => p.id));
+      return tasks.filter((t) => smartIds.has(t.project_id));
+    }
+    return tasks.filter((t) => t.project_id === projectId);
+  }, [tab, isNoteProject, notes, tasks, completed, projectId, smartProjects]);
+
+  // 未完成页签开启「显示已完成」时，把区间归档混入同一池，继续按优先级排、整体压暗。
+  const mixedPool = useMemo(() => {
+    if (tab === 'open' && showCompleted) return [...pool, ...completed];
+    return pool;
+  }, [tab, showCompleted, pool, completed]);
 
   const tags = useMemo(
-    () => Array.from(new Set(raw.flatMap((t) => t.tags))).sort(),
-    [raw],
+    () => Array.from(new Set(mixedPool.flatMap((t) => t.tags))).sort(),
+    [mixedPool],
   );
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return raw.filter((task) => {
-      if (view === 'open' && isCompleted(task)) return false;
-      if (priorityFilter !== 'all' && String(task.priority) !== priorityFilter) return false;
-      if (tagFilter !== 'all' && !task.tags.includes(tagFilter)) return false;
+    return mixedPool.filter((task) => {
+      if (priority !== '' && String(task.priority) !== priority) return false;
+      if (tag !== 'all' && !task.tags.includes(tag)) return false;
       if (!q) return true;
       return [task.title, task.content ?? '', task.desc ?? '', ...task.tags, ...task.items.map((i) => i.title)]
         .join(' ')
         .toLowerCase()
         .includes(q);
     });
-  }, [raw, search, priorityFilter, tagFilter, view]);
+  }, [mixedPool, search, priority, tag]);
 
-  const rows: DidaRow[] = useMemo(() => flattenTree(filtered), [filtered]);
+  const rows: DidaRow[] = useMemo(() => sortedFlatten(filtered), [filtered]);
 
+  const selectorOptions = useMemo(
+    () => [
+      { value: '', label: '全部清单' },
+      ...projects.map((p) => {
+        const group = groups.find((g) => g.id === p.group_id)?.name;
+        const prefix = group ? `${group} / ` : '';
+        const note = p.kind === 'NOTE' ? '（笔记）' : '';
+        return { value: p.id, label: `${prefix}${p.name}${note}` };
+      }),
+    ],
+    [projects, groups],
+  );
+
+  // ---- 动作 ----
   const invalidate = useCallback(() => {
-    qc.invalidateQueries({ queryKey: ['dida-open'] });
-    qc.invalidateQueries({ queryKey: ['dida-done'] });
+    qc.invalidateQueries({ queryKey: ['dida-snapshot'] });
   }, [qc]);
 
   const openEditor = (task: DidaTask | null, parentId?: string) => {
@@ -160,15 +282,29 @@ export default function DidaPage() {
     invalidate();
   };
 
+  const reopenTask = async (task: DidaTask) => {
+    const saved = await runCmd('dida_task_reopen', {
+      project_id: task.project_id,
+      task_id: task.id,
+    });
+    if (saved === undefined) return;
+    toast(`已恢复「${task.title}」进行中`);
+    invalidate();
+  };
+
   /** 勾选清单子项：本地先改（可逆），回执失败再回滚。 */
   const toggleItem = async (task: DidaTask, index: number, done: boolean) => {
-    const key = view === 'open' ? ['dida-open', scope, projectId] : ['dida-done', scope, projectId, range];
-    const before = qc.getQueryData<DidaTask[]>(key);
+    const before = qc.getQueryData<DidaSnapshotLike>(['dida-snapshot']);
     const nextItems = task.items.map((item, i) =>
       i === index ? { ...item, status: done ? 1 : 0 } : item,
     );
-    qc.setQueryData<DidaTask[]>(key, (list) =>
-      list?.map((t) => (t.id === task.id ? { ...t, items: nextItems } : t)),
+    qc.setQueryData<DidaSnapshotLike>(['dida-snapshot'], (list) =>
+      list
+        ? {
+            ...list,
+            tasks: list.tasks.map((t) => (t.id === task.id ? { ...t, items: nextItems } : t)),
+          }
+        : list,
     );
     const saved = await runCmd('dida_task_save', {
       input: {
@@ -188,19 +324,25 @@ export default function DidaPage() {
         items: nextItems,
         parent_id: task.parent_id,
         sort_order: task.sort_order,
+        status: null,
       },
     });
     if (saved === undefined) {
-      qc.setQueryData(key, before);
+      qc.setQueryData(['dida-snapshot'], before);
       return;
     }
-    qc.setQueryData<DidaTask[]>(key, (list) =>
-      list?.map((t) => (t.id === task.id ? saved : t)),
+    qc.setQueryData<DidaSnapshotLike>(['dida-snapshot'], (list) =>
+      list
+        ? {
+            ...list,
+            tasks: list.tasks.map((t) => (t.id === task.id ? saved : t)),
+          }
+        : list,
     );
   };
 
   const deleteTask = async (task: DidaTask) => {
-    const children = raw.filter((t) => t.parent_id === task.id);
+    const children = pool.filter((t) => t.parent_id === task.id);
     const ok = await confirmAction({
       title: '删除任务',
       message:
@@ -211,10 +353,7 @@ export default function DidaPage() {
       okText: '删除',
     });
     if (!ok) return;
-    const result = await runCmd('dida_task_delete', {
-      project_id: task.project_id,
-      task_id: task.id,
-    });
+    const result = await runCmd('dida_task_delete', { project_id: task.project_id, task_id: task.id });
     if (result === undefined) return;
     setUndo({ task, childIds: children.map((c) => c.id) });
     setSelected((set) => {
@@ -247,6 +386,7 @@ export default function DidaPage() {
         items: task.items,
         parent_id: task.parent_id || null,
         sort_order: task.sort_order,
+        status: null,
       },
     });
     if (!saved) return;
@@ -305,6 +445,13 @@ export default function DidaPage() {
     toast(`已删除 ${done} / ${pairs.length} 条`);
   };
 
+  const saveProject = (project: DidaProject) => {
+    setProjectDialogOpen(false);
+    setEditingProject(null);
+    setProjectId(project.id);
+    invalidate();
+  };
+
   // ---- 未配置 / 加载中 / 出错 ----
   if (stateQ.isLoading) {
     return (
@@ -329,11 +476,29 @@ export default function DidaPage() {
     return <TokenGate onSaved={() => qc.invalidateQueries({ queryKey: ['dida-state'] })} />;
   }
 
-  const allChecked = rows.length > 0 && rows.every((r) => selected.has(r.task.id));
-  const openCount = raw.filter((t) => !isCompleted(t)).length;
-  const overdueCount = raw.filter(
-    (t) => !isCompleted(t) && t.due_date && new Date(t.due_date.replace(/\+\d{4}$/, '+08:00')).getTime() < Date.now(),
+  const projectNames = new Map(projects.map((p) => [p.id, p.name]));
+  const showQuadrant = tab === 'open' && mode === 'quadrant' && !isNoteProject;
+  const openCount = pool.filter((t) => !isCompleted(t)).length;
+  const overdueCount = pool.filter(
+    (t) =>
+      !isCompleted(t) &&
+      t.due_date &&
+      new Date(t.due_date.replace(/\+\d{4}$/, '+08:00')).getTime() < Date.now(),
   ).length;
+
+  const clearFilters = () => {
+    setSearch('');
+    setPriority('');
+    setTag('all');
+  };
+
+  const quadrantGroups = QUADRANTS.map((q) => ({
+    ...q,
+    tasks: filtered
+      .filter((t) => quadrantOf(t.priority) === q.key)
+      .slice()
+      .sort(compareTasks),
+  }));
 
   return (
     <div className="flex flex-col gap-3">
@@ -345,8 +510,8 @@ export default function DidaPage() {
               已配置
             </Tag>
             <span className="text-xs text-muted tabular-nums">
-              {view === 'open' ? `${openCount} 条未完成` : `${raw.length} 条已完成`}
-              {view === 'open' && overdueCount > 0 && ` · ${overdueCount} 条逾期`}
+              {tab === 'open' ? `${openCount} 条未完成` : `${completed.length} 条已完成`}
+              {tab === 'open' && overdueCount > 0 && ` · ${overdueCount} 条逾期`}
             </span>
           </span>
         }
@@ -354,10 +519,10 @@ export default function DidaPage() {
           <div className="flex flex-wrap items-center gap-1.5">
             <Button
               size="sm"
-              variant={view === 'open' ? 'soft' : 'ghost'}
-              aria-pressed={view === 'open'}
+              variant={tab === 'open' ? 'soft' : 'ghost'}
+              aria-pressed={tab === 'open'}
               onClick={() => {
-                setView('open');
+                setTab('open');
                 setSelected(new Set());
               }}
             >
@@ -366,21 +531,66 @@ export default function DidaPage() {
             </Button>
             <Button
               size="sm"
-              variant={view === 'done' ? 'soft' : 'ghost'}
-              aria-pressed={view === 'done'}
+              variant={tab === 'done' ? 'soft' : 'ghost'}
+              aria-pressed={tab === 'done'}
               onClick={() => {
-                setView('done');
+                setTab('done');
                 setSelected(new Set());
               }}
             >
               <Archive size={13} />
               已完成
             </Button>
-            <Button size="sm" variant="ghost" onClick={() => invalidate()}>
+            {tab === 'open' && !isNoteProject && (
+              <>
+                <Button
+                  size="sm"
+                  variant={mode === 'list' ? 'soft' : 'ghost'}
+                  aria-pressed={mode === 'list'}
+                  onClick={() => setMode('list')}
+                >
+                  <List size={13} />
+                  列表
+                </Button>
+                <Button
+                  size="sm"
+                  variant={mode === 'quadrant' ? 'soft' : 'ghost'}
+                  aria-pressed={mode === 'quadrant'}
+                  onClick={() => setMode('quadrant')}
+                >
+                  <LayoutGrid size={13} />
+                  四象限
+                </Button>
+              </>
+            )}
+            <Button size="sm" variant="ghost" onClick={() => void snapshotQ.refetch()}>
               <RefreshCw size={13} />
               刷新
             </Button>
-            {view === 'open' && (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setEditingProject(selectedProject);
+                setProjectDialogOpen(true);
+              }}
+              disabled={!selectedProject}
+            >
+              <Pencil size={13} />
+              编辑清单
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setEditingProject(null);
+                setProjectDialogOpen(true);
+              }}
+            >
+              <Plus size={13} />
+              新建清单
+            </Button>
+            {tab === 'open' && (
               <Button size="sm" variant="primary" onClick={() => openEditor(null)}>
                 <Plus size={13} />
                 新建任务
@@ -390,58 +600,31 @@ export default function DidaPage() {
         }
         flush
       >
-        {stateQ.data?.error && (
-          <div className="px-3 pt-3">
-            <Notice tone="bad">
-              {stateQ.data.error}
-              <Button
-                size="sm"
-                variant="ghost"
-                className="ml-2"
-                onClick={() => void stateQ.refetch()}
-              >
-                重试
-              </Button>
-            </Notice>
+        {errors.length > 0 && (
+          <div className="flex flex-col gap-2 px-3 pt-3">
+            {errors.map((err) => (
+              <Notice key={err.partition} tone="warn">
+                「{err.partition}」分区读取失败：{err.message}，其余数据照常显示。
+              </Notice>
+            ))}
           </div>
         )}
 
         <div className="flex flex-wrap items-end gap-2 border-b border-line bg-sunken px-3 py-2">
-          <Field label="范围" htmlFor="dida-scope">
+          <Field label="清单" htmlFor="dida-project-picker">
             <Picker
-              id="dida-scope"
-              label="范围"
-              className="w-28"
-              value={scope}
+              id="dida-project-picker"
+              label="清单"
+              className="w-48"
+              value={projectId}
               onValueChange={(next) => {
-                setScope(next as Scope);
+                setProjectId(next);
                 setSelected(new Set());
               }}
-              options={[
-                { value: 'all', label: '全部清单' },
-                { value: 'project', label: '单个清单' },
-              ]}
+              options={selectorOptions}
             />
           </Field>
-          {scope === 'project' && (
-            <Field label="清单" htmlFor="dida-project">
-              <Picker
-                id="dida-project"
-                label="清单"
-                className="w-40"
-                value={projectId}
-                onValueChange={(next) => {
-                  setProjectId(next);
-                  setSelected(new Set());
-                }}
-                options={projects.map((p) => ({
-                  value: p.id,
-                  label: p.closed ? `${p.name}（已关闭）` : p.name,
-                }))}
-              />
-            </Field>
-          )}
-          {view === 'done' && (
+          {tab === 'done' && (
             <Field label="完成时间" htmlFor="dida-range">
               <Picker
                 id="dida-range"
@@ -468,10 +651,10 @@ export default function DidaPage() {
               id="dida-priority-filter"
               label="按优先级筛选"
               className="w-24"
-              value={priorityFilter}
-              onValueChange={setPriorityFilter}
+              value={priority}
+              onValueChange={setPriority}
               options={[
-                { value: 'all', label: '全部' },
+                { value: '', label: '全部' },
                 { value: '5', label: '高' },
                 { value: '3', label: '中' },
                 { value: '1', label: '低' },
@@ -485,8 +668,8 @@ export default function DidaPage() {
                 id="dida-tag-filter"
                 label="按标签筛选"
                 className="w-28"
-                value={tagFilter}
-                onValueChange={setTagFilter}
+                value={tag}
+                onValueChange={setTag}
                 options={[
                   { value: 'all', label: '全部标签' },
                   ...tags.map((t) => ({ value: t, label: t })),
@@ -494,25 +677,23 @@ export default function DidaPage() {
               />
             </Field>
           )}
-          {(search || priorityFilter !== 'all' || tagFilter !== 'all') && (
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => {
-                setSearch('');
-                setPriorityFilter('all');
-                setTagFilter('all');
-              }}
-            >
+          {(search || priority !== '' || tag !== 'all') && (
+            <Button size="sm" variant="ghost" onClick={clearFilters}>
               清除筛选
             </Button>
           )}
-          <span className="flex-1" />
-          <Hint content="当前显示 / 取回总数" focusable={false}>
+          <div className="ml-auto flex items-center gap-2">
+            <Switch
+              checked={showCompleted}
+              onCheckedChange={setShowCompleted}
+              label="显示已完成"
+              hint="未完成视图里混入区间内已完成任务"
+              size="sm"
+            />
             <span className="text-xs text-muted tabular-nums">
-              {rows.length} / {raw.length}
+              {rows.length} / {filtered.length}
             </span>
-          </Hint>
+          </div>
         </div>
 
         {undo && (
@@ -532,7 +713,7 @@ export default function DidaPage() {
         {selected.size > 0 && (
           <div className="flex flex-wrap items-center gap-2 border-b border-line bg-hover px-3 py-2">
             <span className="text-sm text-fg2 tabular-nums">已选 {selected.size} 条</span>
-            {view === 'open' && (
+            {tab === 'open' && (
               <>
                 <Button size="sm" variant="soft" onClick={() => void bulkComplete()}>
                   <CheckCheck size={13} />
@@ -566,31 +747,95 @@ export default function DidaPage() {
           </div>
         )}
 
-        {active.isError ? (
+        {snapshotQ.isError ? (
           <div className="p-3">
             <StateBlock
               kind="error"
-              title={view === 'done' ? '读不到已完成任务' : '读不到任务'}
-              detail={
-                view === 'done'
-                  ? '已完成任务按完成时间区间取；平台若拒绝该端点，原因见「日志 → 执行动作」。'
-                  : '先确认口令仍有效，再重试。'
-              }
-              onRetry={() => void active.refetch()}
+              title="读不到滴答数据"
+              detail="先确认口令仍有效，再重试；平台拒绝的原因见「日志 → 执行动作」。"
+              onRetry={() => void snapshotQ.refetch()}
             />
+          </div>
+        ) : showQuadrant ? (
+          <div className="grid gap-3 p-3 sm:grid-cols-2">
+            {quadrantGroups.map((q) => (
+              <div key={q.key} className={`flex flex-col rounded-lg border border-line ${q.soft}`}>
+                <header className="flex items-center gap-2 border-b border-line px-3 py-2">
+                  <span className={`h-2 w-2 rounded-full ${q.bar}`} aria-hidden />
+                  <span className="text-sm font-semibold text-fg">{q.key}</span>
+                  <span className="text-xs text-muted">{q.title}</span>
+                  <span className="ml-auto text-xs text-muted tabular-nums">{q.tasks.length}</span>
+                </header>
+                <div className="flex min-h-24 flex-col gap-1 p-2">
+                  {q.tasks.length === 0 ? (
+                    <p className="px-2 py-4 text-center text-xs text-muted">没有任务</p>
+                  ) : (
+                    q.tasks.map((task) => (
+                      <div
+                        key={task.id}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => openEditor(task)}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter' || event.key === ' ') {
+                            event.preventDefault();
+                            openEditor(task);
+                          }
+                        }}
+                        className="flex cursor-pointer items-center gap-2 rounded-md bg-card px-2 py-1.5 transition-colors duration-[var(--dur-1)] hover:border-line-strong"
+                      >
+                        <Checkbox
+                          checked={isCompleted(task)}
+                          aria-label={`${isCompleted(task) ? '恢复' : '完成'}「${task.title}」`}
+                          onChange={() =>
+                            isCompleted(task) ? void reopenTask(task) : void completeTask(task)
+                          }
+                          onClick={(event) => event.stopPropagation()}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <span className="block truncate text-sm text-fg">{task.title}</span>
+                          <span className="block truncate text-xs text-muted">
+                            {projectNames.get(task.project_id) ?? task.project_id}
+                            {formatDueInZone(
+                              task.due_date,
+                              task.is_all_day,
+                              isCompleted(task),
+                              task.time_zone,
+                            )
+                              ? ` · ${formatDueInZone(task.due_date, task.is_all_day, isCompleted(task), task.time_zone)?.text}`
+                              : ''}
+                          </span>
+                        </div>
+                        <Tag tone={PRIORITY_TAG_TONE[task.priority] ?? 'muted'}>
+                          {task.priority === 0 ? '无' : String(task.priority)}
+                        </Tag>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            ))}
           </div>
         ) : (
           <DataTable<DidaRow>
             columns={didaColumns({
-              projectNames: scope === 'all' ? projectNames : undefined,
-              onToggleItem: view === 'open' ? (t, i, d) => void toggleItem(t, i, d) : undefined,
+              projectNames: projectId === '' ? projectNames : undefined,
+              onToggleItem:
+                tab === 'open' ? (t, i, d) => void toggleItem(t, i, d) : undefined,
             })}
             rows={rows}
             rowKey={(row) => row.task.id}
-            loading={active.isLoading}
+            loading={snapshotQ.isLoading}
             skeletonRows={6}
             stickyHead
-            defaultSort={view === 'open' ? { key: 'due', dir: 'asc' } : undefined}
+            rowClassName={(row) =>
+              [
+                isCompleted(row.task) ? 'opacity-60' : '',
+                ROW_PRIORITY_BG[row.task.priority] ?? '',
+              ]
+                .filter(Boolean)
+                .join(' ')
+            }
             lead={{
               width: 32,
               cell: (row) => (
@@ -612,38 +857,27 @@ export default function DidaPage() {
               (task) => void completeTask(task),
               (task) => openEditor(task),
               (task) => void deleteTask(task),
-              view === 'open' ? (task) => openEditor(null, task.id) : undefined,
+              tab === 'open' ? (task) => openEditor(null, task.id) : undefined,
+              (task) => void reopenTask(task),
             )}
             empty={
               <StateBlock
                 kind="empty"
                 title={
-                  raw.length === 0
-                    ? view === 'done'
+                  mixedPool.length === 0
+                    ? tab === 'done'
                       ? '这个区间里没有已完成任务'
                       : '没有未完成任务'
                     : '没有匹配的任务'
                 }
                 detail={
-                  raw.length === 0
-                    ? view === 'done'
-                      ? '换一个更长的时间区间，或先在滴答里完成几条任务。'
-                      : scope === 'all'
-                        ? '平台返回的全部清单未完成任务为空。先在「单个清单」里核对一遍，确认任务没被完成或删掉。'
-                        : '点「新建任务」写入第一条。'
+                  mixedPool.length === 0
+                    ? '换一个更长的时间区间，或先在滴答里写几条任务。'
                     : '当前筛选把任务挡住了，不是任务丢了。'
                 }
                 action={
-                  raw.length > 0 ? (
-                    <Button
-                      size="sm"
-                      variant="soft"
-                      onClick={() => {
-                        setSearch('');
-                        setPriorityFilter('all');
-                        setTagFilter('all');
-                      }}
-                    >
+                  mixedPool.length > 0 && filtered.length === 0 ? (
+                    <Button size="sm" variant="soft" onClick={clearFilters}>
                       清除筛选
                     </Button>
                   ) : undefined
@@ -656,7 +890,7 @@ export default function DidaPage() {
         {rows.length > 0 && (
           <div className="flex items-center gap-2 border-t border-line px-3 py-1.5">
             <Checkbox
-              checked={allChecked}
+              checked={rows.length > 0 && rows.every((r) => selected.has(r.task.id))}
               aria-label="全选当前列表"
               onChange={(event) =>
                 setSelected(event.target.checked ? new Set(rows.map((r) => r.task.id)) : new Set())
@@ -664,9 +898,7 @@ export default function DidaPage() {
             />
             <span className="text-xs text-muted">全选当前列表</span>
             <span className="flex-1" />
-            <span className="text-xs text-muted">
-              子项可直接勾选；父子任务用操作列的「+」新建
-            </span>
+            <span className="text-xs text-muted">子项可直接勾选；父子任务用操作列的「+」新建</span>
           </div>
         )}
       </Section>
@@ -675,7 +907,7 @@ export default function DidaPage() {
         open={editorOpen}
         task={editing}
         projects={projects}
-        tasks={raw}
+        tasks={pool}
         defaultProjectId={editing?.project_id || projectId || projects[0]?.id || ''}
         defaultParentId={childParent}
         onClose={() => {
@@ -688,9 +920,39 @@ export default function DidaPage() {
           invalidate();
         }}
       />
+
+      <ProjectDialog
+        open={projectDialogOpen}
+        editing={editingProject}
+        options={optionsQ.data ?? null}
+        groups={groups}
+        onClose={() => {
+          setProjectDialogOpen(false);
+          setEditingProject(null);
+        }}
+        onSaved={saveProject}
+      />
     </div>
   );
 }
+
+/** 四象限卡片里的优先级标签语气。 */
+const PRIORITY_TAG_TONE: Record<number, 'bad' | 'warn' | 'accent' | 'muted'> = {
+  5: 'bad',
+  3: 'warn',
+  1: 'accent',
+  0: 'muted',
+};
+
+type DidaSnapshotLike = {
+  configured: boolean;
+  projects: DidaProject[];
+  groups: unknown[];
+  tasks: DidaTask[];
+  notes: DidaTask[];
+  completed: DidaTask[];
+  errors: unknown[];
+};
 
 /** 未配置：填 API 口令。校验通过才落库，无效口令不占「已配置」位。 */
 function TokenGate({ onSaved }: { onSaved: () => void }) {
