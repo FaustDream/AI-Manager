@@ -24,9 +24,16 @@ describe('账号中心平台分组', () => {
     expect(groups.map((g) => g.key)).toEqual(['workbuddy', 'workbuddy_intl']);
   });
 
-  it('每个平台可单独指定版式与积分割面', () => {
+  it('所有平台统一卡片容器版式', () => {
     expect(presentationFor('zcode', 'zcode').variant).toBe('cards');
+    expect(presentationFor('workbuddy', 'workbuddy').variant).toBe('cards');
+    expect(presentationFor('trae', 'trae').variant).toBe('cards');
+    expect(presentationFor('zzz-unknown', 'zzz-unknown').variant).toBe('cards');
+  });
+
+  it('每个平台保留自己的积分割面', () => {
     expect(presentationFor('ima', 'ima').creditLabel).toBe('算力');
-    expect(presentationFor('workbuddy', 'workbuddy').variant).toBe('rows');
+    expect(presentationFor('workbuddy', 'workbuddy').creditLabel).toBe('积分');
+    expect(presentationFor('zcode', 'zcode').creditLabel).toBe('余额 / 配额');
   });
 });

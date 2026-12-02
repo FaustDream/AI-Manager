@@ -10,12 +10,9 @@ import { confirmAction } from '@/components/ui/confirm';
 import { queryCmd, runCmd, useBusy } from '@/lib/cmd';
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { errKind, errText } from '@/lib/ipc';
-import { Input, StateBlock } from '@/components/ui/form';
-import { Hint, Picker } from '@/components/ui';
-import { Button } from '@/components/ui/button';
+import { StateBlock } from '@/components/ui/form';
 import { toast } from '@/components/ui/toast';
 import { fmtMs } from '@/lib/format';
-import { matchesQuery, sortRows, type SortState, type SortValue } from '@/lib/sort';
 import {
   FEATURE_RESTORE,
   FEATURE_SWITCH,
@@ -29,6 +26,7 @@ import { RestoreDialog, SwitchDialog } from './actions';
 import { AccountList } from './list';
 import { AddAccountDialog, AccountToolbar } from './toolbar';
 import { moveBy, useRowDrag } from './use-row-drag';
+import { moveGroupBy, useGroupDrag } from './use-group-drag';
 import { groupAccounts } from './platform-presentation';
 import { getAccountLayout } from '@/app/skins/registry';
 import { useThemeChoice } from '@/lib/theme';
@@ -37,21 +35,6 @@ import { useThemeChoice } from '@/lib/theme';
 const HostedHub = lazy(() => import('@/capabilities/hub/page'));
 const HostedSessions = lazy(() => import('@/capabilities/sessions/page'));
 const HostedModelApi = lazy(() => import('@/capabilities/model-api/page'));
-
-/**
- * 排序取值：与旧表头同一套口径（登录用到期时刻，签到用三档枚举），
- * 这样从表头排序迁过来时，「谁该先处理」的结论不会变。
- */
-const SORT_VALUE: Record<string, (row: AccountView) => SortValue> = {
-  platform: (row) => row.platform_label,
-  name: (row) => row.name,
-  login: (row) => row.expires_at,
-  credit: (row) => row.balance,
-  expiring: (row) => row.expiring_10d,
-  checkin: (row) => (row.requires_checkin ? (row.checked_in === true ? 2 : 1) : 0),
-};
-
-type StateFilter = 'all' | 'expired' | 'expiring' | 'unchecked' | 'failed' | 'credit';
 
 export default function AccountCenterPage() {
   const qc = useQueryClient();
@@ -99,49 +82,8 @@ export default function AccountCenterPage() {
   const [queryErrors, setQueryErrors] = useState<Record<string, string>>({});
   const rows = accounts.data ?? [];
 
-  // ---- 筛选与排序（只看这一次，不落库：列表顺序的持久化仍归拖拽管）----
-  const [query, setQuery] = useState('');
-  // 一个下拉装两类状态：登录凭据（能不能用）与积分临期（要不要赶紧用掉），
-  // 字面写清是哪一个，别让人以为「7 天内到期」在说同一个东西
-  const [stateFilter, setStateFilter] = useState<StateFilter>('all');
-  const [sort, setSort] = useState<SortState | null>(null);
-
-  const filtered = useMemo(() => {
-    const now = Date.now();
-    return rows.filter((row) => {
-      if (stateFilter === 'expired' && !(row.expires_at !== null && row.expires_at <= now)) return false;
-      if (
-        stateFilter === 'expiring' &&
-        !(row.expires_at !== null && row.expires_at > now && row.expires_at - now <= 7 * 86400_000)
-      ) {
-        return false;
-      }
-      if (stateFilter === 'unchecked' && !(row.requires_checkin && row.checked_in !== true)) return false;
-      if (stateFilter === 'failed' && !(row.last_fail_at !== null && now - row.last_fail_at <= 86400_000)) {
-        return false;
-      }
-      if (stateFilter === 'credit') {
-        const at = row.lot_expires_at;
-        if (at === null || at <= now || at - now > 7 * 86400_000 || (row.balance ?? 0) <= 0) return false;
-      }
-      return matchesQuery([row.name, row.platform_label, row.iid, row.note], query);
-    });
-  }, [rows, stateFilter, query]);
-
-  // 没排序时就是后端保存的 sort_order：用户手动拖到哪，下次打开还在哪
-  const visible = useMemo(
-    () => sortRows(filtered, sort, (row, key) => SORT_VALUE[key]?.(row)),
-    [filtered, sort],
-  );
-
-  const filtering = query.trim() !== '' || stateFilter !== 'all' || sort !== null;
-
-  const clearFilters = () => {
-    setQuery('');
-    setStateFilter('all');
-    setSort(null);
-  };
-
+  // 列表顺序就是后端保存的 sort_order：用户手动拖到哪，下次打开还在哪。
+  // 页面不设筛选/排序入口：账号不多时它们只是占一行，拖拽已经能表达人工顺序。
   const selectedRow = rows.find((r) => r.iid === selected) ?? null;
   const currentSet = useMemo(() => new Set(current.data ?? []), [current.data]);
   const switchableSet = useMemo(() => new Set(switchable.data ?? []), [switchable.data]);
@@ -203,16 +145,30 @@ export default function AccountCenterPage() {
   }, [switchedIid]);
 
   // ---- 拖动排序：指针逻辑在 use-row-drag，这里只负责持久化 ----
-  // 排序生效时不允许拖拽：拖出来的是「排序后的视图顺序」，写回后端会把人工顺序搅乱
-  const { dragging, dropAt, startDrag } = useRowDrag(visible, sort ? 'sorted' : busy, async (iids) => {
+  // 分组与账号共用同一条 account_reorder：前者移动整块，后者移动单个账号。
+  const commitOrder = async (iids: string[]) => {
     if ((await runCmd('account_reorder', { iids })) === undefined) return;
     qc.invalidateQueries({ queryKey: ['accounts'] });
-  });
+  };
+  const { dragging, dropAt, startDrag } = useRowDrag(rows, busy, commitOrder);
+  const { dragging: groupDragging, dropAt: groupDropAt, startDrag: startGroupDrag } = useGroupDrag(
+    rows,
+    busy,
+    commitOrder,
+  );
+
+  /** 键盘上移/下移分组：与拖拽一样整块重排，走同一条 account_reorder。 */
+  const moveGroup = async (key: string, delta: number) => {
+    if (busy) return;
+    const iids = moveGroupBy(rows, key, delta);
+    if (!iids) return;
+    await commitOrder(iids);
+  };
 
   /** 键盘上移/下移：分组后只在同组内移动，仍走同一条 account_reorder。 */
   const moveRow = async (iid: string, delta: number) => {
     if (busy) return;
-    const group = groupAccounts(visible).find((g) => g.rows.some((r) => r.iid === iid));
+    const group = groupAccounts(rows).find((g) => g.rows.some((r) => r.iid === iid));
     if (!group) return;
     const moved = moveBy(
       group.rows.map((r) => r.iid),
@@ -220,7 +176,7 @@ export default function AccountCenterPage() {
       delta,
     );
     if (!moved) return;
-    const iids = visible.map((r) => r.iid);
+    const iids = rows.map((r) => r.iid);
     const slots = group.rows.map((r) => r.iid);
     const positions = slots.map((id) => iids.indexOf(id));
     positions.forEach((pos, at) => {
@@ -234,9 +190,9 @@ export default function AccountCenterPage() {
   // 也在这一发里落地），再对今天还没签的账号签到；已签的只刷积分，不重复提交。
   const refreshAndCheckin = () =>
     runBusy('round', async () => {
-      const iids = visible.filter((r) => r.has_secret && r.enabled).map((r) => r.iid);
+      const iids = rows.filter((r) => r.has_secret && r.enabled).map((r) => r.iid);
       if (iids.length === 0) {
-        toast('当前筛选下没有可刷新的账号（先添加账号）');
+        toast('没有可刷新的账号（先添加账号）');
         return;
       }
       const report = await runCmd('checkin_refresh', { iids });
@@ -275,9 +231,9 @@ export default function AccountCenterPage() {
   // 并同步登录态。余额不在这一步查（那是「签到 · 积分」按钮）。
   const batchRefreshCredentials = () =>
     runBusy('refresh-credentials', async () => {
-      const iids = visible.map((r) => r.iid);
+      const iids = rows.map((r) => r.iid);
       if (iids.length === 0) {
-        toast('当前筛选下没有账号');
+        toast('还没有账号');
         return;
       }
       const report = await runCmd('account_refresh_credentials', { iids });
@@ -415,77 +371,13 @@ export default function AccountCenterPage() {
         slots={{
           header:
             module === 'accounts' ? (
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <h1 className="text-lg font-semibold tracking-tight text-fg">账号中心</h1>
-                  <p className="mt-0.5 text-xs text-muted">
-                    账号池 / 技能 MCP / 会话 / 接口反代，同一工作台完成切换与排查
-                  </p>
-                </div>
+              <div className="flex flex-wrap items-center justify-end gap-3">
                 <AccountToolbar
                   busy={busy}
                   onAdd={() => setAddOpen(true)}
                   onRefreshAndCheckin={refreshAndCheckin}
                   onRefreshCredentials={batchRefreshCredentials}
                 />
-              </div>
-            ) : null,
-          toolbar:
-            module === 'accounts' ? (
-              /* 筛选行单独成卡：动作区已上移到页头，避免两条工具条叠在一起 */
-              <div className="rounded-xl bg-card p-3 shadow-card">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Input
-                    className="w-56"
-                    value={query}
-                    aria-label="搜索账号"
-                    placeholder="搜索昵称 / UID / 平台 / 备注"
-                    onChange={(e) => setQuery(e.target.value)}
-                  />
-                  {/* 平台筛选已移除：列表按平台分组，组头直接显示平台与积分口径 */}
-                  {/* 一个下拉同时装「登录凭据」与「积分临期」两类状态，选项字面已区分清楚 */}
-                  <Picker
-                    className="w-44"
-                    value={stateFilter}
-                    label="按状态筛选"
-                    onValueChange={(v) => setStateFilter(v as StateFilter)}
-                    options={[
-                      { value: 'all', label: '全部状态' },
-                      { value: 'expired', label: '凭据已过期' },
-                      { value: 'expiring', label: '凭据 7 天内到期' },
-                      { value: 'credit', label: '积分 7 天内到期' },
-                      { value: 'unchecked', label: '今日未签' },
-                      { value: 'failed', label: '24 小时内失败' },
-                    ]}
-                  />
-                  <Picker
-                    className="w-40"
-                    value={sort ? `${sort.key}:${sort.dir}` : 'manual'}
-                    label="排序方式"
-                    onValueChange={(v) => {
-                      if (v === 'manual') return setSort(null);
-                      const [key, dir] = v.split(':');
-                      setSort({ key, dir: dir as 'asc' | 'desc' });
-                    }}
-                    options={[
-                      { value: 'manual', label: '手动顺序' },
-                      { value: 'credit:desc', label: '积分 高 → 低' },
-                      { value: 'login:asc', label: '凭据 最早到期' },
-                      { value: 'name:asc', label: '昵称 A → Z' },
-                    ]}
-                  />
-                  {filtering && (
-                    <Button size="sm" variant="ghost" onClick={clearFilters}>
-                      清除筛选
-                    </Button>
-                  )}
-                  <span className="flex-1" />
-                  <Hint content="当前显示 / 全部账号" focusable={false}>
-                    <span className="text-xs text-muted tabular-nums">
-                      {visible.length} / {rows.length}
-                    </span>
-                  </Hint>
-                </div>
               </div>
             ) : null,
           content:
@@ -500,21 +392,17 @@ export default function AccountCenterPage() {
                       onRetry={() => accounts.refetch()}
                     />
                   </div>
-                ) : !accounts.isLoading && visible.length === 0 ? (
+                ) : !accounts.isLoading && rows.length === 0 ? (
                   <div className="rounded-xl bg-card shadow-card">
                     <StateBlock
                       kind="empty"
-                      title={filtering ? '没有符合条件的账号' : '还没有账号'}
-                      detail={
-                        filtering
-                          ? `共 ${rows.length} 个账号，当前筛选一个都没匹配上。`
-                          : '启动时默认扫描客户端（可在设置里关掉）；也可以点「添加账号」登录后入库。'
-                      }
+                      title="还没有账号"
+                      detail="启动时默认扫描客户端（可在设置里关掉）；也可以点「添加账号」登录后入库。"
                     />
                   </div>
                 ) : (
                   <AccountList
-                    rows={visible}
+                    rows={rows}
                     selected={selected}
                     onSelect={setSelected}
                     currentSet={currentSet}
@@ -531,13 +419,15 @@ export default function AccountCenterPage() {
                     dropAt={dropAt}
                     startDrag={startDrag}
                     moveRow={(iid, delta) => void moveRow(iid, delta)}
+                    groupDragging={groupDragging}
+                    groupDropAt={groupDropAt}
+                    startGroupDrag={startGroupDrag}
+                    moveGroup={(key, delta) => void moveGroup(key, delta)}
                     onSwitch={setSwitchTarget}
                     onRestore={setRestoreTarget}
                     onToggleEnabled={(row) => void toggleEnabled(row)}
                     onDelete={(row) => void removeAccount(row)}
                     loading={accounts.isLoading}
-                    filtering={filtering}
-                    total={rows.length}
                   />
                 )}
               </div>

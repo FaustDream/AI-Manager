@@ -38,6 +38,18 @@ function trimAmount(n: number): string {
   return String(Number(n.toFixed(2)));
 }
 
+/**
+ * 积分完整值：固定两位小数、不换「万/亿」。
+ *
+ * 账号中心的积分要能逐位核对——「1.01万」只给个量级，对账时还得点开详情；
+ * 积分制平台统一用这一口径，与 fmtAmount 的「给人读」短单位分开，
+ * 免得改了全局格式化把统计页、详情的读数一起带偏。
+ */
+export function fmtCreditFull(value: number | null | undefined): string {
+  if (value === null || value === undefined) return '—';
+  return value.toFixed(2);
+}
+
 export function fmtDelta(value: number | null | undefined): string {
   if (value === null || value === undefined) return '—';
   const sign = value > 0 ? '+' : '';

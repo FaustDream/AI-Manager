@@ -13,7 +13,7 @@
 // 而 error 从来没被填充过，等于永远显示「正常」——白占一列。
 import type { AccountView } from '@/lib/types';
 import type { IconName } from '@/components/ui/icons';
-import { daysUntil, fmtAmount, fmtFullDay, fmtTime } from '@/lib/format';
+import { daysUntil, fmtCreditFull, fmtDay, fmtFullDay, fmtTime } from '@/lib/format';
 import { creditUnit } from './credit-unit';
 import {
   FEATURE_CHECKIN,
@@ -206,7 +206,9 @@ const legacyLoginCell = (a: AccountView): Cell => {
 /** 积分与配额共用一列：额度型账号没有「积分」，显示最紧窗口的剩余百分比。 */
 const creditCell = (a: AccountView, errors: Record<string, string>): Cell => {
   const error = errors[a.iid];
-  const balance = fmtAmount(a.balance);
+  // 积分制平台统一显示完整数值到两位小数：1.01万 这种缩写在账号中心要逐位对账，
+  // 详情/统计页仍用 fmtAmount 的短单位口径，互不干扰。
+  const balance = fmtCreditFull(a.balance);
   const unit = creditUnit(a.platform);
   const quota = Object.entries(a.quota ?? {});
   // 豆包回的是平台口径的**累计**体验额度（不是剩余可用），title 里必须说清，
@@ -249,35 +251,28 @@ const creditCell = (a: AccountView, errors: Record<string, string>): Cell => {
 };
 
 /**
- * 10 天内到期的积分合计。
+ * 最近一笔积分到期：主行给日期，10 天内的合计金额退到 tooltip。
  *
- * 列表只给总额：具体是哪几笔、哪天到期属于「点开这一行才关心」的细节，放详情。
- * 三态要分清——从没拿到过批次（`null`，显示「—」）、拿到了但 10 天内没有快过期的（0，显示「无」）、
- * 以及确有金额（按金额显示并染警示色）。
- *
+ * 列表这一格回答的是「什么时候开始亏」，不是「一共多少」——
+ * 合计金额挤在卡片里要心算，具体批次本来就该点开详情看。
  * 只用平台返回的批次：本工具台账只记发放不记消耗，积分用完后它仍留着旧到期日，
  * 拿它兜底会让「余额 0」和「即将到期 700」同时出现在屏幕上。
  */
 const expiringCell = (a: AccountView): Cell => {
-  const amount = a.expiring_10d;
-  if (amount === null || amount === undefined) {
+  const at = a.lot_expires_at;
+  if (at === null || at === undefined) {
     return { text: '—', tone: 'muted', title: '还没有批次数据：点「签到 · 积分」拉一次' };
   }
-  if (amount <= 0) {
-    return { text: '无', tone: 'muted', title: '10 天内没有要过期的积分' };
-  }
-  // 悬停给出最近一笔的到期日：列表只放合计，用户想知道「到底哪天开始过期」不必先点开详情
-  const nearest = a.lot_expires_at ? fmtFullDay(a.lot_expires_at) : null;
+  const amount = a.expiring_10d;
+  const soon = amount !== null && amount !== undefined && amount > 0;
   return {
-    text: fmtAmount(amount),
-    tone: 'warn',
+    text: fmtDay(at),
+    tone: soon ? 'warn' : 'muted',
     title: [
-      `未来 10 天内到期 ${fmtAmount(amount)} 积分（只算平台还剩的批次，已过期的不计）`,
-      nearest ? `最近一笔到期：${nearest}` : '',
-      '具体批次见下方详情',
-    ]
-      .filter(Boolean)
-      .join('\n'),
+      `最近一笔积分到期：${fmtFullDay(at)}`,
+      soon ? `未来 10 天内合计 ${fmtCreditFull(amount)} 到期（只算平台还剩的批次）` : '10 天内没有要过期的积分',
+      '具体批次见详情',
+    ].join('\n'),
   };
 };
 
@@ -355,9 +350,9 @@ export const COLUMNS: ColumnDefEx[] = [
   },
   {
     key: 'expiring',
-    header: '10 天内到期',
+    header: '最近到期',
     headerTitle:
-      '平台返回的批次里，未来 10 天内会过期的积分合计；已过期与已用完的不计。平台说没有剩余批次时显示「无」',
+      '平台返回的批次里，最近一笔积分的到期日；悬停可看未来 10 天内的合计金额',
     width: 118,
     min: 96,
     cell: expiringCell,

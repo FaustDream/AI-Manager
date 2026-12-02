@@ -594,3 +594,96 @@ tr.switch-flash > td {
   animation: dock-aurora 7s linear infinite reverse;
   pointer-events: none;
 }
+
+/* 账号卡片 hover 流光：静置时完全没有装饰，鼠标进来才有一道光扫过并提亮边框。
+   用 ::after 画高光，不占布局、不挡点击（pointer-events:none）；颜色全部从令牌派生，
+   跟随主题自动变。重复触发靠重新挂 animation：hover 结束即停，不做常驻动画耗电。 */
+.account-card {
+  overflow: hidden;
+}
+.account-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  border-radius: inherit;
+  opacity: 0;
+  background: linear-gradient(
+    105deg,
+    transparent 32%,
+    color-mix(in oklab, var(--color-accent) 10%, transparent) 45%,
+    color-mix(in oklab, var(--color-info) 14%, transparent) 50%,
+    color-mix(in oklab, var(--color-accent) 10%, transparent) 55%,
+    transparent 68%
+  );
+  background-size: 240% 100%;
+  background-position: 170% 0;
+}
+.account-card:hover {
+  border-color: var(--color-line-strong);
+  box-shadow: var(--shadow-card-hover);
+}
+.account-card:hover::after {
+  opacity: 1;
+  animation: account-card-sheen 1100ms var(--ease-out) 1;
+}
+@keyframes account-card-sheen {
+  0% { background-position: 170% 0; opacity: 0; }
+  12% { opacity: 1; }
+  88% { opacity: 1; }
+  100% { background-position: -70% 0; opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .account-card:hover::after {
+    animation: none;
+    opacity: 0;
+  }
+}
+
+/* 额度进度条：渐变底色缓慢流动 + 一道斜纹高光持续扫过。
+   动的是「正在消耗」的存在感，数值本身仍由旁边文字承担。
+   宽度用 inline style 给，动画只碰背景，不触发布局。 */
+.quota-bar {
+  position: relative;
+  background-image: linear-gradient(
+    90deg,
+    var(--color-accent),
+    var(--color-info),
+    var(--color-accent)
+  );
+  background-size: 200% 100%;
+  animation: quota-bar-flow 2.6s linear infinite;
+  transition: width var(--dur-3) var(--ease-out);
+}
+.quota-bar::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(
+    115deg,
+    transparent 0 6px,
+    rgb(255 255 255 / 0.34) 6px 10px
+  );
+  animation: quota-bar-sheen 1.2s linear infinite;
+}
+.quota-bar-warn {
+  background-image: linear-gradient(90deg, var(--color-warn), #e9a23b, var(--color-warn));
+}
+.quota-bar-bad {
+  background-image: linear-gradient(90deg, var(--color-bad), #e5484d, var(--color-bad));
+}
+@keyframes quota-bar-flow {
+  0% { background-position: 0% 50%; }
+  100% { background-position: 200% 50%; }
+}
+@keyframes quota-bar-sheen {
+  0% { transform: translateX(-12px); }
+  100% { transform: translateX(12px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .quota-bar,
+  .quota-bar::after {
+    animation: none;
+  }
+}

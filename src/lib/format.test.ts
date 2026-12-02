@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   fmtAmount,
+  fmtCreditFull,
   fmtDelta,
   fmtSize,
   fmtTime,
@@ -60,6 +61,21 @@ describe('fmtSize / fmtAmount / fmtDelta', () => {
     expect(fmtDelta(-3)).toBe('-3');
     expect(fmtDelta(2.5)).toBe('+2.5');
     expect(fmtDelta(null)).toBe('—');
+  });
+});
+
+describe('fmtCreditFull（积分完整值）', () => {
+  it('固定两位小数、不换万/亿：账号中心逐位对账', () => {
+    expect(fmtCreditFull(10100)).toBe('10100.00');
+    expect(fmtCreditFull(3473.7)).toBe('3473.70');
+    expect(fmtCreditFull(60.5)).toBe('60.50');
+    expect(fmtCreditFull(0)).toBe('0.00');
+  });
+
+  it('负数与空值按同一口径', () => {
+    expect(fmtCreditFull(-3.1)).toBe('-3.10');
+    expect(fmtCreditFull(null)).toBe('—');
+    expect(fmtCreditFull(undefined)).toBe('—');
   });
 });
 

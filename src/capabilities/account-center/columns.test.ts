@@ -37,9 +37,10 @@ describe('积分 / 配额列', () => {
     expect(cell.title).toContain('HTTP 401');
   });
 
-  it('没有失败时正常显示余额（整数不带小数、带分保留两位）', () => {
-    expect(credit.cell(account(), {}).text).toBe('60');
-    expect(credit.cell(account({ balance: 60.5 }), {}).text).toBe('60.5');
+  it('积分制平台显示完整数值、固定两位小数（不缩写万/亿）', () => {
+    expect(credit.cell(account(), {}).text).toBe('60.00');
+    expect(credit.cell(account({ balance: 60.5 }), {}).text).toBe('60.50');
+    expect(credit.cell(account({ balance: 10100 }), {}).text).toBe('10100.00');
   });
 
   it('ima 的余额单位是「算力」，不沿用「积分」', () => {
@@ -57,29 +58,16 @@ describe('积分 / 配额列', () => {
   });
 });
 
-describe('10 天内到期列', () => {
+describe('最近到期列', () => {
   const expiring = COLUMNS.find((c) => c.key === 'expiring')!;
 
   it('从没拿到过批次时显示「—」，不能当成 0', () => {
-    const cell = expiring.cell(account({ expiring_10d: null }), {});
+    const cell = expiring.cell(account({ lot_expires_at: null }), {});
     expect(cell.text).toBe('—');
     expect(cell.tone).toBe('muted');
   });
 
-  it('有批次但 10 天内没有到期时显示「无」', () => {
-    const cell = expiring.cell(account({ expiring_10d: 0 }), {});
-    expect(cell.text).toBe('无');
-    expect(cell.tone).toBe('muted');
-  });
-
-  it('有金额时按金额显示并标警示色，口径写在 title', () => {
-    const cell = expiring.cell(account({ expiring_10d: 170 }), {});
-    expect(cell.text).toBe('170');
-    expect(cell.tone).toBe('warn');
-    expect(cell.title).toContain('10 天内到期');
-  });
-
-  it('悬停给出最近一笔的到期日，精确到日', () => {
+  it('主行显示最近一笔到期日，精确到日', () => {
     const cell = expiring.cell(
       account({
         expiring_10d: 170,
@@ -87,8 +75,19 @@ describe('10 天内到期列', () => {
       }),
       {},
     );
-    expect(cell.title).toContain('最近一笔到期：2026-11-28');
+    expect(cell.text).toBe('11-28');
+    expect(cell.tone).toBe('warn');
+    expect(cell.title).toContain('最近一笔积分到期：2026-11-28');
     expect(cell.title).not.toContain('15:30');
+  });
+
+  it('10 天内没有要过期的积分时不染警示色', () => {
+    const cell = expiring.cell(
+      account({ expiring_10d: 0, lot_expires_at: new Date(2026, 10, 28).getTime() }),
+      {},
+    );
+    expect(cell.tone).toBe('muted');
+    expect(cell.title).toContain('10 天内没有要过期的积分');
   });
 });
 

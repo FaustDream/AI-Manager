@@ -14,8 +14,6 @@ export interface PlatformPresentation {
   variant: PlatformVariant;
   /** 积分列在这一组里叫什么 */
   creditLabel: string;
-  /** 组头右侧的一句话口径说明 */
-  note: string;
   /** 组头色点，Tailwind 令牌类（整串写死，保证扫描器能收集） */
   dot: string;
 }
@@ -28,53 +26,53 @@ export interface AccountGroup {
 }
 
 const DEFAULT: PlatformPresentation = {
-  variant: 'rows',
+  variant: 'cards',
   creditLabel: '积分',
-  note: '余额按平台返回',
   dot: 'bg-accent',
 };
 
+// 积分制平台（ima / WorkBuddy 国内·国际 / Trae / 豆包…）统一用卡片容器：
+// 视觉口径一致，用户扫一眼就知道「这一格是余额，点得开」。
+// ZCode 仍是配额制，creditLabel 保留自己的说法，但版式同样走卡片。
 const CONFIG: Record<string, Partial<PlatformPresentation>> = {
   workbuddy: {
-    variant: 'rows',
+    variant: 'cards',
     creditLabel: '积分',
-    note: '扫码号可切客户端，网页号只做查询',
     dot: 'bg-accent',
   },
   workbuddy_intl: {
-    variant: 'rows',
+    variant: 'cards',
     creditLabel: '积分',
-    note: '国际版不走签到与旅行',
     dot: 'bg-info',
   },
   qoder: {
-    variant: 'rows',
+    variant: 'cards',
     creditLabel: '积分',
-    note: '余额与签到按平台返回',
     dot: 'bg-ok',
   },
   qoder_intl: {
-    variant: 'rows',
+    variant: 'cards',
     creditLabel: '积分',
-    note: '国际版按平台返回的余额展示',
+    dot: 'bg-ok',
+  },
+  trae: {
+    variant: 'cards',
+    creditLabel: '积分',
     dot: 'bg-ok',
   },
   zcode: {
     variant: 'cards',
     creditLabel: '余额 / 配额',
-    note: '卡片显示最紧窗口的剩余配额',
     dot: 'bg-iris',
   },
   doubao: {
     variant: 'cards',
     creditLabel: '积分',
-    note: '只读余额，签到请在客户端完成',
     dot: 'bg-warn',
   },
   ima: {
     variant: 'cards',
     creditLabel: '算力',
-    note: '算力与签到同源，刷新即带回结论',
     dot: 'bg-info',
   },
 };

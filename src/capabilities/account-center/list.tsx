@@ -83,13 +83,20 @@ export interface AccountListProps {
   dropAt: { iid: string; before: boolean } | null;
   startDrag: (event: React.PointerEvent<HTMLButtonElement>, iid: string) => void;
   moveRow: (iid: string, delta: number) => void;
+  /** 分组块拖拽：与账号拖拽同一条落库路径，但落点按 data-group 判定 */
+  groupDragging: string | null;
+  groupDropAt: { key: string; before: boolean } | null;
+  startGroupDrag: (
+    event: React.PointerEvent<HTMLButtonElement>,
+    key: string,
+    label: string,
+  ) => void;
+  moveGroup: (key: string, delta: number) => void;
   onSwitch: (row: AccountView) => void;
   onRestore: (row: AccountView) => void;
   onToggleEnabled: (row: AccountView) => void;
   onDelete: (row: AccountView) => void;
   loading: boolean;
-  filtering: boolean;
-  total: number;
 }
 
 function groupBadge(row: AccountView, props: AccountListProps): Badge | undefined {
@@ -157,18 +164,81 @@ function DragHandle({
   );
 }
 
-function GroupHeader({ group }: { group: AccountGroup }) {
+function GroupHeader({ group, props }: { group: AccountGroup; props: AccountListProps }) {
+  const dragging = props.groupDragging === group.key;
+  const dropBefore = props.groupDropAt?.key === group.key && props.groupDropAt.before;
+  const dropAfter = props.groupDropAt?.key === group.key && !props.groupDropAt.before;
   return (
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-1 pb-2">
+    <div
+      className={cn(
+        'flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg px-1 pb-2 pt-1 transition-opacity duration-[var(--dur-1)]',
+        dragging && 'opacity-40',
+        (dropBefore || dropAfter) && 'bg-accent-soft/40',
+      )}
+      style={
+        dropBefore
+          ? { boxShadow: 'inset 0 2px 0 var(--color-accent)' }
+          : dropAfter
+            ? { boxShadow: 'inset 0 -2px 0 var(--color-accent)' }
+            : undefined
+      }
+    >
+      <button
+        type="button"
+        className="cursor-grab select-none rounded-sm px-0.5 text-xs text-muted/40 transition-colors duration-[var(--dur-1)] hover:text-muted focus-visible:text-muted"
+        onPointerDown={(e) => props.startGroupDrag(e, group.key, group.label)}
+        onKeyDown={(e) => {
+          if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+          e.preventDefault();
+          props.moveGroup(group.key, e.key === 'ArrowUp' ? -1 : 1);
+        }}
+        style={{ touchAction: 'none' }}
+        title="拖动分组调整位置；键盘：Alt+↑ 上移 / Alt+↓ 下移"
+        aria-label={`调整「${group.label}」分组的位置：拖动，或按 Alt+↑ / Alt+↓`}
+      >
+        ⠿
+      </button>
       <span className={cn('h-2 w-2 shrink-0 rounded-full', group.presentation.dot)} aria-hidden />
       <h2 className="text-sm font-semibold tracking-tight text-fg">{group.label}</h2>
       <span className="text-xs tabular-nums text-muted">{group.rows.length} 个账号</span>
       <span className="mx-1 h-3 w-px bg-line" aria-hidden />
       <span className="text-xs text-muted">{group.presentation.creditLabel}</span>
-      <span className="flex-1" />
-      <Hint content={group.presentation.note} focusable={false}>
-        <span className="cursor-help text-xs text-muted">{group.presentation.note}</span>
-      </Hint>
+    </div>
+  );
+}
+
+/**
+ * 额度型平台的配额进度条：每个模型一条，剩余越少越警示。
+ * 进度条自带流光，是为了让「正在消耗」这件事在扫读时更显眼，
+ * 而不是一排静态色块；数值仍以「剩 X%」为准，动画不承载信息。
+ */
+function QuotaBars({ quota }: { quota: Record<string, number> }) {
+  const items = Object.entries(quota);
+  if (items.length === 0) {
+    return <span className="text-xs text-muted">还没有配额数据，点「签到 · 积分」拉一次</span>;
+  }
+  return (
+    <div className="flex flex-col gap-1.5">
+      {items.map(([name, used]) => {
+        const left = Math.max(0, Math.min(100, 100 - used));
+        const tone = left <= 10 ? 'bad' : left <= 30 ? 'warn' : 'ok';
+        return (
+          <div key={name} className="min-w-0">
+            <div className="flex items-baseline justify-between gap-2 text-[11px] leading-tight">
+              <span className="truncate text-fg2" title={name}>
+                {name}
+              </span>
+              <span className="shrink-0 tabular-nums text-muted">剩 {left.toFixed(0)}%</span>
+            </div>
+            <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-line">
+              <div
+                className={cn('quota-bar h-full rounded-full', `quota-bar-${tone}`)}
+                style={{ width: `${left}%` }}
+              />
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -238,55 +308,70 @@ export function AccountList(props: AccountListProps) {
   return (
     <div className="flex flex-col gap-5" aria-label="账号列表">
       {groups.map((group) => (
-        <section key={group.key} className="min-w-0">
-          <GroupHeader group={group} />
+        <section key={group.key} data-group={group.key} className="min-w-0">
+          <GroupHeader group={group} props={props} />
 
-          {group.presentation.variant === 'cards' ? (
-            <ul className="grid grid-cols-1 gap-2 lg:grid-cols-2 2xl:grid-cols-3" aria-label={`${group.label}账号`}>
-              {group.rows.map((row) => {
-                const state = rowState(row, props);
-                const badge = groupBadge(row, props);
-                return (
-                  <li
-                    key={row.iid}
-                    data-iid={row.iid}
-                    data-platform={group.key}
-                    className={cn(
-                      'group relative flex flex-col gap-2 rounded-xl border border-line bg-bg p-3.5',
-                      'shadow-card transition-[background-color,box-shadow,opacity] duration-[var(--dur-1)]',
-                      'hover:bg-hover/60',
-                      state.selectedRow && 'bg-accent-soft/60 ring-1 ring-accent/25',
-                      props.switchingIid === row.iid && 'switch-pending',
-                      props.switchedIid === row.iid && 'switch-flash',
-                      state.isDragging && 'opacity-40',
-                      state.dim && 'opacity-60',
-                    )}
-                    style={state.dropStyle}
-                  >
-                    <div className="flex items-start gap-2">
-                      <DragHandle row={row} props={props} />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                          <CellText
-                            cell={{ text: row.name, title: row.source ? `凭据来源：${row.source}` : undefined }}
-                            onOpen={() => props.onSelect(row.iid)}
-                            openLabel={`打开「${row.name}」的账号详情`}
-                          />
-                          <BadgeView badge={badge} />
-                          {!row.enabled && (
-                            <span className="shrink-0 rounded-full bg-hover px-2 py-0.5 text-[11px] leading-none text-muted">
-                              已停用
-                            </span>
-                          )}
-                        </div>
-                        <span className="block truncate text-xs text-muted">
-                          {row.platform_label}
-                          {row.note ? ` · ${row.note}` : ''}
-                        </span>
+          <ul className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3" aria-label={`${group.label}账号`}>
+            {group.rows.map((row) => {
+              const state = rowState(row, props);
+              const badge = groupBadge(row, props);
+              return (
+                <li
+                  key={row.iid}
+                  data-iid={row.iid}
+                  data-platform={group.key}
+                  className={cn(
+                    'group relative flex flex-col gap-2.5 rounded-xl border border-line bg-bg p-3.5',
+                    'shadow-card account-card transition-[background-color,box-shadow,opacity] duration-[var(--dur-1)]',
+                    'hover:bg-hover/60',
+                    state.selectedRow && 'bg-accent-soft/60 ring-1 ring-accent/25',
+                    props.switchingIid === row.iid && 'switch-pending',
+                    props.switchedIid === row.iid && 'switch-flash',
+                    state.isDragging && 'opacity-40',
+                    state.dim && 'opacity-60',
+                  )}
+                  style={state.dropStyle}
+                >
+                  <div className="flex items-start gap-2">
+                    <DragHandle row={row} props={props} />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                        <CellText
+                          cell={{ text: row.name, title: row.source ? `凭据来源：${row.source}` : undefined }}
+                          onOpen={() => props.onSelect(row.iid)}
+                          openLabel={`打开「${row.name}」的账号详情`}
+                        />
+                        <BadgeView badge={badge} />
+                        {!row.enabled && (
+                          <span className="shrink-0 rounded-full bg-hover px-2 py-0.5 text-[11px] leading-none text-muted">
+                            已停用
+                          </span>
+                        )}
                       </div>
-                      <RowActionsFor row={row} props={props} />
+                      <span className="block truncate text-xs text-muted">
+                        {row.platform_label}
+                        {row.note ? ` · ${row.note}` : ''}
+                      </span>
                     </div>
+                    <RowActionsFor row={row} props={props} />
+                  </div>
 
+                  {group.key === 'zcode' ? (
+                    /* 额度型平台没有「积分到期」与「签到」这两件事：只留登录态，
+                       配额按模型逐条画进度条，所有窗口一眼看全。 */
+                    <div className="flex flex-col gap-2 border-t border-line pt-2.5">
+                      <div className="min-w-0">
+                        <div className="text-[10px] uppercase tracking-wide text-muted">登录态</div>
+                        {cell('login', row) && <CellText cell={cell('login', row)!} />}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="mb-1 text-[10px] uppercase tracking-wide text-muted">
+                          {group.presentation.creditLabel}
+                        </div>
+                        <QuotaBars quota={row.quota ?? {}} />
+                      </div>
+                    </div>
+                  ) : (
                     <div className="grid grid-cols-2 gap-x-3 gap-y-2 border-t border-line pt-2.5">
                       <div className="min-w-0">
                         <div className="text-[10px] uppercase tracking-wide text-muted">登录态</div>
@@ -299,7 +384,7 @@ export function AccountList(props: AccountListProps) {
                         {cell('credit', row) && <CellText strong cell={cell('credit', row)!} />}
                       </div>
                       <div className="min-w-0">
-                        <div className="text-[10px] uppercase tracking-wide text-muted">10 天内到期</div>
+                        <div className="text-[10px] uppercase tracking-wide text-muted">最近到期</div>
                         {cell('expiring', row) && <CellText cell={cell('expiring', row)!} />}
                       </div>
                       <div className="min-w-0">
@@ -307,77 +392,11 @@ export function AccountList(props: AccountListProps) {
                         {cell('checkin', row) && <CellText cell={cell('checkin', row)!} />}
                       </div>
                     </div>
-                  </li>
-                );
-              })}
-            </ul>
-          ) : (
-            <ul className="flex flex-col gap-1.5" aria-label={`${group.label}账号`}>
-              {group.rows.map((row) => {
-                const state = rowState(row, props);
-                const badge = groupBadge(row, props);
-                return (
-                  <li
-                    key={row.iid}
-                    data-iid={row.iid}
-                    data-platform={group.key}
-                    className={cn(
-                      'group relative flex flex-wrap items-center gap-x-5 gap-y-2 rounded-xl bg-card px-3 py-3',
-                      'shadow-card transition-[background-color,box-shadow,opacity] duration-[var(--dur-1)]',
-                      'hover:bg-hover/60',
-                      state.selectedRow && 'bg-accent-soft/60 shadow-card-hover ring-1 ring-accent/25',
-                      props.switchingIid === row.iid && 'switch-pending',
-                      props.switchedIid === row.iid && 'switch-flash',
-                      state.isDragging && 'opacity-40',
-                      state.dim && 'opacity-60',
-                    )}
-                    style={state.dropStyle}
-                  >
-                    <DragHandle row={row} props={props} />
-
-                    <div className="flex min-w-[9rem] flex-1 flex-col gap-0.5">
-                      <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-                        <CellText
-                          cell={{ text: row.name, title: row.source ? `凭据来源：${row.source}` : undefined }}
-                          onOpen={() => props.onSelect(row.iid)}
-                          openLabel={`打开「${row.name}」的账号详情`}
-                        />
-                        <BadgeView badge={badge} />
-                        {!row.enabled && (
-                          <span className="shrink-0 rounded-full bg-hover px-2 py-0.5 text-[11px] leading-none text-muted">
-                            已停用
-                          </span>
-                        )}
-                      </span>
-                      <span className="truncate text-xs text-muted">
-                        {row.platform_label}
-                        {row.note ? ` · ${row.note}` : ''}
-                      </span>
-                    </div>
-
-                    <div className="min-w-[9rem] max-w-[13rem] flex-1">
-                      {cell('login', row) && <CellText cell={cell('login', row)!} />}
-                    </div>
-
-                    <div className="min-w-[6rem]">
-                      {cell('credit', row) && <CellText strong cell={cell('credit', row)!} />}
-                    </div>
-
-                    <div className="hidden min-w-[7rem] md:block">
-                      {cell('expiring', row) && <CellText cell={cell('expiring', row)!} />}
-                    </div>
-                    <div className="min-w-[6rem]">
-                      {cell('checkin', row) && <CellText cell={cell('checkin', row)!} />}
-                    </div>
-
-                    <div className="ml-auto shrink-0">
-                      <RowActionsFor row={row} props={props} />
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
+                  )}
+                </li>
+              );
+            })}
+          </ul>
         </section>
       ))}
     </div>
