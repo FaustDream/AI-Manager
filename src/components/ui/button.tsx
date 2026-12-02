@@ -70,7 +70,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       aria-busy={loading || undefined}
       disabled={busy}
       className={cn(
-        'relative inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-line px-3 py-1 text-sm',
+        'relative inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full border border-line px-3 py-1 text-sm',
         // transform 一并进过渡：按下时 80ms 内下沉 1px，释放时回弹到 0（不加过冲）
         // transform 与 translate 一并进过渡：Tailwind v4 的位移类走的是 `translate`
         // 属性而不是 `transform`，只写 transform 的话悬停抬升会「啪」地跳过去
@@ -85,6 +85,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
         // 默认变体也要显式给文字色：不给的话，disabled 时浏览器会套自己的灰字，
         // 再叠上文字那层 70% 就几乎看不见了
         variant === 'default' && 'text-fg',
+        // 主按钮是全站唯一的高饱和焦点：墨蓝胶囊，用来回答「现在该点哪里」
         variant === 'primary' &&
           'border-accent bg-accent text-on-accent enabled:hover:border-accent-strong enabled:hover:bg-accent-strong',
         // 次强调：淡主色底 + 主色字。比描边按钮重、比实底主按钮轻，
@@ -96,7 +97,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
         // 实底 + 白字才是「这一下删掉就没了」的视觉重量。
         variant === 'danger' &&
           'border-bad bg-bad text-on-accent enabled:hover:border-bad-strong enabled:hover:bg-bad-strong',
-        size === 'sm' && 'rounded-sm px-2 py-0.5 text-xs',
+        size === 'sm' && 'px-2.5 py-0.5 text-xs',
         size === 'lg' && 'px-4 py-2 text-md',
         // 光标与透明度按状态显式给，不靠 disabled: 变体互相覆盖
         loading ? 'cursor-progress' : disabled ? 'cursor-default opacity-55' : 'cursor-pointer',

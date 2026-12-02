@@ -9,7 +9,6 @@ import { ArrowLeft, PanelLeft, Search } from 'lucide-react';
 import { Button, cn } from '@/components/ui/button';
 import { Hint, Tooltip } from '@/components/ui/tooltip';
 import { QuitButton } from './QuitButton';
-import { ThemeMenu } from './ThemeMenu';
 import { navIcon } from './nav-icons';
 import type { NavLayout } from '@/lib/ui-state';
 
@@ -115,7 +114,6 @@ export function Navbar({
         </Hint>
       )}
 
-      <ThemeMenu />
       <QuitButton />
 
       {/* 切页进度线：贴 header 底边，不占布局、不挡内容。轨道常驻极淡，指示块循环穿过 */}

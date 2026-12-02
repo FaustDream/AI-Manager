@@ -30,6 +30,39 @@ export function takePreset<T>(id: string): T | null {
   }
 }
 
+// 设置页的二级标签通道：日志这类低频页收进设置后，跨页跳转要先让设置页切到对应标签。
+// 一次性标记走 sessionStorage，已打开的设置页走事件——两条路径都不需要调用方知道标签怎么实现。
+const SETTINGS_TAB_KEY = 'aim.settingsTab';
+
+/** 请求设置页切到某个二级标签（设置页还没挂载时先落标记，挂载后消费）。 */
+export function focusSettingsTab(tab: string): void {
+  try {
+    sessionStorage.setItem(SETTINGS_TAB_KEY, tab);
+  } catch {
+    /* sessionStorage 被禁时仍发事件，已打开的设置页能收到 */
+  }
+  window.dispatchEvent(new CustomEvent('aim:settings-tab', { detail: tab }));
+}
+
+/** 设置页挂载时取走一次性标签，读完即删。 */
+export function takeSettingsTab(): string | null {
+  try {
+    const raw = sessionStorage.getItem(SETTINGS_TAB_KEY);
+    if (raw === null) return null;
+    sessionStorage.removeItem(SETTINGS_TAB_KEY);
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
+/** 订阅设置页二级标签跳转，返回退订函数。 */
+export function onSettingsTab(handler: (tab: string) => void): () => void {
+  const fn = (event: Event) => handler((event as CustomEvent<string>).detail);
+  window.addEventListener('aim:settings-tab', fn);
+  return () => window.removeEventListener('aim:settings-tab', fn);
+}
+
 /** 命令面板 / 快搜定位到某条会话（会话页挂载时监听）。 */
 export function focusSession(key: string): void {
   window.dispatchEvent(new CustomEvent('aim:sessions-focus', { detail: key }));

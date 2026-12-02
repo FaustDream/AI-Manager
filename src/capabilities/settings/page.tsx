@@ -1,12 +1,13 @@
-// 设置中心：通用（主题/桌面通知）与维护（定时任务/空间/回收站/打开目录）。
-// 日志与执行动作统一在 capabilities/logs，不在这里。
+// 设置中心：通用（主题/桌面通知）、维护（定时任务/空间/回收站）与日志。
+// 日志页收在这里做二级标签；capabilities/logs 只提供内容，不再占一级导航。
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { confirmAction } from '@/components/ui/confirm';
 import { queryCmd, runCmd, useBusy } from '@/lib/cmd';
-import { useEffect, useMemo, useState } from 'react';
-import { CalendarClock, Info, SlidersHorizontal, Wrench, type LucideIcon } from 'lucide-react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { CalendarClock, Info, ScrollText, SlidersHorizontal, Wrench, type LucideIcon } from 'lucide-react';
 import { capabilities } from '@/app/router';
 import { usePageToggles } from '@/lib/ui-state';
+import { onSettingsTab, takeSettingsTab } from '@/lib/nav';
 
 import { fmtSize, fmtTime } from '@/lib/format';
 import { numOr } from '@/lib/num';
@@ -29,6 +30,8 @@ import {
 } from '@/lib/notify';
 import { AboutPane } from './about';
 import { AppearancePane } from './appearance';
+
+const LogsPage = lazy(() => import('@/capabilities/logs/page'));
 import type {
   AppConfig,
   CapabilityMatrix,
@@ -43,13 +46,22 @@ import type {
   SpaceReport,
 } from '@/lib/types';
 
-// 设置页分四个标签页，按「要不要动手」排序：需要用户操作的放前面，只需查看的放后面。
+// 设置页分五个标签页，按「要不要动手」排序：需要用户操作的放前面，只需查看的放后面。
 //   常规 / 自动任务 / 维护 = 改设置、管任务、清回收站；
-//   关于 = 网络自检、已知限制、版本更新，从排障到查看逐层收尾。
-type TabKey = 'general' | 'schedule' | 'maintenance' | 'about';
+//   日志 / 关于 = 看执行流水、跑网络自检与版本更新，从排障到查看逐层收尾。
+type TabKey = 'general' | 'schedule' | 'maintenance' | 'logs' | 'about';
 
 export default function SettingsPage() {
   const [tab, setTab] = useState<TabKey>('general');
+  // 跨页「查看接口日志」等入口只说要 logs；一次性标记覆盖设置页尚未挂载的情况，
+  // 事件覆盖已经停在设置页的情况——两条路径都落到这里，不散到调用方。
+  useEffect(() => {
+    const open = (next: string) => {
+      if (next === 'logs') setTab('logs');
+    };
+    open(takeSettingsTab() ?? '');
+    return onSettingsTab(open);
+  }, []);
   return (
     <div className="stagger flex flex-col gap-5">
       <TabBar tab={tab} onChange={setTab} />
@@ -70,6 +82,15 @@ export default function SettingsPage() {
           <MaintenancePane />
         </>
       )}
+      {tab === 'logs' && (
+        // 日志页自己是 h-full + 内部滚动：给它一个明确高度，滚动留在日志列表里，
+        // 而不是把整个设置页拉长、让「回到底部」滚走上面的标签栏。
+        <div className="h-[calc(100vh-190px)] min-h-[420px]">
+          <Suspense fallback={<SkeletonBlock rows={8} />}>
+            <LogsPage />
+          </Suspense>
+        </div>
+      )}
       {tab === 'about' && (
         <>
           {/* 顺序固定为 网络自检 → 已知限制 → 关于与更新：先排障，再看约束，最后才是版本 */}
@@ -87,6 +108,7 @@ function TabBar({ tab, onChange }: { tab: TabKey; onChange: (t: TabKey) => void 
     { key: 'general', label: '常规', icon: SlidersHorizontal },
     { key: 'schedule', label: '自动任务', icon: CalendarClock },
     { key: 'maintenance', label: '维护', icon: Wrench },
+    { key: 'logs', label: '日志', icon: ScrollText },
     { key: 'about', label: '关于', icon: Info },
   ];
   return (

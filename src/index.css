@@ -1,14 +1,9 @@
 /*
  * 设计令牌表 —— 全站颜色 / 字号 / 间距 / 圆角 / 阴影 / 动效的唯一真源。
  *
- * 四套视觉风格共用**同一套键位**，换肤只换值、不换结构：
- *   business  简约商务风（浅灰画布 + 白卡 + 蓝强调）
- *   tech      暗色科技风（深底 + 紫蓝发光 + 冷霓虹）
- *   soft      柔和现代风（低饱紫青网格渐变 + 大圆角 + 轻阴影）
- *   minimal   高级极简风（暖纸底 + 棕强调 + 克制排版）
- * 「跟随系统」不设 data-theme：浅色→business，深色→tech。
- *
- * 打磨只动这里。组件里不写死色值、不手写 150ms 这类魔数。
+ * 全站固定一套柔和风：近白画布、浅灰卡片、深灰胶囊主按钮、低饱和语义色。
+ * 底部模块 dock 的极光流光也是这套风格的一部分（见下方 .module-dock）。
+ * 打磨只动这里；组件里不写死色值、不手写魔数。
  */
 @import "tailwindcss";
 
@@ -17,44 +12,44 @@
      canvas 是页面底，bg 是内容表面（卡片、输入框、弹窗面板），
      card 是再抬一层的浮面（toast、菜单、悬浮按钮），sunken 是内凹井
      （表头、代码块、进度轨道）。四层分开，深色主题下才有层次而不是一团黑。 */
-  --color-canvas: #f3f5f9;
-  --color-bg: #ffffff;
-  --color-card: #ffffff;
-  --color-sunken: #f6f8fb;
-  --color-hover: #eef2f7;
-  --color-scrim: rgb(15 23 42 / 0.44);
+  /* 层次：中性色带一点冷蓝底，不是死灰；主色只给行动与选中，语义色用于状态 */
+  --color-canvas: oklch(99% 0.006 258);
+  --color-bg: oklch(98.5% 0.006 258);
+  --color-card: oklch(96.8% 0.008 258);
+  --color-sunken: oklch(94% 0.012 258);
+  --color-hover: oklch(91% 0.016 258);
+  --color-scrim: rgb(16 24 40 / 0.28);
 
-  --color-fg: #1c2430;
-  --color-fg2: #4a5568;
-  --color-muted: #6b7684;
-  --color-line: #e4e8f0;
-  --color-line-strong: #cbd5e1;
+  --color-fg: oklch(22% 0.02 258);
+  --color-fg2: oklch(46% 0.02 258);
+  --color-muted: oklch(54% 0.018 258);
+  --color-line: oklch(90% 0.015 258);
+  --color-line-strong: oklch(83% 0.02 258);
 
-  /* ── 主色族：蓝色承载最大色域（选中态、主按钮、链接） ── */
-  --color-accent: #2563eb;
-  --color-accent-strong: #1d4ed8;
-  --color-accent-soft: #e8efff;
-  --color-on-accent: #ffffff;
+  /* ── 主色：墨蓝，承担主按钮 / 选中 / 链接；对比度 6:1，亮面不刺眼 ── */
+  --color-accent: oklch(50% 0.16 258);
+  --color-accent-strong: oklch(42% 0.15 258);
+  --color-accent-soft: oklch(94% 0.035 258);
+  --color-on-accent: oklch(99% 0.005 258);
 
-  /* ── 副色与语义色：借给边框、图标、发光，不让界面停在默认灰 ── */
-  --color-iris: #7c3aed;
-  --color-info: #0e7490;
-  --color-magenta: #db2777;
-  --color-ok: #15803d;
-  --color-warn: #b45309;
-  --color-bad: #dc2626;
-  /* 危险按钮的悬停色：实底红要有「按下去更深」的一档，键位与 accent-strong 对齐 */
-  --color-bad-strong: #b91c1c;
-  --color-ok-soft: #eaf7ef;
-  --color-warn-soft: #fdf3e3;
-  --color-bad-soft: #fdeceb;
-  --color-info-soft: #e2f4f8;
+  /* ── 语义色：青绿 / 琥珀 / 珊瑚，各自压得住浅灰底 ── */
+  --color-iris: oklch(55% 0.12 195);
+  --color-info: oklch(47% 0.14 190);
+  --color-magenta: oklch(52% 0.14 350);
+  --color-ok: oklch(53% 0.13 155);
+  --color-warn: oklch(56% 0.13 70);
+  --color-bad: oklch(54% 0.17 20);
+  --color-bad-strong: oklch(46% 0.17 20);
+  --color-ok-soft: oklch(95% 0.035 155);
+  --color-warn-soft: oklch(95% 0.04 70);
+  --color-bad-soft: oklch(95% 0.035 20);
+  --color-info-soft: oklch(95% 0.04 190);
 
-  /* ── 页面底纹：三处不同色相的径向渐变叠成网格光，不是同色深浅 ── */
-  --mesh-1: #2563eb;
-  --mesh-2: #0891b2;
-  --mesh-3: #7c3aed;
-  --mesh-alpha: 0.05;
+  /* ── 页面底纹：冷蓝微光，只留一点空气感 ── */
+  --mesh-1: oklch(92% 0.05 258);
+  --mesh-2: oklch(94% 0.04 195);
+  --mesh-3: oklch(94% 0.035 300);
+  --mesh-alpha: 0.035;
 
   /* ── 间距体系（8px 为主，4px 为半档）。Tailwind 的 *-1/2/3/4/6/8 就是这套
      4px 网格，语义名供 CSS 与文档引用，不覆盖 Tailwind 默认刻度。 ── */
@@ -67,11 +62,11 @@
   --space-7: 48px;
   --space-8: 64px;
 
-  /* ── 圆角：卡片 12px 起，各风格按气质微调（柔和 16 / 极简 8） ── */
-  --radius-sm: 6px;
-  --radius-md: 8px;
-  --radius-lg: 12px;
-  --radius-xl: 16px;
+  /* ── 圆角：卡片 14 / 浮层 18，延续柔和风的圆润感 ── */
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
 
   /* ── 字阶：标题 24~28，正文 14~16，辅助 12~13 ── */
   --text-xs: 12px;
@@ -92,11 +87,11 @@
   --font-mono: Consolas, "Cascadia Mono", monospace;
 
   /* ── 阴影：轻边框 + 低透明度阴影，静置一档、悬浮一档、浮层一档 ── */
-  --shadow-card: 0 1px 2px rgb(16 24 40 / 0.04), 0 1px 3px rgb(16 24 40 / 0.06);
-  --shadow-card-hover: 0 4px 16px rgb(16 24 40 / 0.1);
-  --shadow-pop: 0 2px 6px rgb(16 24 40 / 0.06), 0 18px 44px -14px rgb(16 24 40 / 0.3);
+  --shadow-card: 0 1px 2px rgb(16 24 40 / 0.02);
+  --shadow-card-hover: 0 6px 18px -8px rgb(16 24 40 / 0.1);
+  --shadow-pop: 0 10px 30px -10px rgb(16 24 40 / 0.14);
   /* 表头/操作列 sticky 在右侧时压出来的那道分界 */
-  --shadow-sticky-edge: -10px 0 10px -8px rgb(16 24 40 / 0.24);
+  --shadow-sticky-edge: -10px 0 10px -8px rgb(16 24 40 / 0.12);
   /* 发光：只有暗色科技风给值，其余风格是 none（键位仍在，组件不用判断主题） */
   --glow-accent: none;
   --glow-ring: none;
@@ -109,229 +104,6 @@
   --ease-out: cubic-bezier(0.16, 0.84, 0.44, 1);
   --ease-in: cubic-bezier(0.4, 0, 0.84, 0.16);
   --ease-std: cubic-bezier(0.2, 0.7, 0.3, 1);
-}
-
-/* ══ 跟随系统 · 深色 → 暗色科技风 ═════════════════════════════════════════ */
-@media (prefers-color-scheme: dark) {
-  :root {
-    --color-canvas: #0a0c12;
-    --color-bg: #12151f;
-    --color-card: #171b28;
-    --color-sunken: #0e111a;
-    --color-hover: #1e2333;
-    --color-scrim: rgb(4 6 12 / 0.66);
-    --color-fg: #e8ebf2;
-    --color-fg2: #b3bccd;
-    --color-muted: #8b95a9;
-    --color-line: #262c3d;
-    --color-line-strong: #3a4257;
-    --color-accent: #8b6bff;
-    --color-accent-strong: #a78bff;
-    --color-accent-soft: #1e1a3d;
-    --color-on-accent: #0a0c12;
-    --color-iris: #a78bfa;
-    --color-info: #22d3ee;
-    --color-magenta: #f472b6;
-    --color-ok: #4ade80;
-    --color-warn: #fbbf24;
-    --color-bad: #f87171;
-    --color-bad-strong: #fca5a5;
-    --color-ok-soft: #122a1c;
-    --color-warn-soft: #2c2410;
-    --color-bad-soft: #2e1717;
-    --color-info-soft: #0d2630;
-    --mesh-1: #7c5cff;
-    --mesh-2: #22d3ee;
-    --mesh-3: #f472b6;
-    --mesh-alpha: 0.16;
-    --radius-lg: 10px;
-    --radius-xl: 14px;
-    --shadow-card: 0 1px 2px rgb(0 0 0 / 0.4), 0 1px 3px rgb(0 0 0 / 0.34);
-    --shadow-card-hover: 0 6px 22px rgb(0 0 0 / 0.5);
-    --shadow-pop: 0 2px 6px rgb(0 0 0 / 0.4), 0 22px 52px -16px rgb(0 0 0 / 0.7);
-    --shadow-sticky-edge: -10px 0 10px -8px rgb(0 0 0 / 0.6);
-    --glow-accent: 0 0 0 1px rgb(139 107 255 / 0.35), 0 0 22px -4px rgb(139 107 255 / 0.45);
-    --glow-ring: 0 0 18px -2px rgb(139 107 255 / 0.55);
-    color-scheme: dark;
-  }
-}
-
-/* ══ 简约商务风 · 浅灰画布 + 白卡 + 蓝强调 ═══════════════════════════════ */
-[data-theme="business"] {
-  --color-canvas: #f3f5f9;
-  --color-bg: #ffffff;
-  --color-card: #ffffff;
-  --color-sunken: #f6f8fb;
-  --color-hover: #eef2f7;
-  --color-scrim: rgb(15 23 42 / 0.44);
-  --color-fg: #1c2430;
-  --color-fg2: #4a5568;
-  --color-muted: #6b7684;
-  --color-line: #e4e8f0;
-  --color-line-strong: #cbd5e1;
-  --color-accent: #2563eb;
-  --color-accent-strong: #1d4ed8;
-  --color-accent-soft: #e8efff;
-  --color-on-accent: #ffffff;
-  --color-iris: #7c3aed;
-  --color-info: #0e7490;
-  --color-magenta: #db2777;
-  --color-ok: #15803d;
-  --color-warn: #b45309;
-  --color-bad: #dc2626;
-  --color-bad-strong: #b91c1c;
-  --color-ok-soft: #eaf7ef;
-  --color-warn-soft: #fdf3e3;
-  --color-bad-soft: #fdeceb;
-  --color-info-soft: #e2f4f8;
-  --mesh-1: #2563eb;
-  --mesh-2: #0891b2;
-  --mesh-3: #7c3aed;
-  --mesh-alpha: 0.05;
-  --radius-lg: 12px;
-  --radius-xl: 16px;
-  --shadow-card: 0 1px 2px rgb(16 24 40 / 0.04), 0 1px 3px rgb(16 24 40 / 0.06);
-  --shadow-card-hover: 0 4px 16px rgb(16 24 40 / 0.1);
-  --shadow-pop: 0 2px 6px rgb(16 24 40 / 0.06), 0 18px 44px -14px rgb(16 24 40 / 0.3);
-  --shadow-sticky-edge: -10px 0 10px -8px rgb(16 24 40 / 0.24);
-  --glow-accent: none;
-  --glow-ring: none;
-  color-scheme: light;
-}
-
-/* ══ 暗色科技风 · 深底 + 紫蓝发光 + 冷霓虹 ═══════════════════════════════ */
-[data-theme="tech"] {
-  --color-canvas: #0a0c12;
-  --color-bg: #12151f;
-  --color-card: #171b28;
-  --color-sunken: #0e111a;
-  --color-hover: #1e2333;
-  --color-scrim: rgb(4 6 12 / 0.66);
-  --color-fg: #e8ebf2;
-  --color-fg2: #b3bccd;
-  --color-muted: #8b95a9;
-  --color-line: #262c3d;
-  --color-line-strong: #3a4257;
-  --color-accent: #8b6bff;
-  --color-accent-strong: #a78bff;
-  --color-accent-soft: #1e1a3d;
-  --color-on-accent: #0a0c12;
-  --color-iris: #a78bfa;
-  --color-info: #22d3ee;
-  --color-magenta: #f472b6;
-  --color-ok: #4ade80;
-  --color-warn: #fbbf24;
-  --color-bad: #f87171;
-  --color-bad-strong: #fca5a5;
-  --color-ok-soft: #122a1c;
-  --color-warn-soft: #2c2410;
-  --color-bad-soft: #2e1717;
-  --color-info-soft: #0d2630;
-  --mesh-1: #7c5cff;
-  --mesh-2: #22d3ee;
-  --mesh-3: #f472b6;
-  --mesh-alpha: 0.16;
-  --radius-lg: 10px;
-  --radius-xl: 14px;
-  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.4), 0 1px 3px rgb(0 0 0 / 0.34);
-  --shadow-card-hover: 0 6px 22px rgb(0 0 0 / 0.5);
-  --shadow-pop: 0 2px 6px rgb(0 0 0 / 0.4), 0 22px 52px -16px rgb(0 0 0 / 0.7);
-  --shadow-sticky-edge: -10px 0 10px -8px rgb(0 0 0 / 0.6);
-  --glow-accent: 0 0 0 1px rgb(139 107 255 / 0.35), 0 0 22px -4px rgb(139 107 255 / 0.45);
-  --glow-ring: 0 0 18px -2px rgb(139 107 255 / 0.55);
-  color-scheme: dark;
-}
-
-/* ══ 柔和现代风 · 低饱紫青渐变 + 大圆角 + 轻阴影 ═════════════════════════ */
-[data-theme="soft"] {
-  --color-canvas: #f4f3fa;
-  --color-bg: #ffffff;
-  --color-card: #ffffff;
-  --color-sunken: #f7f6fd;
-  --color-hover: #f1effb;
-  --color-scrim: rgb(49 41 92 / 0.32);
-  --color-fg: #2b2a45;
-  --color-fg2: #55537a;
-  --color-muted: #7b7899;
-  --color-line: #e9e6f6;
-  --color-line-strong: #d3ceeb;
-  --color-accent: #6366f1;
-  --color-accent-strong: #4f46e5;
-  --color-accent-soft: #ecebff;
-  --color-on-accent: #ffffff;
-  --color-iris: #a78bfa;
-  --color-info: #0e7490;
-  --color-magenta: #ec4899;
-  --color-ok: #047857;
-  --color-warn: #b45309;
-  --color-bad: #e11d48;
-  --color-bad-strong: #be123c;
-  --color-ok-soft: #e6f7f1;
-  --color-warn-soft: #fdf2e2;
-  --color-bad-soft: #fdecef;
-  --color-info-soft: #e3f5f7;
-  --mesh-1: #6366f1;
-  --mesh-2: #22d3ee;
-  --mesh-3: #f472b6;
-  --mesh-alpha: 0.1;
-  --radius-sm: 8px;
-  --radius-md: 10px;
-  --radius-lg: 16px;
-  --radius-xl: 20px;
-  /* 阴影带一点紫调：柔和风的阴影不是灰的，它跟着环境色走 */
-  --shadow-card: 0 1px 2px rgb(76 63 158 / 0.04), 0 6px 18px -8px rgb(76 63 158 / 0.14);
-  --shadow-card-hover: 0 10px 30px -10px rgb(76 63 158 / 0.22);
-  --shadow-pop: 0 2px 6px rgb(76 63 158 / 0.07), 0 20px 48px -14px rgb(76 63 158 / 0.28);
-  --shadow-sticky-edge: -10px 0 10px -8px rgb(76 63 158 / 0.22);
-  --glow-accent: none;
-  --glow-ring: none;
-  color-scheme: light;
-}
-
-/* ══ 高级极简风 · 暖纸底 + 棕强调 + 克制排版 ═════════════════════════════ */
-[data-theme="minimal"] {
-  --color-canvas: #f2eee5;
-  --color-bg: #fffdf8;
-  --color-card: #fffdf8;
-  --color-sunken: #f7f3ea;
-  --color-hover: #efe9dc;
-  --color-scrim: rgb(43 37 28 / 0.4);
-  --color-fg: #332e26;
-  --color-fg2: #655c4c;
-  --color-muted: #8a8070;
-  --color-line: #e3dccd;
-  --color-line-strong: #cfc5ae;
-  --color-accent: #a05a2c;
-  --color-accent-strong: #864a23;
-  --color-accent-soft: #f5e9dd;
-  --color-on-accent: #fffdf8;
-  --color-iris: #8c6a9e;
-  --color-info: #4a7c8c;
-  --color-magenta: #a8506b;
-  --color-ok: #48804a;
-  --color-warn: #96601a;
-  --color-bad: #c0453e;
-  --color-bad-strong: #a63a34;
-  --color-ok-soft: #eaf1e6;
-  --color-warn-soft: #f7eeda;
-  --color-bad-soft: #f8e7e4;
-  --color-info-soft: #e6eff1;
-  --mesh-1: #a05a2c;
-  --mesh-2: #7d8471;
-  --mesh-3: #b7791f;
-  --mesh-alpha: 0.05;
-  /* 极简风收圆角、几乎不留阴影：层次靠留白与发丝线，不靠投影 */
-  --radius-sm: 4px;
-  --radius-md: 6px;
-  --radius-lg: 8px;
-  --radius-xl: 10px;
-  --shadow-card: 0 1px 1px rgb(59 53 44 / 0.03);
-  --shadow-card-hover: 0 3px 12px -4px rgb(59 53 44 / 0.1);
-  --shadow-pop: 0 2px 5px rgb(59 53 44 / 0.05), 0 16px 36px -14px rgb(59 53 44 / 0.22);
-  --shadow-sticky-edge: -10px 0 10px -8px rgb(59 53 44 / 0.2);
-  --glow-accent: none;
-  --glow-ring: none;
-  color-scheme: light;
 }
 
 /*
@@ -665,4 +437,160 @@ tr.switch-flash > td {
   .skeleton-in {
     animation-delay: 0ms !important;
   }
+}
+/* ══ 底部模块 dock · 极光流光 ═══════════════════════════════════════════
+   半透明白胶囊 + 背后缓慢流动的淡紫蓝极光；圆形按钮只描一圈发丝细边。
+   这是全站唯一保留的「装饰性动效」：它不承载数据，只给底部导航一点空气感。 */
+.module-dock {
+  position: fixed;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 20px;
+  border: 1px solid rgb(255 255 255 / 0.92);
+  background: rgb(255 255 255 / 0.78);
+  backdrop-filter: blur(16px);
+  box-shadow:
+    0 10px 34px rgb(16 24 40 / 0.07),
+    0 2px 8px rgb(16 24 40 / 0.035);
+  isolation: isolate;
+}
+.module-dock::before {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  z-index: -1;
+  border-radius: 24px;
+  background: linear-gradient(
+    100deg,
+    #c7d2fe 0%,
+    #e0e7ff 18%,
+    #dbeafe 38%,
+    #f3e8ff 55%,
+    #dbeafe 72%,
+    #c7d2fe 100%
+  );
+  background-size: 300% 100%;
+  filter: blur(11px);
+  opacity: 0.62;
+  animation: dock-aurora 9s linear infinite;
+}
+@keyframes dock-aurora {
+  0% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+  100% { background-position: 0% 50%; }
+}
+.module-dock-item {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 1px solid rgb(16 24 40 / 0.055);
+  background: rgb(255 255 255 / 0.42);
+  color: #888f9a;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-1) var(--ease-out),
+    border-color var(--dur-1) var(--ease-out),
+    color var(--dur-1) var(--ease-out),
+    transform var(--dur-1) var(--ease-out);
+}
+.module-dock-item:hover {
+  background: rgb(255 255 255 / 0.86);
+  border-color: rgb(16 24 40 / 0.085);
+}
+.module-dock-item[aria-selected="true"] {
+  background: rgb(255 255 255 / 0.98);
+  color: var(--color-accent);
+  transform: scale(1.05);
+  box-shadow:
+    0 2px 9px rgb(16 24 40 / 0.07),
+    0 0 14px color-mix(in oklab, var(--color-accent) 35%, transparent);
+}
+.module-dock-sep {
+  width: 1px;
+  height: 22px;
+  background: rgb(16 24 40 / 0.07);
+  margin: 0 3px;
+}
+
+/* 顶部导航的渐变流光：只在当前标签上亮，不抢正文注意力。 */
+.top-nav-flow {
+  position: relative;
+}
+.top-nav-tab-active {
+  position: relative;
+  isolation: isolate;
+  background-color: transparent !important;
+}
+.top-nav-tab-active::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: 6px;
+  background: linear-gradient(
+    100deg,
+    color-mix(in oklab, var(--color-accent-soft) 92%, transparent) 0%,
+    color-mix(in oklab, var(--color-info-soft) 86%, transparent) 30%,
+    color-mix(in oklab, var(--color-accent-soft) 96%, transparent) 60%,
+    color-mix(in oklab, var(--color-info-soft) 86%, transparent) 100%
+  );
+  background-size: 260% 100%;
+  animation: top-nav-flow 6s linear infinite;
+}
+.top-nav-tab-active::after {
+  content: "";
+  position: absolute;
+  inset: auto 10px 0;
+  height: 1.5px;
+  border-radius: 2px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--color-accent),
+    var(--color-info),
+    var(--color-iris),
+    transparent
+  );
+  background-size: 220% 100%;
+  animation: top-nav-flow 4s linear infinite reverse;
+  opacity: 0.75;
+}
+@keyframes top-nav-flow {
+  0% { background-position: 0% 50%; }
+  100% { background-position: 220% 50%; }
+}
+
+/* 极光加强：更大范围、更高透明度、双相流动，肉眼能看出在走。 */
+.module-dock::before {
+  background-size: 420% 100%;
+  filter: blur(13px);
+  opacity: 0.82;
+  animation: dock-aurora 4.5s linear infinite;
+}
+.module-dock::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  z-index: -2;
+  border-radius: 22px;
+  background: linear-gradient(
+    115deg,
+    color-mix(in oklab, var(--color-accent) 22%, transparent) 0%,
+    transparent 22%,
+    color-mix(in oklab, var(--color-info) 26%, transparent) 48%,
+    transparent 74%,
+    color-mix(in oklab, var(--color-iris) 22%, transparent) 100%
+  );
+  background-size: 320% 100%;
+  filter: blur(7px);
+  animation: dock-aurora 7s linear infinite reverse;
+  pointer-events: none;
 }

@@ -7,6 +7,7 @@
 // 落点语义 = 移除源行后的插入位置；排序结果交给调用方持久化（account_reorder）。
 import { useRef, useState } from 'react';
 import type { AccountView } from '@/lib/types';
+import { featurePlatform } from '@/lib/features';
 
 export interface DropTarget {
   iid: string;
@@ -53,6 +54,7 @@ export function useRowDrag(
   const [dropAt, setDropAt] = useState<DropTarget | null>(null);
   const dragRef = useRef<{
     iid: string;
+    platform: string | undefined;
     ghost: HTMLDivElement | null;
     lastKey: string;
     raf: number;
@@ -77,7 +79,16 @@ export function useRowDrag(
     ghost.style.transform = `translate(${e.clientX + 12}px, ${e.clientY + 8}px)`;
     document.body.appendChild(ghost);
     window.addEventListener('pointermove', move, true);
-    dragRef.current = { iid, ghost, lastKey: iid, raf: 0 };
+    dragRef.current = {
+      iid,
+      platform: (() => {
+        const source = rowsRef.current.find((r) => r.iid === iid);
+        return source ? featurePlatform(source.platform, source.iid) : undefined;
+      })(),
+      ghost,
+      lastKey: iid,
+      raf: 0,
+    };
 
     const onMove = (ev: PointerEvent) => {
       // rAF 节流：一帧最多算一次落点
@@ -88,6 +99,11 @@ export function useRowDrag(
         const row = (ev.target as HTMLElement)?.closest?.('[data-iid]') as HTMLElement | null;
         if (!row) return;
         const iid2 = row.dataset.iid!;
+        // 分组视图只在同平台内排序：跨平台落点不参与，避免把手动顺序搅成用户看不懂的形状
+        if (row.dataset.platform && row.dataset.platform !== dragRef.current?.platform) {
+          setDropAt(null);
+          return;
+        }
         if (iid2 === dragRef.current?.lastKey) {
           // 同一行内也要更新前后半区：行列表是纵向排列，按纵坐标中点判断插入在上还是下
           const rect = row.getBoundingClientRect();

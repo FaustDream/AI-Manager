@@ -1,9 +1,8 @@
-// 模块切换 dock：账号中心的四个模块悬浮在底部，滚动到哪都够得着。
+// 模块切换 dock：四个模块悬浮在底部，滚动到哪都够得着。
 //
-// 为什么放底部而不是顶部标签：顶部已经被态势带占了一行，再加一排标签等于两条
-// 导航；底部浮动条贴着拇指/光标，切模块的平均位移最短（参考项目的做法）。
-//
-// 用 role=tablist + aria-controls 保住键盘语义：视觉是胶囊，语义仍是标签。
+// 视觉沿用样式稿的极光胶囊：半透明白底 + 背后缓慢流动的淡紫蓝极光，
+// 每个入口只有一圈发丝细边，当前项靠白底与柔光区分，不再用实心灰圆。
+// 用 role=tablist + aria-controls 保住键盘语义：视觉是图标，语义仍是标签。
 import { Blocks, MessagesSquare, ServerCog, Wallet } from 'lucide-react';
 import { cn } from '@/components/ui/button';
 import type { LucideIcon } from 'lucide-react';
@@ -25,39 +24,31 @@ export function ModuleDock({
   onChange: (key: ModuleKey) => void;
 }) {
   return (
-    // 固定在视口底部：页面滚动时它不跟着走，也不占流式布局的位置。
-    // 内容区给 pb 留出这一条的高度（page.tsx 的 pb-20），否则最后一行会被压住。
-    <div className="pointer-events-none fixed inset-x-0 bottom-5 z-30 flex justify-center">
+    <div className="pointer-events-none fixed inset-x-0 bottom-0 z-30 flex justify-center">
       <div
         role="tablist"
         aria-label="账号中心模块"
-        className={cn(
-          'pointer-events-auto flex items-center gap-1 rounded-full p-1.5',
-          'bg-card/90 shadow-pop ring-1 ring-line backdrop-blur-md',
-        )}
+        className="module-dock pointer-events-auto"
       >
-        {ACCOUNT_MODULES.map((item) => {
+        {ACCOUNT_MODULES.map((item, index) => {
           const on = value === item.id;
           const Icon = item.icon;
           return (
-            <button
-              key={item.id}
-              type="button"
-              role="tab"
-              aria-selected={on}
-              aria-controls={`module-panel-${item.id}`}
-              onClick={() => onChange(item.id)}
-              className={cn(
-                'flex cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-2 text-sm',
-                'transition-[background-color,color,box-shadow] duration-[var(--dur-2)]',
-                on
-                  ? 'bg-accent-soft font-medium text-accent shadow-card'
-                  : 'text-fg2 hover:bg-hover hover:text-fg',
-              )}
-            >
-              <Icon size={15} className={on ? 'text-accent' : 'text-muted'} />
-              {item.title}
-            </button>
+            <span key={item.id} className="flex items-center">
+              {index === 1 && <span className="module-dock-sep" aria-hidden />}
+              <button
+                type="button"
+                role="tab"
+                title={item.title}
+                aria-label={item.title}
+                aria-selected={on}
+                aria-controls={`module-panel-${item.id}`}
+                onClick={() => onChange(item.id)}
+                className={cn('module-dock-item', on && 'shadow-[0_0_14px_rgb(199_210_254_/_0.55)]')}
+              >
+                <Icon size={16} strokeWidth={1.7} />
+              </button>
+            </span>
           );
         })}
       </div>

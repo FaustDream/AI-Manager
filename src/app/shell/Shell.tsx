@@ -23,23 +23,17 @@ import { queryCmd, runCmd } from '@/lib/cmd';
 import { onIdle } from '@/lib/idle';
 import { CommandPalette, type PaletteItem } from './CommandPalette';
 import { Navbar } from './Navbar';
-import { Sidebar } from './Sidebar';
 import { navIcon } from './nav-icons';
 import { useDesktopNotifications } from '@/lib/notify';
-import { focusSession } from '@/lib/nav';
+import { focusSession, focusSettingsTab } from '@/lib/nav';
 import type { Filter, Page, SessionRow } from '@/lib/types';
 import { hideSplash } from '@/lib/splash';
 import { loadFont, loadTheme } from '@/lib/theme';
 import {
-  NAV_LAYOUTS,
-  NAV_KEY,
   NAV_ORDER_KEY,
   orderItems,
   usePageToggles,
-  usePersistedChoice,
-  usePersistedFlag,
   usePersistedOrder,
-  type NavLayout,
 } from '@/lib/ui-state';
 import { Suspense } from 'react';
 import { StateBlock } from '@/components/ui/form';
@@ -66,12 +60,14 @@ const PAGE_Y = 6;
  */
 const HOSTED_MODULE = new Set(['hub', 'sessions', 'model-api']);
 const FOCUS_MODULE_KEY = 'aim.focusModule';
+/** 收进设置二级标签的页面：日志不再占一级导航，跨页跳转发给设置页切标签。 */
+const SETTINGS_TAB_MODULE = new Set(['logs']);
 
 export function Shell() {
   const caps = useMemo(() => capabilities(), []);
   // 菜单顺序由侧边栏拖拽决定，落 localStorage；存档里没有的能力（新上线）补在末尾。
   // 排序后的清单同时供侧栏、顶部标签、快捷键编号与命令面板使用，避免四处各排一套。
-  const [navOrder, setNavOrder] = usePersistedOrder(NAV_ORDER_KEY);
+  const [navOrder] = usePersistedOrder(NAV_ORDER_KEY);
   // 页面开关：用户在设置里关掉的页面不占导航位置；alwaysOn（设置页）永不隐藏。
   const [hiddenPages] = usePageToggles();
   // 导航只展示非 hidden 且未被关掉的能力；hidden 的仍可被 aim:navigate 打开
@@ -104,17 +100,8 @@ export function Shell() {
   // 切页方向：1 = 前进（从下方进），-1 = 后退（从上方进）
   const dir = useRef(1);
 
-  // 导航布局与折叠位。两种侧栏形态各记一个折叠位：从轨道切回侧栏时
-  // 不该继承「收起」，否则用户点了「侧边栏」却还是一条图标。
-  const [layout] = usePersistedChoice<NavLayout>(NAV_KEY, 'sidebar', NAV_LAYOUTS);
-  const [sidebarCollapsed, setSidebarCollapsed] = usePersistedFlag('nav.sidebar.collapsed', false);
-  const [railExpanded, setRailExpanded] = usePersistedFlag('nav.rail.expanded', false);
-  const sideNav = layout !== 'topbar';
-  const collapsed = layout === 'rail' ? !railExpanded : sidebarCollapsed;
-  const toggleNav = useCallback(() => {
-    if (layout === 'rail') setRailExpanded(!railExpanded);
-    else setSidebarCollapsed(!sidebarCollapsed);
-  }, [layout, railExpanded, sidebarCollapsed, setRailExpanded, setSidebarCollapsed]);
+  // 导航固定为顶部标签：侧栏与图标轨道已移除，整块宽度都留给内容。
+  const layout = 'topbar' as const;
 
   // 手动轮询的忙碌态：按钮自己转圈，不用户猜「点了没反应」
 
@@ -156,6 +143,10 @@ export function Shell() {
       // 被收编的模块：改道到宿主页，并让它切到对应模块。已经停在该页时
       // `setView` 不会触发重挂，所以模块切换走事件而不是路由。
       let id = rawId;
+      if (SETTINGS_TAB_MODULE.has(rawId)) {
+        focusSettingsTab('logs');
+        id = 'settings';
+      }
       if (HOSTED_MODULE.has(rawId)) {
         sessionStorage.setItem(FOCUS_MODULE_KEY, rawId);
         window.dispatchEvent(new CustomEvent('aim:module', { detail: rawId }));
@@ -209,10 +200,12 @@ export function Shell() {
   useEffect(() => {
     const onNavigate = (event: Event) => {
       const id = (event as CustomEvent<string>).detail;
-      const cap = caps.find((item) => item.manifest.id === id);
+      // 目标落在设置的二级标签时，落点按设置页算：它才是真正要加载的 chunk。
+      const targetId = SETTINGS_TAB_MODULE.has(id) ? 'settings' : id;
+      const cap = caps.find((item) => item.manifest.id === targetId);
       if (!cap) return;
       // 已关闭的页面不让跨页跳进去：跳进去也没有导航入口能再出来（设置页除外）
-      if (!cap.manifest.alwaysOn && hiddenPages.has(id)) {
+      if (!cap.manifest.alwaysOn && hiddenPages.has(targetId)) {
         toast('该功能已在设置中关闭，先到「设置 → 功能开关」打开');
         return;
       }
@@ -285,6 +278,14 @@ export function Shell() {
       group: '页面',
       run: () => go(cap.manifest.id),
     }));
+    // 日志没了一级标签，但仍是常用排障入口：搜索里保留一条，落点是设置 → 日志。
+    pages.push({
+      id: 'nav:logs',
+      title: '日志',
+      group: '页面',
+      hint: '设置 → 日志',
+      run: () => go('logs'),
+    });
     const actions: PaletteItem[] = [
       {
         id: 'act:round',
@@ -330,7 +331,7 @@ export function Shell() {
   // 顶部标签布局的标签条：窗口收窄时整体横向滚动，按钮自身不压缩、文字不折行
   const tabs = (
     <nav
-      className="flex min-w-0 gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      className="top-nav-flow flex min-w-0 gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       aria-label="主导航"
     >
       {navCaps.map((cap, at) => {
@@ -346,7 +347,9 @@ export function Shell() {
               className={cn(
                 'flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1.5 text-sm whitespace-nowrap',
                 'transition-colors duration-[var(--dur-1)]',
-                on ? 'bg-accent-soft font-medium text-fg' : 'text-fg2 hover:bg-hover hover:text-fg',
+                on
+                  ? 'top-nav-tab-active bg-accent-soft font-medium text-fg'
+                  : 'text-fg2 hover:bg-hover hover:text-fg',
               )}
               aria-current={on ? 'page' : undefined}
               onClick={() => go(cap.manifest.id)}
@@ -364,12 +367,12 @@ export function Shell() {
 
   const content = (
     <main className="min-h-0 flex-1 overflow-auto">
-      {/* 叙事页限宽 1440px 居中并放宽留白；表格页吃满宽度、保持紧凑密度。
-          分流开关是 manifest.fluid —— 页面自己声明，壳层不猜。 */}
+      {/* 侧栏移除后内容吃满宽度；叙事页保留 1760px 上限，避免超宽屏上文字行过长。
+          分流开关仍是 manifest.fluid —— 页面自己声明，壳层不猜。 */}
       <div
         className={cn(
           'w-full',
-          fluid ? 'h-full px-4 py-3' : 'mx-auto max-w-[1440px] px-6 pt-5 pb-8',
+          fluid ? 'h-full px-5 py-4' : 'mx-auto max-w-[1760px] px-7 pt-6 pb-10',
         )}
       >
         {/* 兜底边界：只有「首屏第一页」会真的用到它——之后的切页都在 go() 里等到
@@ -397,24 +400,14 @@ export function Shell() {
   return (
     <MotionConfig reducedMotion="user">
       <div className="flex h-screen overflow-hidden">
-        {sideNav && (
-          <Sidebar
-            caps={navCaps}
-            active={active}
-            collapsed={collapsed}
-            onGo={go}
-            onToggle={toggleNav}
-            onReorder={setNavOrder}
-          />
-        )}
         <div className="flex min-w-0 flex-1 flex-col">
           <Navbar
             layout={layout}
             activeId={current?.manifest.id ?? ''}
             activeTitle={current?.manifest.title ?? ''}
-            collapsed={collapsed}
-            onToggleNav={toggleNav}
-            tabs={layout === 'topbar' ? tabs : undefined}
+            collapsed={false}
+            onToggleNav={() => {}}
+            tabs={tabs}
             backTitle={backTo ? caps.find((c) => c.manifest.id === backTo)?.manifest.title ?? '上一页' : null}
             onBack={back}
             onPalette={openPalette}
