@@ -21,6 +21,7 @@ import {
   Laptop,
   Link,
   LoaderCircle,
+  MoreHorizontal,
   NotebookPen,
   Pencil,
   Power,
@@ -62,6 +63,8 @@ export const IconClock = wrap(Clock);
 export const IconForbid = wrap(Ban);
 /** 待查询 */
 export const IconLoading = wrap(LoaderCircle);
+/** 更多操作 */
+export const IconMore = wrap(MoreHorizontal);
 /** 添加账号 */
 export const IconAdd = wrap(SquarePlus);
 /** 刷新积分 */
@@ -99,6 +102,7 @@ export const ICONS = {
   clock: IconClock,
   forbid: IconForbid,
   loading: IconLoading,
+  more: IconMore,
   add: IconAdd,
   money: IconMoney,
   laptop: IconLaptop,

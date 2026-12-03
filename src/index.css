@@ -41,6 +41,8 @@
   --color-muted: oklch(55.2% 0.016 285.938);
   --color-line: oklch(92% 0.004 286.32);
   --color-line-strong: oklch(83% 0.01 286.32);
+  /* 开关关闭态：比 sunken 明显更深，白卡片上也能看出「关」的轨道与白色滑块的边界 */
+  --color-switch-off: color-mix(in oklab, var(--color-fg) 20%, var(--color-sunken));
 
   /* ── 主色：墨蓝，承担主按钮 / 选中 / 链接；对比度 6:1，亮面不刺眼 ── */
   --color-accent: oklch(50% 0.16 258);
@@ -107,6 +109,8 @@
   /* ── 阴影：轻边框 + 低透明度阴影，静置一档、悬浮一档、浮层一档 ── */
   --shadow-card: 0 1px 2px rgb(16 24 40 / 0.02);
   --shadow-card-hover: 0 6px 18px -8px rgb(16 24 40 / 0.1);
+  /* 开关滑块：普通卡片阴影太淡，压不住关闭态的深轨道 */
+  --shadow-switch: 0 1px 3px rgb(16 24 40 / 0.28);
   --shadow-pop: 0 24px 60px rgb(15 23 42 / 0.1);
   /* 表头/操作列 sticky 在右侧时压出来的那道分界 */
   --shadow-sticky-edge: -10px 0 10px -8px rgb(16 24 40 / 0.12);
@@ -649,6 +653,19 @@ button[data-variant="danger"].sheen-glow::before {
     color-mix(in oklab, var(--color-bad) 26%, transparent),
     transparent 72%
   );
+}
+
+/* 账号卡片上的动作按钮：白瓷底上只留一层很淡的跟随光，避免小按钮排在一起发闷。 */
+.account-action.sheen-glow::before {
+  background: radial-gradient(
+    120px circle at var(--sheen-x, 50%) var(--sheen-y, 50%),
+    color-mix(in oklab, var(--color-card) 72%, var(--color-accent)) 0%,
+    transparent 72%
+  );
+}
+.account-action.sheen-glow:hover::before,
+.account-action.sheen-glow:focus-visible::before {
+  opacity: 0.72;
 }
 
 .sheen-rise::after {

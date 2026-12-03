@@ -1,9 +1,10 @@
-// 账号配置：只放「账号怎么用」的运行参数——签到节奏、请求超时、GET 重试、
-// 猫猫旅行记录条数，以及 CodeBuddy 两个客户端的数据目录。
+// 账号配置：按平台分卡片管理该平台自己的任务总闸、逐号开关与显示开关
+// → 运行参数（签到节奏、请求超时、GET 重试、旅行记录条数与 CodeBuddy 客户端目录）。
 //
-// 从设置的「配置」区搬出来：那里混着资料库采集、账号与客户端目录，
-// 调一个参数要在不相关的字段里翻。保存仍走 config_set（整份覆盖），
+// 页面名保持宽泛，后续新增配置项不必再改导航；参数卡片叫「运行参数」而不是「账号配置」，
+// 免得以后加东西时名字不够用。保存仍走 config_set（整份覆盖），
 // 所以先取最新配置再只覆盖本页编辑的字段，不静默写回别处的改动。
+// 各平台的开关改动各自即时保存，不跟着参数一起提交。
 import { useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Section } from '@/components/ui/card';
@@ -14,6 +15,7 @@ import { toast } from '@/components/ui/toast';
 import { queryCmd, runCmd, useBusy } from '@/lib/cmd';
 import { numOr } from '@/lib/num';
 import type { AppConfig } from '@/lib/types';
+import { PlatformConfigCard } from './platform-config-card';
 
 export default function AccountConfigPage() {
   const qc = useQueryClient();
@@ -31,7 +33,7 @@ export default function AccountConfigPage() {
 
   const save = () =>
     run('config', async () => {
-      // 功能开关、内置任务在别的卡片里即时保存；这里以最新配置为底，只覆盖本页字段。
+      // 任务开关各自即时保存；这里以最新配置为底，只覆盖本页参数字段。
       const latest = await queryCmd('config_get').catch(() => null);
       const base = latest ?? draft;
       const merged = {
@@ -42,7 +44,7 @@ export default function AccountConfigPage() {
         activity: { ...base.activity, travel_events_limit: draft.activity.travel_events_limit },
       };
       if ((await runCmd('config_set', { config: merged })) === undefined) return;
-      toast('账号配置已保存并生效（同时写入 data/config.toml）');
+      toast('运行参数已保存并生效（同时写入 data/config.toml）');
       await qc.invalidateQueries({ queryKey: ['config'] });
     });
 
@@ -52,7 +54,9 @@ export default function AccountConfigPage() {
       .catch(() => toast('读取配置失败'));
 
   return (
-    <Section title="账号配置" note="data\config.toml · 越界值保存时按允许范围修正">
+    <div className="flex flex-col gap-3">
+    <PlatformConfigCard />
+    <Section title="运行参数" note="data\config.toml · 越界值保存时按允许范围修正">
       <div className="grid gap-4 md:grid-cols-2">
         <label className="flex items-center gap-4 text-sm">
           <span className="w-28 shrink-0 text-muted">签到并发</span>
@@ -185,5 +189,6 @@ export default function AccountConfigPage() {
         </Button>
       </div>
     </Section>
+    </div>
   );
 }

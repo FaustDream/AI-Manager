@@ -117,6 +117,9 @@ pub struct Filter {
     /// 只看「未命名」会话（生效标题是占位文案 UNNAMED_TITLE 或空）。false = 不限。
     #[serde(default)]
     pub unnamed: bool,
+    /// 列表不展示未命名会话：扫描后由聚合卡片统一计数与清理。false = 不限。
+    #[serde(default)]
+    pub exclude_unnamed: bool,
     /// 只看置顶会话。
     #[serde(default)]
     pub pinned: bool,
@@ -138,12 +141,16 @@ impl Filter {
         value.as_deref().map(str::trim).filter(|s| !s.is_empty())
     }
 
-    /// 「未命名」筛选的 SQL 片段：开了就只留占位标题与空标题的行。
+    /// 「未命名」筛选的 SQL 片段：`unnamed` 只留占位标题与空标题的行，
+    /// `exclude_unnamed` 则反过来把它们从列表里摘出去，交给聚合卡片处理。
     /// 字面量是编译期常量且不含引号，静态拼进去没有注入面。
     /// `title` 是外层结果集的**生效标题**（本地命名已覆盖），三个查询入口口径一致。
-    fn unnamed_clause(unnamed: bool) -> String {
+    fn unnamed_clause(unnamed: bool, exclude_unnamed: bool) -> String {
+        let unnamed_rows = format!("(x.title = '{UNNAMED_TITLE}' OR TRIM(x.title) = '')");
         if unnamed {
-            format!("AND (x.title = '{UNNAMED_TITLE}' OR TRIM(x.title) = '')")
+            format!("AND {unnamed_rows}")
+        } else if exclude_unnamed {
+            format!("AND NOT {unnamed_rows}")
         } else {
             String::new()
         }
@@ -164,18 +171,14 @@ pub struct FacetItem {
 #[cfg_attr(feature = "ts", ts(export, export_to = "../../src/lib/types/"))]
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct Facets {
-    /// 平台（来源）计数：活跃口径（不含已归档 / 已隐藏）
+    /// 平台（来源）计数（不含本地隐藏）
     pub sources: Vec<FacetItem>,
-    /// 项目计数：活跃口径。项目名过 `project_name` 归一化，交给 Rust 聚合，
+    /// 项目计数。项目名过 `project_name` 归一化，交给 Rust 聚合，
     /// 不在 SQL 里复刻这套规则
     pub projects: Vec<FacetItem>,
-    /// 平台计数：归档口径。归档列表的平台下拉必须能列出「只有归档件」的平台
-    pub archived_sources: Vec<FacetItem>,
-    /// 项目计数：归档口径
-    pub archived_projects: Vec<FacetItem>,
     pub states: Vec<FacetItem>,
     pub tags: Vec<FacetItem>,
-    /// 「未命名」会话数（与活跃列表同口径：不含已归档 / 已隐藏），给筛选 chip 当角标。
+    /// 「未命名」会话数（不含本地隐藏），给聚合卡片当角标。
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub unnamed: usize,
     /// 置顶数（活跃口径），给「只看置顶」chip 当角标。
@@ -186,9 +189,6 @@ pub struct Facets {
     pub hidden: usize,
     /// 正文全文索引的进度：界面提示「索引建立中 x/y」。
     pub fts: FtsStatus,
-    /// 已归档总数（活跃页「已归档（N）」入口的角标）。
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
-    pub archived: usize,
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub total: usize,
 }
@@ -462,16 +462,13 @@ impl<'a> SqliteSessions<'a> {
     pub fn facets(&self) -> Result<Facets> {
         self.db.read(|conn| {
             let mut facets = Facets {
-                sources: source_facets(conn, false)?,
-                archived_sources: source_facets(conn, true)?,
-                projects: project_facets(conn, false)?,
-                archived_projects: project_facets(conn, true)?,
+                sources: source_facets(conn)?,
+                projects: project_facets(conn)?,
                 ..Default::default()
             };
 
-            // 状态计数与活跃列表同一口径：已归档单独成列表，不混进这里
             let sql = format!(
-                "SELECT state, COUNT(*) FROM ({}) WHERE state <> 'archived' GROUP BY state",
+                "SELECT state, COUNT(*) FROM ({}) GROUP BY state",
                 effective_state_sql(false)
             );
             let mut stmt = conn.prepare(&sql)?;
@@ -487,23 +484,22 @@ impl<'a> SqliteSessions<'a> {
                 facets.states.push(item?);
             }
 
-            // 「未命名」角标：与活跃列表同口径（不含已归档 / 已隐藏）
+            // 「未命名」角标：与列表同口径（不含本地隐藏）
             let sql = format!(
                 "SELECT COUNT(*) FROM ({})
-                 WHERE state <> 'archived' AND (title = ?1 OR TRIM(title) = '')",
+                 WHERE title = ?1 OR TRIM(title) = ''",
                 effective_state_sql(false)
             );
             facets.unnamed =
                 conn.query_row(&sql, [UNNAMED_TITLE], |r| r.get::<_, i64>(0))? as usize;
 
-            // 置顶 / 已隐藏角标：同样按活跃口径（不含已归档）
             let sql = format!(
-                "SELECT COUNT(*) FROM ({}) WHERE state <> 'archived' AND pinned = 1",
+                "SELECT COUNT(*) FROM ({}) WHERE pinned = 1",
                 effective_state_sql(false)
             );
             facets.pinned = conn.query_row(&sql, [], |r| r.get::<_, i64>(0))? as usize;
             let sql = format!(
-                "SELECT COUNT(*) FROM ({}) WHERE state <> 'archived'",
+                "SELECT COUNT(*) FROM ({})",
                 effective_state_sql(true)
             );
             facets.hidden = conn.query_row(&sql, [], |r| r.get::<_, i64>(0))? as usize;
@@ -530,14 +526,6 @@ impl<'a> SqliteSessions<'a> {
             }
 
             facets.fts = fts_status(conn)?;
-            facets.archived = conn.query_row(
-                "SELECT COUNT(*) FROM session_index s
-                 LEFT JOIN session_marks m
-                   ON m.source_key = s.source_key AND m.session_id = s.session_id
-                 WHERE m.hidden_at IS NULL AND m.archived_at IS NOT NULL",
-                [],
-                |r| r.get::<_, i64>(0),
-            )? as usize;
             facets.total = facets.sources.iter().map(|s| s.count).sum();
             Ok(facets)
         })
@@ -551,7 +539,7 @@ impl<'a> SqliteSessions<'a> {
         })
     }
 
-    /// 单行的**生效状态**（含归档合并）。行不存在返回 `None`。
+    /// 单行的生效状态。行不存在返回 `None`。
     /// 彻底删除前用它判断「这条能不能删」，与列表显示的口径完全一致。
     pub fn state_of(&self, source_key: &str, session_id: &str) -> Result<Option<SessionState>> {
         let sql = format!(
@@ -598,15 +586,12 @@ impl<'a> SqliteSessions<'a> {
     }
 }
 
-/// 平台（来源）计数。`archived = false` 是活跃口径（不含已归档 / 已隐藏），
-/// `true` 是归档口径——归档列表的平台下拉必须能列出「只剩归档件」的平台。
-fn source_facets(conn: &rusqlite::Connection, archived: bool) -> Result<Vec<FacetItem>> {
+/// 平台（来源）计数，不含本地隐藏。
+fn source_facets(conn: &rusqlite::Connection) -> Result<Vec<FacetItem>> {
     let sql = format!(
         "SELECT source_key, source_label, COUNT(*) FROM ({})
-         WHERE state {} 'archived'
          GROUP BY source_key, source_label ORDER BY source_label",
         effective_state_sql(false),
-        if archived { "=" } else { "<>" },
     );
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map([], |row| {
@@ -625,11 +610,10 @@ fn source_facets(conn: &rusqlite::Connection, archived: bool) -> Result<Vec<Face
 
 /// 项目计数：项目名要过 `project_name` 的归一化（slug 优先、哈希忽略），
 /// 交给 Rust 聚合而不是在 SQL 里复刻这套规则。空项目（既无 slug 也无 cwd）不进筛选项。
-fn project_facets(conn: &rusqlite::Connection, archived: bool) -> Result<Vec<FacetItem>> {
+fn project_facets(conn: &rusqlite::Connection) -> Result<Vec<FacetItem>> {
     let sql = format!(
-        "SELECT slug, cwd FROM ({}) WHERE state {} 'archived'",
+        "SELECT slug, cwd FROM ({})",
         effective_state_sql(false),
-        if archived { "=" } else { "<>" },
     );
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map([], |row| {
@@ -726,10 +710,9 @@ fn project_sql() -> String {
 }
 
 /// 「生效状态」与「生效标题」只有一份口径：
-///   - 状态：已删除优先（客户端已经删了，归档与否没意义），其次本地归档标记，
-///     最后沿用客户端给的 state；
+///   - 状态：沿用客户端给的 state；旧的本地归档标记不再改变状态；
 ///   - 标题：本地命名（`title_override`）覆盖客户端标题——列表、搜索、「未命名」
-///     判断、归档计数全部走同一份，改名后哪条路都一致；
+///     判断全部走同一份，改名后哪条路都一致；
 ///   - 置顶位随行带出，`page` 用它做「置顶优先」排序，`keys`/`count` 用它复现筛选。
 ///
 /// `hidden_only = false`：本地隐藏的行整行不出现（默认口径）。
@@ -751,11 +734,8 @@ fn effective_state_sql(hidden_only: bool) -> String {
     )
 }
 
-const EFFECTIVE_STATE_CASE: &str = "CASE
-        WHEN COALESCE(s.state, 'visible') = 'deleted' THEN 'deleted'
-        WHEN m.archived_at IS NOT NULL THEN 'archived'
-        ELSE COALESCE(s.state, 'visible')
-    END";
+// 归档标记不再改变状态：归档功能撤掉后，旧标记不能让会话从列表里消失。
+const EFFECTIVE_STATE_CASE: &str = "COALESCE(s.state, 'visible')";
 
 /// 标签筛选片段：命中任一标签即通过。占位符用位置参数 `?`，
 /// 参数顺序与 SQL 文本组装顺序一致（见 `filter_where`）。
@@ -781,15 +761,15 @@ const TRIGRAM_MIN_CHARS: usize = 3;
 /// token，「部署脚本」永远搜不到）；不足 3 字的查询参数化走 `instr` 兜底。
 fn body_clause(raw: Option<&str>) -> String {
     let Some(raw) = raw else {
-        return String::new();
+        return "0".to_string();
     };
     if raw.chars().count() < TRIGRAM_MIN_CHARS {
-        return " AND EXISTS (SELECT 1 FROM session_text st
+        return "EXISTS (SELECT 1 FROM session_text st
           WHERE st.source_key = x.source_key AND st.session_id = x.session_id
             AND instr(st.body, ?) > 0)"
             .to_string();
     }
-    " AND EXISTS (SELECT 1 FROM session_fts
+    "EXISTS (SELECT 1 FROM session_fts
           JOIN session_text st ON st.rowid = session_fts.rowid
           WHERE session_fts MATCH ?
             AND st.source_key = x.source_key AND st.session_id = x.session_id)"
@@ -808,29 +788,32 @@ fn filter_where_parts(filter: &Filter) -> (String, Vec<rusqlite::types::Value>, 
     let account = Filter::clean(&filter.account).map(str::to_string);
     let project = Filter::clean(&filter.project).map(str::to_string);
     let state = Filter::clean(&filter.state).map(str::to_string);
-    let q = Filter::clean(&filter.q).map(|s| format!("%{s}%"));
     let origin = Filter::clean(&filter.origin).map(str::to_string);
-    // 正文搜索参数：≥3 字走 FTS 短语（加引号壳），短查询走 instr 原文。
-    // 两个分支的占位都是一个 `?`，绑定值按分支给。
-    let body_raw = Filter::clean(&filter.body).map(str::to_string);
-    let body_param = body_raw.as_ref().map(|raw| {
+    // 界面只有一个搜索框：同一个词同时匹配标题/平台/项目路径与正文。
+    // `body` 字段留作旧调用兼容，没传 q 时才回退到它。
+    let term = Filter::clean(&filter.q)
+        .or_else(|| Filter::clean(&filter.body))
+        .map(str::to_string);
+    let q = term.as_ref().map(|s| format!("%{s}%"));
+    // ≥3 字走 FTS 短语（加引号壳），短查询走 instr 原文；两个分支都是一个 `?`。
+    let body_param = term.as_ref().map(|raw| {
         if raw.chars().count() < TRIGRAM_MIN_CHARS {
             raw.clone()
         } else {
             fts_phrase(raw)
         }
     });
-    let body = body_raw;
+    let body = term;
     let tags = clean_tags(&filter.tags);
 
     let mut params: Vec<rusqlite::types::Value> = Vec::new();
     // 参数顺序必须与 SQL 文本里 `?` 的出现顺序一致（一个都不能错位——
     // 错一位，MATCH 就会绑到 NULL，报「syntax error near ""」这种没头没尾的错）：
-    // source×2 → account×2 → state×2 → project×1（仅选中项目时）→ q×4 → origin×2
-    // → tags×n → body → pinned → 最后是 WHERE 末尾归档放行子句的 state×1
+    // source×2 → account×2 → state×2 → project×1（仅选中项目时）→ q×4 → 正文×1
+    // → origin×2 → tags×n → pinned
     push_opt(&mut params, source, 2);
     push_opt(&mut params, account, 2);
-    push_opt(&mut params, state.clone(), 2);
+    push_opt(&mut params, state, 2);
     // 项目筛选的表达式要归一化 cwd（replace / rtrim / GLOB 一串），没选项目时
     // 整段不拼进去——列表是最常走的路，不该为不用的筛选项付全表扫描的代价。
     let project_clause = match &project {
@@ -841,32 +824,29 @@ fn filter_where_parts(filter: &Filter) -> (String, Vec<rusqlite::types::Value>, 
         None => String::new(),
     };
     push_opt(&mut params, q, 4);
+    // 正文占位紧跟在 q 的四个 LIKE 后面（见 SQL 里的 OR 搜索条件）
+    if let Some(param) = &body_param {
+        params.push(param.clone().into());
+    }
     push_opt(&mut params, origin, 2);
     for tag in &tags {
         params.push(tag.clone().into());
     }
-    // body 只在开启正文搜索时有占位（body_clause 为空时不能多绑一个参数）
-    if let Some(param) = &body_param {
-        params.push(param.clone().into());
-    }
     params.push((filter.pinned as i64).into());
-    push_opt(&mut params, state, 1);
 
     let sql = format!(
         "WHERE (? IS NULL OR x.source_key = ?)
                AND (? IS NULL OR x.account = ?)
                AND (? IS NULL OR x.state = ?)
                {project_clause}
-               AND (? IS NULL OR x.title LIKE ? OR x.source_label LIKE ? OR x.cwd LIKE ?)
+               AND (? IS NULL OR x.title LIKE ? OR x.source_label LIKE ? OR x.cwd LIKE ? OR {})
                AND (? IS NULL OR x.origin = ?)
                {}
-               {}
                AND (? = 0 OR x.pinned = 1)
-               AND (? IS NOT NULL OR x.state <> 'archived')
                {}",
-        tags_clause(&tags),
         body_clause(body.as_deref()),
-        Filter::unnamed_clause(filter.unnamed),
+        tags_clause(&tags),
+        Filter::unnamed_clause(filter.unnamed, filter.exclude_unnamed),
     );
     (sql, params, body)
 }
@@ -1126,7 +1106,7 @@ mod tests {
     }
 
     /// 项目筛选：不同 slug / cwd 形态落到同一个项目名时都要命中，
-    /// page / keys / facets 三条路同口径；归档口径的筛选项单独统计。
+    /// page / keys / facets 三条路同口径。
     #[test]
     fn project_filter_matches_normalized_name() {
         let dir = tempfile::TempDir::new().unwrap();
@@ -1186,9 +1166,8 @@ mod tests {
             .map(|item| (item.value.as_str(), item.count))
             .collect();
         assert_eq!(projects, [("AI Manager", 3), ("other", 1), ("临时", 1)]);
-        assert!(facets.archived_projects.is_empty(), "没有归档件");
 
-        // 归档一条：活跃口径少一条，归档口径多一条
+        // 归档标记不再改变口径：旧标记不能让会话从唯一列表里消失
         crate::app::sessions::marks::archive(&db, &["qoder|qoder_cn||s1".to_string()], true)
             .unwrap();
         let facets = store.facets().unwrap();
@@ -1197,10 +1176,7 @@ mod tests {
             .iter()
             .map(|item| (item.value.as_str(), item.count))
             .collect();
-        assert_eq!(active, [("AI Manager", 2), ("other", 1), ("临时", 1)]);
-        assert_eq!(facets.archived_projects.len(), 1);
-        assert_eq!(facets.archived_projects[0].value, "AI Manager");
-        assert_eq!(facets.archived_sources[0].value, "qoder_cn");
+        assert_eq!(active, [("AI Manager", 3), ("other", 1), ("临时", 1)]);
     }
 
     /// 「未命名」筛选：占位标题与空标题都算，正常标题被滤掉；page / keys / facets
@@ -1251,6 +1227,25 @@ mod tests {
         assert_eq!(ids, ["s2", "s3"]);
         assert_eq!(page.total, 2);
         assert_eq!(store.keys(&unnamed).unwrap().len(), 2);
+        assert_eq!(store.facets().unwrap().unnamed, 2);
+
+        // 列表侧反过来：未命名行不进分页、不算总数、也不被「全选」捞走；
+        // 聚合卡片仍能通过 facets 拿到全平台的总数。
+        let excluding = Filter {
+            exclude_unnamed: true,
+            ..Default::default()
+        };
+        let page = store.page(&excluding, None, 100).unwrap();
+        let ids = page
+            .items
+            .iter()
+            .map(|row| row.session_id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, ["s1"]);
+        assert_eq!(page.total, 1);
+        let keys = store.keys(&excluding).unwrap();
+        assert_eq!(keys.len(), 1);
+        assert!(keys[0].ends_with("|s1"));
         assert_eq!(store.facets().unwrap().unnamed, 2);
     }
 
@@ -1393,7 +1388,7 @@ mod tests {
         .unwrap();
 
         let filter = Filter {
-            body: Some("部署脚本".into()),
+            q: Some("部署脚本".into()),
             ..Default::default()
         };
         let page = store.page(&filter, None, 100).unwrap();
@@ -1406,7 +1401,7 @@ mod tests {
 
         // 没写的词查不到
         let miss = Filter {
-            body: Some("不存在的词组".into()),
+            q: Some("不存在的词组".into()),
             ..Default::default()
         };
         assert_eq!(store.page(&miss, None, 100).unwrap().items.len(), 0);
@@ -1440,7 +1435,7 @@ mod tests {
         .unwrap();
 
         let filter = Filter {
-            body: Some("登录".into()),
+            q: Some("登录".into()),
             ..Default::default()
         };
         let page = store.page(&filter, None, 100).unwrap();

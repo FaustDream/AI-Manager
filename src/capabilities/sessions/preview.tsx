@@ -1,5 +1,4 @@
 // 会话正文渲染：超长单条折叠 + 渐进挂载 + 复制 + role 筛选 + 命中高亮。
-// 活跃页与「已归档会话」页共用，避免两套预览慢慢不一致。
 import { useEffect, useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/components/ui/toast';

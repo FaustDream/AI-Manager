@@ -182,7 +182,7 @@ export function Shell() {
     queryFn: () => {
       const filter: Filter = {
         source: null, account: null, project: null, state: null, q: null, origin: null,
-        unnamed: false, pinned: false, hidden: false, body: null, tags: [], sort: 'last_at',
+        unnamed: false, exclude_unnamed: false, pinned: false, hidden: false, body: null, tags: [], sort: 'last_at',
       };
       return queryCmd('session_page', { cursor: null, limit: 30, filter });
     },

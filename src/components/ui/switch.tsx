@@ -44,16 +44,17 @@ export function Switch({
         className={cn(
           'relative inline-flex shrink-0 cursor-pointer items-center rounded-full border border-line',
           'transition-colors duration-[var(--dur-1)]',
-          'data-[state=checked]:border-accent data-[state=checked]:bg-accent data-[state=unchecked]:bg-sunken',
-          'hover:data-[state=unchecked]:border-line-strong',
-          'disabled:cursor-default disabled:opacity-55',
+          'data-[state=checked]:border-accent data-[state=checked]:bg-accent',
+          'data-[state=unchecked]:border-line-strong data-[state=unchecked]:bg-switch-off',
+          'hover:data-[state=unchecked]:border-fg2',
+          'disabled:cursor-default disabled:opacity-70',
           dims,
           className,
         )}
       >
         <Sw.Thumb
           className={cn(
-            'pointer-events-none block translate-x-0.5 rounded-full bg-card shadow-card',
+            'pointer-events-none block translate-x-0.5 rounded-full bg-card shadow-switch',
             'transition-transform duration-[var(--dur-1)]',
             'data-[state=checked]:bg-on-accent',
             knob,

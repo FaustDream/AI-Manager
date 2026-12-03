@@ -186,9 +186,9 @@ fn filters_and_facets_are_consistent() {
     assert_eq!(visible.label, "可见");
 }
 
-/// 归档是本地标记：活跃列表永远看不到，只有显式筛「已归档」才出现。
+/// 归档功能已撤下：旧归档标记不能再把会话从唯一列表里藏掉。
 #[test]
-fn archived_rows_are_hidden_from_active_list() {
+fn archive_marks_do_not_remove_rows() {
     let paths = TestPaths::new();
     let db = Db::open_at(&paths.join("app.db")).unwrap();
     let store = SqliteSessions::new(&db);
@@ -202,33 +202,19 @@ fn archived_rows_are_hidden_from_active_list() {
     let key = "workbuddy|cn|u1|s0002";
     marks::archive(&db, &[key.to_string()], true).unwrap();
 
-    // 活跃视图：只剩没归档的那条
-    let default = store.page(&Filter::default(), None, 50).unwrap();
-    assert_eq!(default.items.len(), 1);
-    assert_eq!(default.total, 1);
-    assert_eq!(default.items[0].session_id, "s0001");
+    let all = store.page(&Filter::default(), None, 50).unwrap();
+    assert_eq!(all.items.len(), 2);
+    assert_eq!(all.total, 2);
+    let marked = all
+        .items
+        .iter()
+        .find(|r| r.session_id == "s0002")
+        .expect("旧归档会话仍要在列表里");
+    assert_eq!(marked.state, SessionState::Visible);
 
-    // 归档列表：显式筛已归档，只有这一条
-    let only_archived = store
-        .page(
-            &Filter {
-                state: Some("archived".into()),
-                ..Default::default()
-            },
-            None,
-            50,
-        )
-        .unwrap();
-    assert_eq!(only_archived.items.len(), 1);
-    assert_eq!(only_archived.items[0].state, SessionState::Archived);
-
-    // 活跃列表的来源/账号/状态计数都不含已归档
     let facets = store.facets().unwrap();
-    assert_eq!(facets.total, 1, "来源计数只算活跃会话");
-    assert!(
-        !facets.states.iter().any(|f| f.value == "archived"),
-        "已归档不该出现在活跃列表的状态筛选项里"
-    );
+    assert_eq!(facets.total, 2);
+    assert!(!facets.states.iter().any(|f| f.value == "archived"));
 }
 
 /// 本地隐藏（Trae 这类只有云端占位的来源）之后，重扫也不该再冒出来。
@@ -264,9 +250,9 @@ fn hidden_rows_never_come_back() {
     );
 }
 
-/// 彻底删除的门槛在后端：没归档的会话一律拒绝，归档后才放行。
+/// 彻底删除不设归档门槛：可见会话选中即可处理，失败只记在 errors 里，不静默跳过。
 #[tokio::test]
-async fn purge_refuses_sessions_that_are_not_archived() {
+async fn purge_allows_visible_sessions_without_archiving() {
     let paths = TestPaths::new();
     let db = Arc::new(Db::open_at(&paths.join("app.db")).unwrap());
     let store = SqliteSessions::new(&db);
@@ -283,17 +269,13 @@ async fn purge_refuses_sessions_that_are_not_archived() {
     );
 
     let key = "workbuddy|cn|u1|s0001".to_string();
-    let err = service.purge(vec![key.clone()]).await.unwrap_err();
-    assert!(
-        err.message.contains("归档"),
-        "未归档必须被挡下并说明原因：{}",
-        err.message
-    );
-
-    marks::archive(&db, std::slice::from_ref(&key), true).unwrap();
-    // 归档后门槛放行（这里没有真的客户端目录，逐条删除会失败，但不该再被判为「拒绝」）
+    // 这里没有真的客户端目录，逐条删除可能失败，但必须真的处理过这一条
     let report = service.purge_with(vec![key], false).await.unwrap();
-    assert_eq!(report.refused, 0);
+    assert_eq!(
+        report.deleted + report.errors.len(),
+        1,
+        "每条会话都要被处理，不能再因未归档被挡下"
+    );
 }
 
 /// 「选中全部」用的 keys()：必须与列表同一套筛选口径（归档默认不出现）。
@@ -315,18 +297,10 @@ fn keys_follow_the_same_filter_as_the_list() {
     marks::archive(&db, &["workbuddy|cn|u1|s0002".to_string()], true).unwrap();
 
     let default_keys = store.keys(&Filter::default()).unwrap();
-    assert_eq!(default_keys.len(), 2, "默认不该带上已归档的");
+    assert_eq!(default_keys.len(), 3, "旧归档标记不再筛掉会话");
     assert!(default_keys
         .iter()
         .all(|k| k.starts_with("workbuddy|cn|u1|")));
-
-    let only_archived = store
-        .keys(&Filter {
-            state: Some("archived".into()),
-            ..Default::default()
-        })
-        .unwrap();
-    assert_eq!(only_archived, vec!["workbuddy|cn|u1|s0002".to_string()]);
 }
 
 #[tokio::test]

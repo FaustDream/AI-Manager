@@ -7,6 +7,7 @@
 // 技能 MCP / 会话 / 接口反代已是底部导航的一级页，不再由本页嵌入。
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { confirmAction } from '@/components/ui/confirm';
+import { usePlatformCapabilities } from '@/lib/capabilities';
 import { queryCmd, runCmd, useBusy } from '@/lib/cmd';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { errKind, errText } from '@/lib/ipc';
@@ -24,7 +25,7 @@ import {
 import type { AccountView, EffectiveTask } from '@/lib/types';
 import { AccountDetailDialog } from './detail';
 import { RestoreDialog, SwitchDialog } from './actions';
-import { AliasDialog, ClaimPlansDialog, NoteDialog, TokenDialog } from './dialogs';
+import { ClaimPlansDialog, TokenDialog } from './dialogs';
 import { AccountList } from './list';
 import { AddAccountDialog, AccountToolbar, ReauthDialog } from './toolbar';
 import { moveBy, useRowDrag } from './use-row-drag';
@@ -53,9 +54,7 @@ export default function AccountCenterPage() {
   const [addOpen, setAddOpen] = useState(false);
   const [switchTarget, setSwitchTarget] = useState<AccountView | null>(null);
   const [restoreTarget, setRestoreTarget] = useState<AccountView | null>(null);
-  // 卡片动作的四个弹窗：改名 / 备注 / 更新 Token / ZCode 领取，另有重新授权
-  const [aliasTarget, setAliasTarget] = useState<AccountView | null>(null);
-  const [noteTarget, setNoteTarget] = useState<AccountView | null>(null);
+  // 卡片动作的弹窗：更新 Token / ZCode 领取，另有重新授权
   const [tokenTarget, setTokenTarget] = useState<AccountView | null>(null);
   const [reauthTarget, setReauthTarget] = useState<AccountView | null>(null);
   const [claimTarget, setClaimTarget] = useState<AccountView | null>(null);
@@ -72,6 +71,8 @@ export default function AccountCenterPage() {
   const switchableSet = useMemo(() => new Set(switchable.data ?? []), [switchable.data]);
   // 哪个软件显示哪个入口（切换 / 恢复对话 / 签到）由设置页决定，页面不再写平台名单
   const features = usePlatformFeatures();
+  // 按钮是否存在由平台能力表决定；两版 WorkBuddy 按 iid 拆开后再查
+  const capabilities = usePlatformCapabilities();
 
   // 每项自动任务对这个账号到底跑不跑：卡片的「参与签到」开关读这份结论，
   // 与「账号任务」页共用同一个查询键，改完一处两边同时失效。
@@ -375,39 +376,6 @@ export default function AccountCenterPage() {
 
   // ---- 卡片动作：全部在这里落地，详情弹窗只读 ----
 
-  const checkinOne = (row: AccountView) =>
-    runBusy(`checkin:${row.iid}`, async () => {
-      const r = await runCmd('checkin_run', { iid: row.iid });
-      if (r === undefined) return;
-      toast(r.message);
-      qc.invalidateQueries({ queryKey: ['accounts'] });
-      qc.invalidateQueries({ queryKey: ['detail', row.iid] });
-    });
-
-  const refreshCreditsOne = (row: AccountView) =>
-    runBusy(`credits:${row.iid}`, async () => {
-      const report = await runCmd('checkin_credits', { iids: [row.iid], trigger: 'user' });
-      if (report === undefined) return;
-      const failed = report.find(([, snapshot]) => snapshot.error);
-      setQueryErrors((prev) => {
-        const next = { ...prev };
-        for (const [iid, snapshot] of report) {
-          if (snapshot.error) next[iid] = snapshot.error;
-          else delete next[iid];
-        }
-        return next;
-      });
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: ['accounts'] }),
-        qc.invalidateQueries({ queryKey: ['detail', row.iid] }),
-      ]);
-      toast(
-        failed
-          ? `「${row.name}」查询失败：${failed[1].error}`
-          : `已刷新「${row.name}」的积分与余额`,
-      );
-    });
-
   const refreshCredentialOne = (row: AccountView) =>
     runBusy(`refresh-credential:${row.iid}`, async () => {
       const out = await runCmd('account_refresh_credential', { iid: row.iid });
@@ -503,6 +471,7 @@ export default function AccountCenterPage() {
                   switchableSet={switchableSet}
                   canJudgeSwitch={current.isSuccess && switchable.isSuccess}
                   featureOn={features.on}
+                  capability={capabilities.available}
                   canSwitch={canSwitchAccount}
                   canRestore={canRestoreAccount}
                   canSwitchIde={canSwitchIde}
@@ -525,14 +494,10 @@ export default function AccountCenterPage() {
                     onSwitchIde: (row) => void switchCodebuddy(row, 'software'),
                     onSwitchIdea: (row) => void switchCodebuddy(row, 'idea'),
                     onRestore: setRestoreTarget,
-                    onCheckin: (row) => void checkinOne(row),
-                    onRefreshCredits: (row) => void refreshCreditsOne(row),
                     onRefreshCredential: (row) => void refreshCredentialOne(row),
                     onOpenToken: setTokenTarget,
                     onReauth: setReauthTarget,
                     onClaim: setClaimTarget,
-                    onAlias: setAliasTarget,
-                    onNote: setNoteTarget,
                     onToggleEnabled: (row) => void toggleEnabled(row),
                     onDelete: (row) => void removeAccount(row),
                     onToggleCheckin: (row) => void toggleCheckin(row),
@@ -580,8 +545,6 @@ export default function AccountCenterPage() {
       />
 
       {/* 卡片动作的弹窗：都挂在页面这一层，卡片只负责触发 */}
-      <AliasDialog target={aliasTarget} onClose={() => setAliasTarget(null)} />
-      <NoteDialog target={noteTarget} onClose={() => setNoteTarget(null)} />
       <TokenDialog target={tokenTarget} onClose={() => setTokenTarget(null)} />
       <ClaimPlansDialog target={claimTarget} onClose={() => setClaimTarget(null)} />
       <ReauthDialog

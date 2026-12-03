@@ -354,7 +354,7 @@ pub fn spawn_session_scan(service: Arc<crate::app::sessions::Service>) {
             let started = std::time::Instant::now();
             match service.scan().await {
                 Ok(report) => {
-                    if report.scanned > 0 || report.archived > 0 || !report.errors.is_empty() {
+                    if report.scanned > 0 || !report.errors.is_empty() {
                         log::action(
                             "session_scan",
                             "schedule",

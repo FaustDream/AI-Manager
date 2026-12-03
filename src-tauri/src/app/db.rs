@@ -147,7 +147,7 @@ impl Db {
                      ON session_index(last_at DESC, session_id);
                  -- 会话的本地标记：归档与「本地隐藏」都只存在本工具里。
                  -- 索引表每轮扫描整源重建，所以这类用户态必须单独存，不能挂在索引行上。
-                 --   archived_at  归档时刻（到点自动归档 / 手动归档）
+                 --   archived_at  旧归档标记（保留列兼容，已不再影响列表口径）
                  --   hidden_at    本地隐藏（Trae 这类只有云端占位、远端删不掉的来源）
                  CREATE TABLE IF NOT EXISTS session_marks (
                      source_key     TEXT NOT NULL,

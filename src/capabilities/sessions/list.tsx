@@ -1,95 +1,75 @@
-// 会话列表的共享主体：活跃页与「已归档会话」页唯一的实现。
-// mode 只决定：状态口径、批量按钮集合与几个专属控件。
-//
-// 会话管理设计（docs/session-management-design.md）：置顶 / 本地改名 / 标签 /
-// 正文全文搜索 / 已隐藏视图 / 右键菜单 / 导出 / 未命名治理，全部落在这里。
-//
-// 列表只有一份：所有平台、所有账号的会话合在一起（不按平台拆标签页，也不显示
-// 账号）。要看某一维度的子集，用筛选条的平台 / 状态 / 项目下拉；分组只改摆放。
+// 会话列表：所有平台、所有账号合在一起，固定按平台分组、最近时间排序。
+// 工具条只有搜索 / 平台 / 状态三项；未命名会话不占列表行，由聚合卡片统一计数与清理。
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { confirmAction } from '@/components/ui/confirm';
 import { queryCmd, runCmd, useBusy } from '@/lib/cmd';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ArrowLeft,
-  ArrowRight,
-  ChevronDown,
-  ChevronRight,
-  CircleAlert,
-  RefreshCw,
-  Search,
-} from 'lucide-react';
+import { ChevronDown, ChevronRight, CircleAlert, RefreshCw, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox, Input, SkeletonRows, StateBlock } from '@/components/ui/form';
 import { Notice, Picker } from '@/components/ui';
-// 会话页专属样式（活跃 / 归档共用），作用域前缀 ss-，不影响其他页签
 import './sessions.css';
 import { DataTable, LoadMore, type RowActivateEvent } from '@/components/ui/table';
 import { toast } from '@/components/ui/toast';
-import { usePersistedChoice, usePersistedSet } from '@/lib/ui-state';
-import { onFocusSession, takePreset } from '@/lib/nav';
+import { useProgress } from '@/lib/progress';
+import { onFocusSession } from '@/lib/nav';
 import type { Facets, Filter, Preview, SessionRow } from '@/lib/types';
-import { groupRows, type GroupMode } from './grouping';
-import { ARCHIVED_COLUMNS, PAGE_SIZE, SESSION_COLUMNS, rowKey } from './model';
+import { groupRows } from './grouping';
+import { PAGE_SIZE, SESSION_COLUMNS, rowKey } from './model';
 import { CopyAllButton, PreviewBody } from './preview';
 import { ContextMenu, type MenuItem } from './actions-menu';
-import { RenameDialog, SuggestTitlesDialog, TagsDialog, fetchSuggestions } from './dialogs';
+import { RenameDialog, SessionIdsDialog, SuggestTitlesDialog, TagsDialog, fetchSuggestions } from './dialogs';
 
-/** 分组档位。归档列表整表都是归档件，按状态分组没有意义，所以少一档。 */
-const ACTIVE_GROUPS: readonly GroupMode[] = ['none', 'source', 'project', 'state'];
-const ARCHIVE_GROUPS: readonly GroupMode[] = ['none', 'source', 'project'];
+/** 未命名会话的固定筛选：跨全部平台，不走列表里的其它筛选条件。 */
+const ALL_UNNAMED: Filter = {
+  source: null,
+  account: null,
+  project: null,
+  state: null,
+  q: null,
+  origin: null,
+  unnamed: true,
+  exclude_unnamed: false,
+  pinned: false,
+  hidden: false,
+  body: null,
+  tags: [],
+  sort: 'last_at',
+};
 
-/** 自动归档档位：关闭 + 四档。0 = 关闭，后端只认这几个值。 */
-const RETENTION_CHOICES = [
-  { days: 0, label: '关闭' },
-  { days: 3, label: '3 天' },
-  { days: 7, label: '7 天' },
-  { days: 15, label: '15 天' },
-  { days: 30, label: '30 天' },
-];
-/** 活跃列表里可以直接彻底删除的状态（可见会话必须先归档）。
- *  孤儿是父会话已消失的内部会话，客户端里点不到，只能在这里清理。 */
-const PURGEABLE = new Set(['deleted', 'cloud', 'old_account', 'orphan']);
-
-export type SessionsMode = 'active' | 'archived';
-
-export function SessionListPage({ mode }: { mode: SessionsMode }) {
+export function SessionListPage() {
   const qc = useQueryClient();
-  const archived = mode === 'archived';
 
   const [filter, setFilter] = useState<Filter>(() => ({
     source: null,
-    project: null,
-    state: archived ? 'archived' : null,
+    state: null,
     q: null,
     origin: null,
     unnamed: false,
+    exclude_unnamed: true,
+    account: null,
+    project: null,
     pinned: false,
     hidden: false,
     body: null,
     tags: [],
     sort: 'last_at',
-    ...takePreset<Partial<Filter>>('sessions'),
-    // 账号维度已从会话页撤掉（不再显示账号数据）：账号中心下钻即使带了也不生效
-    account: null,
   }));
-  // 搜索框的草稿与后端筛选分离：输入防抖 250ms 才落到 filter，避免每键一查
-  const [searchDraft, setSearchDraft] = useState(filter.q ?? filter.body ?? '');
-  const [bodyMode, setBodyMode] = useState(false);
-  // 活跃列表的选中与分组；分组选择跨重启保持
+  // 搜索框草稿与后端筛选分离：防抖 250ms，一个词同时搜标题 / 平台 / 项目 / 正文
+  const [searchDraft, setSearchDraft] = useState('');
+  // 选中与分组折叠；分组固定按平台（不按账号）
   const [checked, setChecked] = useState<Set<string>>(new Set());
-  const [group, setGroup] = usePersistedChoice<GroupMode>(
-    archived ? 'sessions.archive.group' : 'sessions.active.group',
-    'none',
-    archived ? ARCHIVE_GROUPS : ACTIVE_GROUPS,
-  );
-  const [collapsed, setCollapsed] = usePersistedSet(
-    archived ? 'sessions.archive.groups' : 'sessions.active.groups',
-  );
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [selected, setSelected] = useState<string | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; row: SessionRow } | null>(null);
   const [renameTarget, setRenameTarget] = useState<SessionRow | null>(null);
   const [tagsTarget, setTagsTarget] = useState<SessionRow | null>(null);
+  const [idsTarget, setIdsTarget] = useState<SessionRow | null>(null);
+  const [unnamedChoice, setUnnamedChoice] = useState<'keep' | 'purge'>('keep');
+  const [unnamedPurging, setUnnamedPurging] = useState(false);
+  const [unnamedPurgeTotal, setUnnamedPurgeTotal] = useState(0);
+  const [purgeStartedAt, setPurgeStartedAt] = useState(0);
+  const purgeProgress = useProgress('session_purge');
   const [suggestItems, setSuggestItems] = useState<Awaited<ReturnType<typeof fetchSuggestions>>>(null);
 
   const searchRef = useRef<HTMLInputElement | null>(null);
@@ -99,10 +79,7 @@ export function SessionListPage({ mode }: { mode: SessionsMode }) {
     queryFn: () => queryCmd('session_facets'),
   });
 
-  // 平台 / 项目的可选项要跟当前列表口径走：归档页列的是「只剩归档件」的平台，
-  // 活跃页列的是活跃口径（后端分两套统计，前端只挑一套）。
-  const platformOptions = (archived ? facets.data?.archived_sources : facets.data?.sources) ?? [];
-  const projectOptions = (archived ? facets.data?.archived_projects : facets.data?.projects) ?? [];
+  const platformOptions = facets.data?.sources ?? [];
 
   const filterKey = JSON.stringify(filter);
   const listQuery = useInfiniteQuery({
@@ -136,11 +113,10 @@ export function SessionListPage({ mode }: { mode: SessionsMode }) {
   // 搜索防抖：输入停止 250ms 才进 filter，避免每敲一个键就打一次后端分页
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      const value = searchDraft.trim() || null;
-      setFilter((f) => (bodyMode ? { ...f, body: value, q: null } : { ...f, q: value, body: null }));
+      setFilter((f) => ({ ...f, q: searchDraft.trim() || null, body: null }));
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [searchDraft, bodyMode]);
+  }, [searchDraft]);
 
   // 命令面板「定位会话」：选中并打开预览（行不在当前筛选里也能预览）
   useEffect(
@@ -178,13 +154,6 @@ export function SessionListPage({ mode }: { mode: SessionsMode }) {
     enabled: !!selected,
   });
 
-  // 自动归档档位存在后端 kv 里：换机器/重启都跟着走，不落 localStorage（仅活跃页）
-  const retention = useQuery<number>({
-    queryKey: ['retention'],
-    queryFn: () => queryCmd('session_retention'),
-    enabled: !archived,
-  });
-
   const { busy, run: runBusy } = useBusy();
 
   const refresh = () => {
@@ -211,28 +180,7 @@ export function SessionListPage({ mode }: { mode: SessionsMode }) {
   };
 
   const checkedRows = items.filter((row) => checked.has(rowKey(row)));
-  const visibleChecked = checkedRows.filter((row) => row.state === 'visible');
-  const specialChecked = checkedRows.filter((row) => PURGEABLE.has(row.state));
   const hasSel = checked.size > 0;
-
-  const pageKeys = items.map(rowKey);
-  const allOnPage = pageKeys.length > 0 && pageKeys.every((key) => checked.has(key));
-  const someOnPage = !allOnPage && pageKeys.some((key) => checked.has(key));
-  const headRef = useRef<HTMLInputElement | null>(null);
-  useEffect(() => {
-    if (headRef.current) headRef.current.indeterminate = someOnPage;
-  }, [someOnPage]);
-
-  const togglePage = () => {
-    setChecked((prev) => {
-      const next = new Set(prev);
-      for (const key of pageKeys) {
-        if (allOnPage) next.delete(key);
-        else next.add(key);
-      }
-      return next;
-    });
-  };
 
   /** 一键全选：按当前筛选选中全部（不只是已加载的这页）。 */
   const selectAllMatching = async () => {
@@ -244,25 +192,9 @@ export function SessionListPage({ mode }: { mode: SessionsMode }) {
 
   // ------------------------------------------------------------- 批量动作
 
-  const archiveSelected = (on: boolean) =>
-    runBusy(on ? 'archive' : 'unarchive', async () => {
-      const keys = checkedRows.map(rowKey);
-      if (keys.length === 0) return;
-      if (on && visibleChecked.length === 0) {
-        toast('只有「可见」状态的会话可以归档；特殊状态请用「彻底删除」');
-        return;
-      }
-      const count = await runCmd('session_archive', { keys, on });
-      if (count === undefined) return;
-      toast(on ? `已归档 ${count} 条会话` : `已取消归档 ${count} 条会话，已回到活跃列表`);
-      setChecked(new Set());
-      setSelected(null);
-      refresh();
-    });
-
   const purgeSelected = () =>
     runBusy('purge', async () => {
-      const keys = (specialChecked.length > 0 ? specialChecked : checkedRows).map(rowKey);
+      const keys = checkedRows.map(rowKey);
       if (keys.length === 0) return;
       const clients = await queryCmd('session_running_clients', { keys }).catch(
         () => [] as string[],
@@ -279,43 +211,6 @@ export function SessionListPage({ mode }: { mode: SessionsMode }) {
       if ((await runCmd('session_purge', { keys })) === undefined) return;
       setChecked(new Set());
       setSelected(null);
-    });
-
-  const hideSelected = (on: boolean) =>
-    runBusy('hide', async () => {
-      const keys = checkedRows.map(rowKey);
-      if (keys.length === 0) return;
-      if (on) {
-        const ok = await confirmAction({
-          title: '本地隐藏会话',
-          message:
-            `隐藏选中的 ${keys.length} 条会话？\n\n` +
-            '隐藏只影响本工具的列表，客户端不受影响；「已隐藏」视图里可以随时恢复。',
-        });
-        if (!ok) return;
-      }
-      const count = await runCmd('session_hide', { keys, on });
-      if (count === undefined) return;
-      toast(on ? `已隐藏 ${count} 条会话` : `已取消隐藏 ${count} 条会话`);
-      setChecked(new Set());
-      setSelected(null);
-      refresh();
-    });
-
-  const pinSelected = (on: boolean) =>
-    runBusy('pin', async () => {
-      const keys = checkedRows.map(rowKey);
-      if (keys.length === 0) return;
-      const count = await runCmd('session_pin', { keys, on });
-      if (count === undefined) return;
-      toast(on ? `已置顶 ${count} 条会话` : `已取消置顶 ${count} 条会话`);
-      refresh();
-    });
-
-  const pinRow = (row: SessionRow, on: boolean) =>
-    void runCmd('session_pin', { keys: [rowKey(row)], on }).then((count) => {
-      if (count === undefined) return;
-      refresh();
     });
 
   const exportSelected = (format: 'markdown' | 'json') =>
@@ -342,12 +237,12 @@ export function SessionListPage({ mode }: { mode: SessionsMode }) {
       refresh();
     });
 
-  // 未命名治理：按当前（未命名）筛选取 keys，向后端要标题建议
+  // 未命名治理：跨全部平台取 keys，向后端要标题建议（改的是本地显示名）
   const openSuggestTitles = () =>
     runBusy('suggest', async () => {
-      const keys = await runCmd('session_keys', { filter: { ...filter, unnamed: true } });
+      const keys = await runCmd('session_keys', { filter: ALL_UNNAMED });
       if (keys === undefined || keys.length === 0) {
-        toast('当前筛选下没有未命名会话');
+        toast('没有未命名会话');
         return;
       }
       const capped = keys.slice(0, 50);
@@ -364,6 +259,45 @@ export function SessionListPage({ mode }: { mode: SessionsMode }) {
       setSuggestItems(withCurrent);
     });
 
+  // 未命名聚合卡片的单选动作：选中即删，不进列表、不需要先归档
+  const purgeUnnamed = () =>
+    runBusy('purge', async () => {
+      const keys = await runCmd('session_keys', { filter: ALL_UNNAMED });
+      if (keys === undefined || keys.length === 0) {
+        setUnnamedChoice('keep');
+        return;
+      }
+      const clients = await queryCmd('session_running_clients', { keys }).catch(
+        () => [] as string[],
+      );
+      const ok = await confirmAction({
+        title: '彻底删除未命名会话',
+        message:
+          `彻底删除全部 ${keys.length} 条未命名会话？\n\n` +
+          '会从对应客户端真正删掉数据，不可恢复。' +
+          (clients.length ? `\n\n需要先临时关闭：${clients.join('、')}（删完自动重启）` : ''),
+        danger: true,
+      });
+      if (!ok) {
+        setUnnamedChoice('keep');
+        return;
+      }
+      setUnnamedPurgeTotal(keys.length);
+      setPurgeStartedAt(Date.now());
+      setUnnamedPurging(true);
+      try {
+        await runCmd('session_purge', { keys });
+        // 快删时进度条一闪而过看不清，走满后短暂停留再收掉
+        await new Promise((resolve) => window.setTimeout(resolve, 600));
+      } finally {
+        setUnnamedPurging(false);
+        setUnnamedChoice('keep');
+        setChecked(new Set());
+        setSelected(null);
+        refresh();
+      }
+    });
+
   // ------------------------------------------------------------- 右键菜单
 
   const menuItemsFor = (row: SessionRow): MenuItem[] => {
@@ -371,20 +305,11 @@ export function SessionListPage({ mode }: { mode: SessionsMode }) {
     const inBatch = checked.has(rowKey(row));
     const targets = inBatch ? checkedRows : [row];
     const keys = targets.map(rowKey);
-    const isArchivedRow = row.state === 'archived';
     return [
       {
         label: '打开预览',
         onSelect: () => setSelected(rowKey(row)),
       },
-      ...(archived
-        ? []
-        : [
-            {
-              label: row.pinned ? '取消置顶' : '置顶',
-              onSelect: () => pinRow(row, !row.pinned),
-            },
-          ]),
       {
         label: '重命名…',
         onSelect: () => setRenameTarget(row),
@@ -393,47 +318,10 @@ export function SessionListPage({ mode }: { mode: SessionsMode }) {
         label: '设置标签…',
         onSelect: () => setTagsTarget(row),
       },
-      ...(isArchivedRow
-        ? [
-            {
-              label: '取消归档',
-              onSelect: () =>
-                void runCmd('session_archive', { keys, on: false }).then((count) => {
-                  if (count === undefined) return;
-                  toast(`已取消归档 ${count} 条会话，已回到活跃列表`);
-                  setChecked(new Set());
-                  refresh();
-                }),
-            },
-          ]
-        : [
-            {
-              label: '归档',
-              disabled: row.state !== 'visible',
-              onSelect: () => {
-                void runCmd('session_archive', { keys, on: true }).then((count) => {
-                  if (count === undefined) return;
-                  toast(`已归档 ${count} 条会话`);
-                  setChecked(new Set());
-                  refresh();
-                });
-              },
-            },
-          ]),
-      ...(archived
-        ? []
-        : [
-            {
-              // filter.hidden 视图里所有行都是隐藏态，菜单方向随之翻转
-              label: filter.hidden ? '取消隐藏' : '隐藏',
-              onSelect: () => void runCmd('session_hide', { keys, on: !filter.hidden }).then((count) => {
-                if (count === undefined) return;
-                toast(filter.hidden ? '已取消隐藏' : '已隐藏（在「已隐藏」chip 里找回）');
-                setChecked(new Set());
-                refresh();
-              }),
-            },
-          ]),
+      {
+        label: '会话 ID…',
+        onSelect: () => setIdsTarget(row),
+      },
       {
         label: '复制标题',
         onSelect: () => {
@@ -472,7 +360,6 @@ export function SessionListPage({ mode }: { mode: SessionsMode }) {
       {
         label: '彻底删除',
         danger: true,
-        disabled: row.state === 'visible' && !archived,
         onSelect: () => {
           void (async () => {
             const clients = await queryCmd('session_running_clients', { keys }).catch(
@@ -499,25 +386,23 @@ export function SessionListPage({ mode }: { mode: SessionsMode }) {
 
   // ------------------------------------------------------------- 分组
 
-  const groups = useMemo(() => groupRows(items, group), [items, group]);
+  const groups = useMemo(() => groupRows(items), [items]);
 
-  // 分组时把被分组的那一列藏掉：信息已经在组头上，不必每行再重复一遍。
-  // 归档列表整表都是归档件，列定义里本来就没有「状态」列。
-  const columns = (archived ? ARCHIVED_COLUMNS : SESSION_COLUMNS).filter(
-    (column) => column.key !== group,
-  );
+  // 平台已在组头上，列里不再重复一遍。
+  const columns = SESSION_COLUMNS.filter((column) => column.key !== 'source');
 
   const total = listQuery.data?.pages[0]?.total ?? 0;
   const facetsData = facets.data;
-  const hasActiveFilters =
-    filter.source !== null ||
-    filter.project !== null ||
-    filter.q !== null ||
-    filter.body !== null ||
-    filter.unnamed ||
-    filter.pinned ||
-    filter.hidden ||
-    (filter.tags?.length ?? 0) > 0;
+  const unnamedCount = facetsData?.unnamed ?? 0;
+  // 只认这次删除开始之后到达的进度，避免上一批的残留读数闪一下
+  const livePurge = purgeProgress && purgeProgress.updatedAt >= purgeStartedAt ? purgeProgress : null;
+  const unnamedPurgeDone = livePurge?.done ?? 0;
+  const unnamedPurgeSize = livePurge?.total || unnamedPurgeTotal;
+  const unnamedPurgePct =
+    unnamedPurgeSize > 0
+      ? Math.min(100, Math.round((unnamedPurgeDone / unnamedPurgeSize) * 100))
+      : 0;
+  const hasActiveFilters = filter.source !== null || filter.q !== null || filter.state !== null;
 
   return (
     <div className="ss-page stagger flex h-full flex-col overflow-auto">
@@ -526,203 +411,107 @@ export function SessionListPage({ mode }: { mode: SessionsMode }) {
         <section className={selected ? 'flex min-h-0 min-w-0 flex-1 flex-col gap-4' : 'flex min-h-0 flex-col gap-4'}>
           {/* 页头：标题 / 大数指标 / 一句定位 / 一个跨页动作 */}
           <div className="ss-header">
-            <h2 className="ss-title">{archived ? '已归档会话' : '活跃会话'}</h2>
+            <h2 className="ss-title">会话</h2>
             <span className="ss-stat">
               <strong className="tabular-nums">{total}</strong> 条会话
             </span>
-            <span className="ss-subtle">
-              {archived ? '本地标记 · 取消归档即回到活跃列表' : '跨平台会话库 · 按最近活动排序'}
-            </span>
+            <span className="ss-subtle">跨平台会话库 · 按平台分组 · 最近时间优先</span>
             <span className="flex-1" />
-            {!archived && facetsData && (
-              <Button size="sm" variant="soft" onClick={() => navigateArchive()}>
-                已归档 {archiveCount(facetsData)}
-                <ArrowRight size={16} aria-hidden />
-              </Button>
-            )}
-            {archived && (
-              <Button
-                size="sm"
-                variant="soft"
-                onClick={() => window.dispatchEvent(new CustomEvent('aim:navigate', { detail: 'sessions' }))}
-              >
-                <ArrowLeft size={16} aria-hidden />
-                回活跃列表
-              </Button>
-            )}
+            <Button size="sm" variant="soft" onClick={scan} loading={busy === 'scan'} disabled={!!busy}>
+              <RefreshCw size={16} aria-hidden />
+              重新扫描
+            </Button>
           </div>
 
-          {/* 工具条：第一行是搜索 / 快筛 / 重新扫描，第二行才是维度与视图设置。
-              一行只有一个主操作，避免把十个同重量控件摊在同一层。 */}
+          {/* 工具条：只有搜索、平台、状态三个过滤 */}
           <div className="ss-toolbar ss-card">
-            <div className="ss-toolbar-main">
-              <label className="ss-field">
-                平台
-                <Picker
-                  label="平台"
-                  value={filter.source ?? 'all'}
-                  onValueChange={(next) => setFilter((f) => ({ ...f, source: next === 'all' ? null : next }))}
-                  options={[
-                    { value: 'all', label: '全部' },
-                    ...platformOptions.map((s) => ({ value: s.value, label: `${s.label}（${s.count}）` })),
-                  ]}
-                />
-              </label>
-              {!archived && (
-                <label className="ss-field">
-                  状态
-                  <Picker
-                    label="状态"
-                    value={filter.state ?? 'all'}
-                    onValueChange={(next) => setFilter((f) => ({ ...f, state: next === 'all' ? null : next }))}
-                    options={[
-                      { value: 'all', label: '全部' },
-                      ...(facetsData?.states ?? []).map((s) => ({ value: s.value, label: s.label })),
-                    ]}
-                  />
-                </label>
-              )}
-              <label className="ss-field">
-                项目
-                <Picker
-                  label="项目"
-                  value={filter.project ?? 'all'}
-                  onValueChange={(next) => setFilter((f) => ({ ...f, project: next === 'all' ? null : next }))}
-                  options={[
-                    { value: 'all', label: '全部' },
-                    ...projectOptions.map((p) => ({ value: p.value, label: `${p.label}（${p.count}）` })),
-                  ]}
-                />
-              </label>
-              {(facetsData?.tags.length ?? 0) > 0 && (
-                <label className="ss-field">
-                  标签
-                  <Picker
-                    label="标签"
-                    value={filter.tags?.[0] ?? 'all'}
-                    onValueChange={(next) =>
-                      setFilter((f) => ({ ...f, tags: next === 'all' ? [] : [next] }))
-                    }
-                    options={[
-                      { value: 'all', label: '全部' },
-                      ...(facetsData?.tags ?? []).map((t) => ({ value: t.value, label: `${t.label}（${t.count}）` })),
-                    ]}
-                  />
-                </label>
-              )}
-              <label className="ss-search">
-                <Search size={16} aria-hidden />
-                <Input
-                  ref={searchRef}
-                  className="ss-search-input"
-                  value={searchDraft}
-                  onChange={(e) => setSearchDraft(e.target.value)}
-                  placeholder={bodyMode ? '正文关键词（≥3 字更快）' : '搜索标题 / 项目 / 平台'}
-                  aria-label="搜索会话"
-                />
-              </label>
-              <div className="ss-segment" role="group" aria-label="快捷筛选">
-              <FilterChip
-                active={bodyMode}
-                label="正文"
-                onClick={() => {
-                  setBodyMode((v) => !v);
-                  setSearchDraft('');
-                }}
+            <label className="ss-field">
+              平台
+              <Picker
+                label="平台"
+                value={filter.source ?? 'all'}
+                onValueChange={(next) => setFilter((f) => ({ ...f, source: next === 'all' ? null : next }))}
+                options={[
+                  { value: 'all', label: '全部' },
+                  ...platformOptions.map((s) => ({ value: s.value, label: `${s.label}（${s.count}）` })),
+                ]}
               />
-              {!archived && (
-                <>
-                  <FilterChip
-                    active={filter.unnamed}
-                    label={`未命名${facetsData?.unnamed ? `（${facetsData.unnamed}）` : ''}`}
-                    onClick={() => setFilter((f) => ({ ...f, unnamed: !f.unnamed }))}
-                  />
-                  <FilterChip
-                    active={filter.pinned}
-                    label={`置顶${facetsData?.pinned ? `（${facetsData.pinned}）` : ''}`}
-                    onClick={() => setFilter((f) => ({ ...f, pinned: !f.pinned }))}
-                  />
-                  <FilterChip
-                    active={filter.hidden}
-                    label={`已隐藏${facetsData?.hidden ? `（${facetsData.hidden}）` : ''}`}
-                    onClick={() => setFilter((f) => ({ ...f, hidden: !f.hidden }))}
-                  />
-                </>
-              )}
-              </div>
-              <span className="flex-1" />
-              {!archived && (
-                <Button size="sm" variant="soft" onClick={scan} loading={busy === 'scan'} disabled={!!busy}>
-                  <RefreshCw size={16} aria-hidden />
-                  重新扫描
-                </Button>
-              )}
-            </div>
-            <div className="ss-toolbar-meta">
-              <label className="ss-field">
-                排序
-                <Picker
-                  label="排序"
-                  value={filter.sort ?? 'last_at'}
-                  onValueChange={(next) => setFilter((f) => ({ ...f, sort: next as Filter['sort'] }))}
-                  options={[
-                    { value: 'last_at', label: '最近时间' },
-                    { value: 'size', label: '占用大小' },
-                    { value: 'msgs', label: '消息数' },
-                  ]}
-                />
-              </label>
-              <label className="ss-field">
-                分组
-                <Picker
-                  label="分组"
-                  value={group}
-                  onValueChange={(next) => setGroup(next as GroupMode)}
-                  options={[
-                    { value: 'none', label: '不分组' },
-                    { value: 'source', label: '按平台' },
-                    { value: 'project', label: '按项目' },
-                    ...(archived ? [] : [{ value: 'state', label: '按状态' }]),
-                  ]}
-                />
-              </label>
-              {!archived && (
-                <label className="ss-field">
-                  自动归档
-                  <Picker
-                    label="自动归档"
-                    value={String(retention.data ?? 0)}
-                    onValueChange={(next) => {
-                      const days = Number(next);
-                      // 走 runCmd：写设置属于动作，失败由命令面统一提示并留痕，页面不自拼错误话术
-                      void runCmd('session_retention_set', { days }).then((saved) => {
-                        if (saved === undefined) return;
-                        qc.setQueryData(['retention'], saved);
-                        toast(saved === 0 ? '已关闭自动归档' : `超过 ${saved} 天没动的会话会自动归档`);
-                        refresh();
-                      });
-                    }}
-                    options={RETENTION_CHOICES.map((choice) => ({
-                      value: String(choice.days),
-                      label: choice.label,
-                    }))}
-                  />
-                </label>
-              )}
-            </div>
+            </label>
+            <label className="ss-field">
+              状态
+              <Picker
+                label="状态"
+                value={filter.state ?? 'all'}
+                onValueChange={(next) => setFilter((f) => ({ ...f, state: next === 'all' ? null : next }))}
+                options={[
+                  { value: 'all', label: '全部' },
+                  ...(facetsData?.states ?? []).map((s) => ({ value: s.value, label: s.label })),
+                ]}
+              />
+            </label>
+            <label className="ss-search">
+              <Search size={16} aria-hidden />
+              <Input
+                ref={searchRef}
+                className="ss-search-input"
+                value={searchDraft}
+                onChange={(e) => setSearchDraft(e.target.value)}
+                placeholder="搜索会话（标题 / 正文 / 项目 / 平台）"
+                aria-label="搜索会话"
+              />
+            </label>
           </div>
 
-          {/* 已隐藏视图：取消隐藏 = 恢复显示 */}
-          {filter.hidden && (
-            <div className="ss-note">
-              <CircleAlert size={16} aria-hidden />
-              <span>本地隐藏的会话（Trae 家族的「删除」也是隐藏墓碑）；取消隐藏即恢复显示。</span>
+          {/* 删除进行中：进度条与原卡片互斥，用户能看到已经处理到第几条 */}
+          {unnamedPurging && (
+            <div className="ss-unnamed ss-card" role="status" aria-live="polite">
+              <div className="ss-unnamed-count">正在彻底删除未命名会话…</div>
+              <div
+                className="ss-purge-track"
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={unnamedPurgePct}
+                aria-label="未命名会话删除进度"
+              >
+                <div className="ss-purge-fill" style={{ width: `${unnamedPurgePct}%` }} />
+              </div>
+              <span className="ss-subtle tabular-nums">
+                {unnamedPurgeDone} / {unnamedPurgeSize} 条
+                {livePurge && livePurge.fail > 0 ? ` · 失败 ${livePurge.fail}` : ''}
+              </span>
             </div>
           )}
 
-          {/* 未命名治理：只在未命名快筛激活时出现 */}
-          {!archived && filter.unnamed && (
-            <div className="ss-hint-row">
+          {/* 未命名会话不占列表行：跨全部平台只报总数，由这里决定保留还是删除 */}
+          {unnamedCount > 0 && !unnamedPurging && (
+            <div className="ss-unnamed ss-card">
+              <div className="ss-unnamed-count">
+                发现 <strong className="tabular-nums">{unnamedCount}</strong> 条未命名会话（所有平台）
+              </div>
+              <label className="ss-unnamed-option">
+                <input
+                  type="radio"
+                  name="unnamed-sessions"
+                  checked={unnamedChoice === 'keep'}
+                  onChange={() => setUnnamedChoice('keep')}
+                />
+                保留
+              </label>
+              <label className="ss-unnamed-option">
+                <input
+                  type="radio"
+                  name="unnamed-sessions"
+                  checked={unnamedChoice === 'purge'}
+                  disabled={!!busy}
+                  onChange={() => {
+                    setUnnamedChoice('purge');
+                    void purgeUnnamed();
+                  }}
+                />
+                彻底删除这些未命名会话
+              </label>
+              <span className="flex-1" />
               <Button
                 size="sm"
                 variant="soft"
@@ -732,11 +521,10 @@ export function SessionListPage({ mode }: { mode: SessionsMode }) {
               >
                 生成标题建议
               </Button>
-              <span className="ss-subtle">建议只写本工具的显示名，客户端不受影响。</span>
             </div>
           )}
 
-          {/* 选择操作：有选中才展开动作，没选中只留全选与一行操作提示 */}
+          {/* 选择操作：有选中才展开动作，没选中只留全选 */}
           {hasSel ? (
             <div className="ss-selection">
               <span className="ss-selection-count">已选 {checked.size} 条</span>
@@ -754,150 +542,75 @@ export function SessionListPage({ mode }: { mode: SessionsMode }) {
                 取消选择
               </Button>
               <span className="flex-1" />
-              {archived ? (
+              {checkedRows.length === 1 && (
                 <>
-                  <Button size="sm" disabled={!hasSel || !!busy} loading={busy === 'unarchive'} onClick={() => archiveSelected(false)}>
-                    取消归档
-                  </Button>
-                  <Button size="sm" variant="danger" disabled={!hasSel || !!busy} loading={busy === 'purge'} onClick={purgeSelected}>
-                    彻底删除
-                  </Button>
-                </>
-              ) : (
-                <>
-                  {filter.hidden ? (
-                    <Button size="sm" disabled={!hasSel || !!busy} loading={busy === 'hide'} onClick={() => hideSelected(false)}>
-                      取消隐藏
-                    </Button>
-                  ) : (
-                    <>
-                      <Button
-                        size="sm"
-                        disabled={!hasSel || visibleChecked.length === 0 || !!busy}
-                        loading={busy === 'archive'}
-                        onClick={() => archiveSelected(true)}
-                      >
-                        归档{visibleChecked.length > 0 ? `（${visibleChecked.length}）` : ''}
-                      </Button>
-                      <Button size="sm" disabled={!hasSel || !!busy} loading={busy === 'pin'} onClick={() => pinSelected(true)}>
-                        置顶
-                      </Button>
-                      <Button size="sm" disabled={!hasSel || !!busy} loading={busy === 'hide'} onClick={() => hideSelected(true)}>
-                        隐藏
-                      </Button>
-                    </>
-                  )}
                   <Button
                     size="sm"
                     variant="ghost"
-                    disabled={!hasSel || !!busy}
-                    loading={busy === 'export'}
-                    onClick={() => exportSelected('markdown')}
+                    disabled={!!busy}
+                    onClick={() => setRenameTarget(checkedRows[0])}
                   >
-                    导出
+                    重命名
                   </Button>
-                  {specialChecked.length > 0 && (
-                    <Button size="sm" variant="danger" disabled={!hasSel || !!busy} loading={busy === 'purge'} onClick={purgeSelected}>
-                      彻底删除（{specialChecked.length}）
-                    </Button>
-                  )}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={!!busy}
+                    onClick={() => setIdsTarget(checkedRows[0])}
+                  >
+                    会话 ID
+                  </Button>
                 </>
               )}
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={!hasSel || !!busy}
+                loading={busy === 'export'}
+                onClick={() => exportSelected('markdown')}
+              >
+                导出
+              </Button>
+              <Button size="sm" variant="danger" disabled={!hasSel || !!busy} loading={busy === 'purge'} onClick={purgeSelected}>
+                彻底删除（{checkedRows.length}）
+              </Button>
             </div>
           ) : (
             <div className="ss-hint-row">
               <Button size="sm" variant="ghost" onClick={() => void selectAllMatching()} disabled={total === 0 || !!busy}>
                 全选{total > 0 ? `（${total}）` : ''}
               </Button>
-              <span className="ss-subtle">点击行查看正文 · Ctrl / Cmd + 点击多选 · 右键更多操作</span>
             </div>
           )}
 
-          {/* 删除门槛：一行说清不可逆边界，不再堆一整段灰字 */}
-          {!filter.hidden && (
-            <div className="ss-note">
-              <CircleAlert size={16} aria-hidden />
-              <span>
-                {archived ? '已归档会话可直接彻底删除；取消归档可回到活跃列表。' : '「可见」会话需先归档才能彻底删除；'}
-                彻底删除会直接删客户端数据，<strong>不进回收站、无法恢复</strong>；只想移出列表请用「隐藏」。
-              </span>
-            </div>
-          )}
+          {/* 不可逆边界 */}
+          <div className="ss-note">
+            <CircleAlert size={16} aria-hidden />
+            <span>
+              彻底删除选中会话会直接删客户端数据，<strong>不进回收站、无法恢复</strong>。
+            </span>
+          </div>
 
           <div className="ss-table-card ss-card min-h-[140px] flex-1 overflow-auto">
             {listQuery.isLoading ? (
               // 骨架行必须待在 <tbody> 里：直接塞进 div 会被浏览器搬出表格
               <table className="ss-table w-full table-fixed border-collapse">
                 <tbody>
-                  <SkeletonRows rows={8} cols={(archived ? ARCHIVED_COLUMNS : SESSION_COLUMNS).length + 1} />
+                  <SkeletonRows rows={8} cols={SESSION_COLUMNS.length + 1} />
                 </tbody>
               </table>
             ) : items.length === 0 ? (
               <div className="ss-empty">
                 <EmptyState
-                  archived={archived}
                   hasFilters={hasActiveFilters}
                   total={total}
                   onClear={() =>
-                    setFilter((f) => ({
-                      ...f,
-                      source: null,
-                      project: null,
-                      q: null,
-                      body: null,
-                      unnamed: false,
-                      pinned: false,
-                      hidden: false,
-                      tags: [],
-                    }))
+                    setFilter((f) => ({ ...f, source: null, state: null, q: null }))
                   }
                   onScan={scan}
                   scanning={busy === 'scan'}
                 />
               </div>
-            ) : group === 'none' ? (
-              <DataTable<SessionRow>
-                className="ss-table w-full table-fixed border-collapse"
-                stickyHead
-                columns={columns}
-                rows={items}
-                rowKey={rowKey}
-                empty={null}
-                lead={{
-                  width: 32,
-                  head: (
-                    <input
-                      ref={headRef}
-                      type="checkbox"
-                      aria-label="选中本页全部"
-                      className="accent-[var(--color-accent)]"
-                      checked={allOnPage}
-                      onChange={togglePage}
-                    />
-                  ),
-                  cell: (row) => (
-                    <span onClick={(e) => e.stopPropagation()}>
-                      <Checkbox
-                        checked={checked.has(rowKey(row))}
-                        onChange={() => toggle(checked, setChecked, rowKey(row))}
-                      />
-                    </span>
-                  ),
-                }}
-                onRowClick={rowClick}
-                selectedKey={selected}
-                onRowContextMenu={(row, event) => {
-                  event.preventDefault();
-                  // 右键未选中的行：把选中集换成这一行，动作语义直观
-                  if (!checked.has(rowKey(row))) {
-                    setChecked(new Set([rowKey(row)]));
-                  }
-                  setMenu({ x: event.clientX, y: event.clientY, row });
-                }}
-                rowClassName={(row) =>
-                  `ss-row cursor-pointer ${selected === rowKey(row) ? 'ss-selected' : ''}`
-                }
-              />
             ) : (
               groups.map((g) => (
                 <div key={g.key} className="ss-group">
@@ -1003,7 +716,7 @@ export function SessionListPage({ mode }: { mode: SessionsMode }) {
                 <div className="border-t border-line pt-3">
                   <PreviewBody
                     messages={preview.data.messages}
-                    highlight={filter.q ?? filter.body ?? undefined}
+                    highlight={filter.q ?? undefined}
                   />
                 </div>
               </>
@@ -1040,6 +753,13 @@ export function SessionListPage({ mode }: { mode: SessionsMode }) {
           onDone={refresh}
         />
       )}
+      {idsTarget && (
+        <SessionIdsDialog
+          keyId={rowKey(idsTarget)}
+          row={idsTarget}
+          onClose={() => setIdsTarget(null)}
+        />
+      )}
       {suggestItems && (
         <SuggestTitlesDialog
           items={suggestItems}
@@ -1053,39 +773,14 @@ export function SessionListPage({ mode }: { mode: SessionsMode }) {
 
 // ------------------------------------------------------------------ 小组件
 
-/** 快筛 chip：未命名 / 置顶 / 已隐藏 / 正文。 */
-function FilterChip({
-  active,
-  label,
-  onClick,
-}: {
-  active: boolean;
-  label: string;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      // 分段控件样式在 sessions.css：选中态白底小阴影，未选中透明灰字
-      // 读屏靠 aria-pressed，视觉上还有字重差
-      aria-pressed={active}
-      onClick={onClick}
-    >
-      {label}
-    </button>
-  );
-}
-
 /** 空态：区分「真的没有」与「筛没了」，给下一步动作而不是一行灰字。 */
 function EmptyState({
-  archived,
   hasFilters,
   total,
   onClear,
   onScan,
   scanning,
 }: {
-  archived: boolean;
   hasFilters: boolean;
   total: number;
   onClear: () => void;
@@ -1109,32 +804,17 @@ function EmptyState({
   return (
     <StateBlock
       kind="empty"
-      title={archived ? '还没有已归档的会话' : total === 0 ? '还没有会话记录' : '没有符合条件的会话'}
+      title={total === 0 ? '还没有会话记录' : '没有符合条件的会话'}
       detail={
-        archived
-          ? '归档只写本地标记，不动客户端文件。在活跃列表里选会话点「归档」，就会出现在这里。'
-          : total === 0
-            ? '装好客户端并登录后，会话会在扫描时自动出现。'
-            : '换个平台或清空搜索词再试。'
+        total === 0
+          ? '装好客户端并登录后，会话会在扫描时自动出现。'
+          : '换个平台或清空搜索词再试。'
       }
       action={
-        archived ? undefined : (
-          <Button size="sm" variant="soft" onClick={onScan} loading={scanning}>
-            重新扫描
-          </Button>
-        )
+        <Button size="sm" variant="soft" onClick={onScan} loading={scanning}>
+          重新扫描
+        </Button>
       }
     />
   );
-}
-
-// ------------------------------------------------------------------ 辅助
-
-/** 归档总数：facets.archived（全部已归档行，与设置页入口同口径）。 */
-function archiveCount(facets: Facets): number {
-  return facets.archived;
-}
-
-function navigateArchive() {
-  window.dispatchEvent(new CustomEvent('aim:navigate', { detail: 'sessions-archive' }));
 }

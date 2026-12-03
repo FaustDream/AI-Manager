@@ -24,14 +24,15 @@ pub use store::{Facets, Filter, RawRow, SqliteSessions};
 use crate::app::accounts::{is_intl_account, uid_of};
 use crate::app::clients::Roots;
 use crate::app::db::Db;
-use crate::app::error::{ErrorKind, Result};
+use crate::app::error::Result;
+use crate::app::progress;
 use crate::app::runtime::blocking;
 use crate::app::sessions::sources::MsgCache;
 use crate::contracts::{RestoreReport, SessionStore};
-use crate::types::{Page, SessionRow, SessionState};
+use crate::types::{Page, SessionRow};
 use serde::Serialize;
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -45,8 +46,6 @@ pub struct SessionScanReport {
     pub skipped: usize,
     /// 写进索引的行数
     pub rows: usize,
-    /// 本轮到点自动归档的条数
-    pub archived: usize,
     /// 客户端没装/没登录过的来源
     pub missing: usize,
     #[cfg_attr(feature = "ts", ts(type = "number"))]
@@ -63,9 +62,6 @@ impl SessionScanReport {
             self.rows,
             self.ms as f64 / 1000.0
         );
-        if self.archived > 0 {
-            text.push_str(&format!("，自动归档 {}", self.archived));
-        }
         // 「未安装」不进文案：客户端没装是既知事实，写进告警行只会让每一轮都看着像出事。
         // 这里报的是**条目数**，不是来源数——同一个来源读失败会贡献多条。
         if !self.errors.is_empty() {
@@ -225,14 +221,6 @@ impl Service {
                 let _ = db.kv_set("sess_msg_cache", &text);
             }
 
-            // 到点自动归档：索引刚重建完，这时候算「谁过期了」最准。
-            // 归档只写本地标记，不碰客户端库——后台动作不该去关用户的客户端。
-            match marks::auto_archive(&db, marks::retention_days(&db)) {
-                Ok(0) => {}
-                Ok(count) => report.archived = count,
-                Err(e) => report.errors.push(format!("自动归档失败：{}", e.message)),
-            }
-
             report.ms = started.elapsed().as_millis() as u64;
             Ok(report)
         })
@@ -247,9 +235,6 @@ impl Service {
     ) -> Result<Page<SessionRow>> {
         let db = self.db.clone();
         blocking(move || {
-            // 「到时间就归档」不能只在扫描时算：软件可能开着好几天不扫。
-            // 列表是最常走的路，这里顺手检查一次，10 分钟内不重复。
-            maybe_auto_archive(&db);
             let mut page = SqliteSessions::new(&db).page(&filter, cursor.as_deref(), limit)?;
             // 账号列显示昵称（界面不出现 uid）；uid 原文仍留给行 key 与筛选
             let names = account_names(&db);
@@ -261,14 +246,7 @@ impl Service {
         .await?
     }
 
-    /// 归档 / 取消归档（只写本地标记，不动客户端）。
-    pub async fn archive(&self, keys: Vec<String>, on: bool) -> Result<usize> {
-        let db = self.db.clone();
-        blocking(move || marks::archive(&db, &keys, on)).await?
-    }
-
-    /// 彻底删除：**可见会话必须先归档**；已归档 / 已删除 / 云端占位 / 旧账号
-    /// 可以直接删。门槛放在后端而不是只靠界面置灰：绕过界面直接调命令也不行。
+    /// 彻底删除：选中即可删，不可逆，确认由界面负责。
     pub async fn purge(&self, keys: Vec<String>) -> Result<delete::PurgeReport> {
         self.purge_with(keys, true).await
     }
@@ -283,26 +261,15 @@ impl Service {
         let db = self.db.clone();
         let roots = self.roots.clone();
         blocking(move || {
-            let store = SqliteSessions::new(&db);
-            let mut allowed = Vec::new();
-            let mut refused = 0usize;
+            // 坏 key 必须在动客户端文件之前挡下；状态不再决定能不能删
             for key in &keys {
-                let target = preview::parse_key(key)?;
-                let state = store.state_of(&target.source_key, &target.session_id)?;
-                match state {
-                    Some(SessionState::Visible) | None => refused += 1,
-                    Some(_) => allowed.push(key.clone()),
-                }
+                preview::parse_key(key)?;
             }
-            if allowed.is_empty() {
-                return Err(crate::app::error::AppError::new(
-                    ErrorKind::Invalid,
-                    "可见会话不能直接删除；请先归档，再在归档列表中彻底删除",
-                ));
-            }
-            let mut report = delete::purge(&roots, &db, &allowed, with_guard)?;
-            report.refused = refused;
-            Ok(report)
+            let batch = format!("purge-{}", PURGE_BATCH.fetch_add(1, Ordering::Relaxed));
+            progress::start("session_purge", &batch, keys.len());
+            let result = delete::purge(&roots, &db, &keys, with_guard, "session_purge", &batch);
+            progress::end("session_purge", &batch);
+            result
         })
         .await?
     }
@@ -311,25 +278,6 @@ impl Service {
     pub async fn keys(&self, filter: Filter) -> Result<Vec<String>> {
         let db = self.db.clone();
         blocking(move || SqliteSessions::new(&db).keys(&filter)).await?
-    }
-
-    /// 自动归档的保留天数（0 = 关闭）。
-    pub async fn retention_days(&self) -> u32 {
-        let db = self.db.clone();
-        blocking(move || marks::retention_days(&db))
-            .await
-            .unwrap_or(0)
-    }
-
-    pub async fn set_retention_days(&self, days: u32) -> Result<u32> {
-        let db = self.db.clone();
-        blocking(move || {
-            marks::set_retention_days(&db, days)?;
-            // 改档位立刻按新档位算一次：用户调成 3 天后马上能看到效果
-            let _ = marks::auto_archive(&db, days);
-            Ok(marks::retention_days(&db))
-        })
-        .await?
     }
 
     /// 正文预览：按行 key 找正文，三种来源各自的解析在 `preview.rs`。
@@ -459,21 +407,8 @@ fn first_line(text: &str, max_chars: usize) -> String {
     out
 }
 
-/// 上次跑自动归档的秒级时间戳。进程内节流：列表翻页很密，不能每页都算一遍。
-static LAST_AUTO_ARCHIVE: AtomicI64 = AtomicI64::new(0);
-const AUTO_ARCHIVE_INTERVAL_SECS: i64 = 600;
-
-/// 到点自动归档的「时间触发器」：只在列表被打开时检查，10 分钟一次。
-/// 归档只写本地标记，不碰客户端库，所以这里可以放心在读写路径上顺手做。
-fn maybe_auto_archive(db: &Db) {
-    let now = chrono::Local::now().timestamp();
-    let last = LAST_AUTO_ARCHIVE.load(Ordering::Relaxed);
-    if now - last < AUTO_ARCHIVE_INTERVAL_SECS {
-        return;
-    }
-    LAST_AUTO_ARCHIVE.store(now, Ordering::Relaxed);
-    let _ = marks::auto_archive(db, marks::retention_days(db));
-}
+/// 每次彻底删除一个批次号：进度事件按批聚合，上一批的尾巴不能算到这一批。
+static PURGE_BATCH: AtomicU64 = AtomicU64::new(0);
 
 /// 账号库的 (platform, iid, name) 列表，给账号列昵称映射用。
 fn account_names(db: &Db) -> Vec<(String, String, String)> {
@@ -561,6 +496,56 @@ impl SessionStore for Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::events;
+
+    /// 彻底删除按批次发进度：start(total) → 每条一次 tick → end。
+    /// 界面进度条只信这几个事件，少了任何一段都会卡住或读成 0。
+    #[tokio::test]
+    async fn purge_emits_progress_for_every_session() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = Arc::new(Db::open_at(&dir.path().join("app.db")).unwrap());
+        let store = SqliteSessions::new(&db);
+        let rows = (1..=3)
+            .map(|i| {
+                let mut row = RawRow::empty("workbuddy", "cn", "WorkBuddy 国内版");
+                row.session_id = format!("s{i:04}");
+                row.title = format!("会话 {i}");
+                row.account = "u1".into();
+                row.state = crate::types::SessionState::Visible;
+                row
+            })
+            .collect::<Vec<_>>();
+        store.replace_source("cn", &rows).unwrap();
+        let service = Service::new(
+            db.clone(),
+            Roots::at(
+                dir.path().join("home"),
+                dir.path().join("appdata"),
+                dir.path().join("local"),
+            ),
+        );
+        let mut rx = events::subscribe();
+        let keys = (1..=3)
+            .map(|i| format!("workbuddy|cn|u1|s{i:04}"))
+            .collect::<Vec<_>>();
+        let _ = service.purge_with(keys, false).await.unwrap();
+
+        let mut seen = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            if event.name == "progress" && event.payload["action"] == "session_purge" {
+                seen.push(event.payload);
+            }
+        }
+        assert_eq!(seen.len(), 5, "1 次 start + 3 次 tick + 1 次 end");
+        assert_eq!(seen[0]["phase"], "start");
+        assert_eq!(seen[0]["total"], 3);
+        assert!(seen[1..4].iter().all(|p| p["phase"] == "tick"));
+        assert_eq!(seen[4]["phase"], "end");
+        assert!(
+            seen[1..].iter().all(|p| p["batch"] == seen[0]["batch"]),
+            "同一批次的进度必须带同一个 batch"
+        );
+    }
 
     #[test]
     fn account_labels() {

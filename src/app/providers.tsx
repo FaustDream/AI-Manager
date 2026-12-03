@@ -81,7 +81,6 @@ function EventBridges() {
         deleted?: number;
         files: number;
         bytes: number;
-        refused?: number;
         errors?: string[];
         warnings?: string[];
       }>('session:purge', (e) => {
@@ -90,7 +89,6 @@ function EventBridges() {
         const failed = e.payload.errors?.length ?? 0;
         toast(
           `已彻底删除 ${e.payload.deleted ?? 0} 条（${e.payload.files} 个文件）` +
-            (e.payload.refused ? `；${e.payload.refused} 条可见会话已跳过` : '') +
             // 失败条数 + 第一条原因：只说「0 条」等于没说
             (failed ? `；${failed} 条失败：${e.payload.errors?.[0] ?? ''}` : ''),
         );

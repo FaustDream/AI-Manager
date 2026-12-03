@@ -818,7 +818,6 @@ const LEGACY_READ_ACTIONS: &[&str] = &[
     "session_preview",
     "session_keys",
     "session_facets",
-    "session_retention",
     "session_running_clients",
     "checkin_detail",
     "daily_state",

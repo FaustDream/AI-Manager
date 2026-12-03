@@ -1,7 +1,7 @@
 /*
- * 会话 / 已归档会话页专属样式。
+ * 会话页专属样式。
  *
- * 只由本页签的 list.tsx 引入；带 ss- 前缀的类只作用于这两个页签，
+ * 只由本页签的 list.tsx 引入；带 ss- 前缀的类只作用于这个页签，
  * 映射到 document.body 的右键菜单/弹窗用 sessions- 前缀的全局类。
  * 颜色 / 字号 / 圆角全部沿用全局令牌，不在这里写死色值。
  */
@@ -57,23 +57,13 @@
   color: var(--color-muted);
 }
 
-/* ── 工具条：搜索 + 快筛一段，维度 / 视图一段 ─────────────────────────── */
+/* ── 工具条：搜索 / 平台 / 状态三项，窄屏才自然换行 ───────────────────── */
 .ss-toolbar {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 16px;
-}
-.ss-toolbar-main,
-.ss-toolbar-meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-}
-.ss-toolbar-meta {
-  padding-top: 12px;
-  border-top: 1px solid var(--color-line);
+  padding: 16px;
 }
 .ss-search {
   display: flex;
@@ -199,6 +189,53 @@
 .ss-note strong {
   color: var(--color-bad-strong);
   font-weight: 600;
+}
+
+/* ── 未命名聚合卡片：不占列表行，只报总数与处理方式 ─────────────────── */
+.ss-unnamed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  border-color: color-mix(in oklab, var(--color-accent) 30%, var(--color-line));
+}
+.ss-unnamed-count {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-fg);
+}
+.ss-unnamed-count strong {
+  font-size: 16px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.ss-unnamed-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--color-muted);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ss-unnamed-option input {
+  accent-color: var(--color-accent);
+}
+.ss-purge-track {
+  flex: 1;
+  min-width: 160px;
+  height: 8px;
+  overflow: hidden;
+  border-radius: 9999px;
+  background: var(--color-hover);
+}
+.ss-purge-fill {
+  height: 100%;
+  border-radius: 9999px;
+  background: var(--color-accent);
+  transition: width var(--dur-2) var(--ease-std);
 }
 
 /* ── 列表卡：表头紧凑，正文升到 14px，数字等宽，状态用胶囊 ───────────── */
@@ -434,6 +471,23 @@
   font-size: 12px;
   line-height: 20px;
   color: var(--color-muted);
+}
+.sessions-id-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.sessions-id-row .sessions-dialog-label {
+  flex: none;
+  width: 112px;
+}
+.sessions-id-value {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  color: var(--color-fg);
 }
 .sessions-chips {
   display: flex;

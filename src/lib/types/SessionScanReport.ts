@@ -14,10 +14,6 @@ skipped: number,
  */
 rows: number, 
 /**
- * 本轮到点自动归档的条数
- */
-archived: number, 
-/**
  * 客户端没装/没登录过的来源
  */
 missing: number, ms: number, errors: Array<string>, };

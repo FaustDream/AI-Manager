@@ -65,7 +65,6 @@ export default function SettingsPage() {
       )}
       {tab === 'maintenance' && (
         <>
-          <ArchiveEntryPane />
           <Section title="本地服务" note="常驻进程不占一级导航格子">
             <Button variant="soft" size="sm" onClick={() => navigate('model-api')}>
               打开接口反代
@@ -606,38 +605,6 @@ function RuntimePane() {
         ))}
       </div>
     </Section>
-  );
-}
-
-/** 已归档会话的入口：归档列表已拆成独立页（manifest.hidden，不占底部导航），从设置进入。 */
-function ArchiveEntryPane() {
-  // 带上条数：自动归档是按时间静默跑的，不在这儿显示条数，用户根本不知道它有没有生效
-  const archived = useQuery({
-    queryKey: ['sessions', 'archive', 'entry-total'],
-    queryFn: () =>
-      queryCmd('session_page', {
-        cursor: null,
-        limit: 1,
-        filter: { source: null, account: null, project: null, state: 'archived', q: null, origin: null, unnamed: false, pinned: false, hidden: false, body: null, tags: [], sort: 'last_at' },
-      }),
-  });
-  const total = archived.data?.total ?? 0;
-  return (
-    <Section
-      title="已归档会话"
-      note={archived.isLoading ? '统计中…' : total > 0 ? `已归档 ${total} 条` : undefined}
-      actions={
-        <Button
-          size="sm"
-          variant="soft"
-          onClick={() =>
-            window.dispatchEvent(new CustomEvent('aim:navigate', { detail: 'sessions-archive' }))
-          }
-        >
-          打开已归档会话
-        </Button>
-      }
-    />
   );
 }
 

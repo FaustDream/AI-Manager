@@ -81,26 +81,9 @@ pub async fn session_facets(
     service.facets().await.map_err(err_text)
 }
 
-/// 归档 / 取消归档。只写本地标记，不动客户端库，所以不用关客户端。
-pub async fn session_archive(
-    state: &AppState,
-    keys: Vec<String>,
-    on: bool,
-) -> std::result::Result<usize, String> {
-    let service = state.sessions.clone();
-    let count = service.archive(keys, on).await.map_err(err_text)?;
-    log::log(
-        Level::Info,
-        "sessions",
-        format!("{} {} 条会话", if on { "归档" } else { "取消归档" }, count),
-    );
-    Ok(count)
-}
-
-/// 彻底删除：只放行已归档或特殊状态（已删除 / 云端 / 旧账号）的会话，不留副本。
+/// 彻底删除：选中即可删，不留副本；不可逆，确认在界面完成。
 ///
-/// 这是不可逆动作，门槛放在后端而不是只靠界面置灰：绕过界面直接调命令也删不掉
-/// 一条还在用的会话。删完返回报告并 emit `session:purge`。
+/// 删完返回报告并 emit `session:purge`。
 pub async fn session_purge(
     state: &AppState,
     keys: Vec<String>,
@@ -110,9 +93,9 @@ pub async fn session_purge(
     // 一条都没删掉就是彻底失败：固定 Info 时「135 条全部失败」在日志页
     // 按「只看错误」筛不出来，用户只能看到一句「删除完成」。
     let errors = report.errors.len();
-    let level = if errors == 0 && report.refused == 0 {
+    let level = if errors == 0 {
         Level::Info
-    } else if report.deleted == 0 && errors > 0 {
+    } else if report.deleted == 0 {
         Level::Error
     } else {
         Level::Warn
@@ -133,14 +116,9 @@ pub async fn session_purge(
         )
     };
     let summary = format!(
-        "彻底删除 {} 条会话（{} 个文件）{}{}{}",
+        "彻底删除 {} 条会话（{} 个文件）{}{}",
         report.deleted,
         report.files,
-        if report.refused > 0 {
-            format!("，{} 条未归档已跳过", report.refused)
-        } else {
-            String::new()
-        },
         if errors == 0 {
             String::new()
         } else {
@@ -165,33 +143,7 @@ pub async fn session_purge(
     Ok(report)
 }
 
-/// 自动归档的保留天数（0 = 关闭）。
-pub async fn session_retention(state: &AppState) -> std::result::Result<u32, String> {
-    Ok(state.sessions.retention_days().await)
-}
-
-pub async fn session_retention_set(
-    state: &AppState,
-    days: u32,
-) -> std::result::Result<u32, String> {
-    let days = state
-        .sessions
-        .set_retention_days(days)
-        .await
-        .map_err(err_text)?;
-    log::log(
-        Level::Info,
-        "sessions",
-        if days == 0 {
-            "自动归档已关闭".to_string()
-        } else {
-            format!("自动归档：超过 {days} 天未活动的会话")
-        },
-    );
-    Ok(days)
-}
-
-// ------------------------------------------------------------ 置顶 / 改名 / 隐藏 / 标签
+// ------------------------------------------------------------ 改名 / 隐藏 / 标签
 
 /// 置顶 / 取消置顶。只写本地标记，客户端与扫描都无感。
 pub async fn session_pin(

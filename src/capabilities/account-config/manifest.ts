@@ -6,6 +6,6 @@ export const manifest: Manifest = {
   icon: 'account-config',
   order: 2.5,
   group: '账号',
-  note: '签到节奏、请求超时与 CodeBuddy 客户端目录',
+  note: '平台配置与运行参数',
   fluid: true,
 };

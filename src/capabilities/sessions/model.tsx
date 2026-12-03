@@ -1,5 +1,4 @@
-// 会话视图的共享模型：分页大小、行键、状态色、两个列表的列定义。
-// 活跃列表与「已归档会话」独立页共用，避免两处各写一份列定义慢慢漂移。
+// 会话视图的列定义与行键：唯一列表使用，避免多处各写一份慢慢漂移。
 import type { Column } from '@/components/ui/table';
 import { Tag } from '@/components/ui';
 import { fmtSize, fmtTime } from '@/lib/format';
@@ -8,62 +7,16 @@ import { STATE_LABELS } from './grouping';
 
 export const PAGE_SIZE = 100;
 
-/** 标题列里的两个小标：置顶星标（可点切换）与「本地命名」铅笔。 */
-export function TitleMarks({
-  row,
-  onTogglePin,
-}: {
-  row: SessionRow;
-  onTogglePin?: (row: SessionRow) => void;
-}) {
+/** 标题列里的「本地命名」小标。 */
+export function TitleMarks({ row }: { row: SessionRow }) {
   return (
     <span className="inline-flex shrink-0 items-center gap-1 align-middle">
-      {row.pinned && (
-        <span className="text-accent">
-          <StarIcon filled />
-        </span>
-      )}
       {row.renamed && (
         <span className="text-muted">
           <PencilIcon />
         </span>
       )}
-      {onTogglePin && (
-        <button
-          type="button"
-          // 悬停才显形，但**键盘也要能拿到**（P1-9）：`hidden` 会 display:none，
-          // Tab 永远跳过它，等于这功能对键盘用户不存在。sr-only 保留 1px 可聚焦盒
-          // （不占位、也不会误点），聚焦或悬停时还原成正常图标。
-          className={
-            row.pinned
-              ? 'sr-only cursor-pointer text-accent group-hover:not-sr-only group-focus-within:not-sr-only focus-visible:not-sr-only'
-              : 'sr-only cursor-pointer text-muted group-hover:not-sr-only group-focus-within:not-sr-only focus-visible:not-sr-only'
-          }
-          aria-label={row.pinned ? '取消置顶' : '置顶'}
-          aria-pressed={row.pinned}
-          onClick={(e) => {
-            e.stopPropagation();
-            onTogglePin(row);
-          }}
-        >
-          <StarIcon filled={row.pinned} />
-        </button>
-      )}
     </span>
-  );
-}
-
-/** 14px 星形（lucide 的 Star 太粗，这里手画一个细线的）。 */
-function StarIcon({ filled }: { filled?: boolean }) {
-  return (
-    <svg viewBox="0 0 16 16" width="12" height="12" fill={filled ? 'currentColor' : 'none'} aria-hidden>
-      <path
-        d="M8 1.5l1.9 4.1 4.4.5-3.3 3 .9 4.4L8 11.2l-3.9 2.3.9-4.4-3.3-3 4.4-.5L8 1.5z"
-        stroke="currentColor"
-        strokeWidth="1.1"
-        strokeLinejoin="round"
-      />
-    </svg>
   );
 }
 
@@ -154,8 +107,3 @@ export const SESSION_COLUMNS: Column<SessionRow>[] = [
     ),
   },
 ];
-
-/** 归档列表：整表都是已归档，页头已经写明，去掉「状态」列，也不在每行重复「已归档」标签。 */
-export const ARCHIVED_COLUMNS: Column<SessionRow>[] = SESSION_COLUMNS.filter(
-  (column) => column.key !== 'state',
-);

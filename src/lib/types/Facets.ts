@@ -4,24 +4,16 @@ import type { FtsStatus } from "./FtsStatus";
 
 export type Facets = { 
 /**
- * 平台（来源）计数：活跃口径（不含已归档 / 已隐藏）
+ * 平台（来源）计数（不含本地隐藏）
  */
 sources: Array<FacetItem>, 
 /**
- * 项目计数：活跃口径。项目名过 `project_name` 归一化，交给 Rust 聚合，
+ * 项目计数。项目名过 `project_name` 归一化，交给 Rust 聚合，
  * 不在 SQL 里复刻这套规则
  */
-projects: Array<FacetItem>, 
+projects: Array<FacetItem>, states: Array<FacetItem>, tags: Array<FacetItem>, 
 /**
- * 平台计数：归档口径。归档列表的平台下拉必须能列出「只有归档件」的平台
- */
-archived_sources: Array<FacetItem>, 
-/**
- * 项目计数：归档口径
- */
-archived_projects: Array<FacetItem>, states: Array<FacetItem>, tags: Array<FacetItem>, 
-/**
- * 「未命名」会话数（与活跃列表同口径：不含已归档 / 已隐藏），给筛选 chip 当角标。
+ * 「未命名」会话数（不含本地隐藏），给聚合卡片当角标。
  */
 unnamed: number, 
 /**
@@ -35,8 +27,4 @@ hidden: number,
 /**
  * 正文全文索引的进度：界面提示「索引建立中 x/y」。
  */
-fts: FtsStatus, 
-/**
- * 已归档总数（活跃页「已归档（N）」入口的角标）。
- */
-archived: number, total: number, };
+fts: FtsStatus, total: number, };

@@ -6,6 +6,7 @@ import { Dialog } from '@/components/ui/dialog';
 import { Checkbox, Input } from '@/components/ui/form';
 import { Hint } from '@/components/ui';
 import { queryCmd, runCmd } from '@/lib/cmd';
+import type { SessionRow } from '@/lib/types';
 import { toast } from '@/components/ui/toast';
 
 /** 本地改名。空标题 = 恢复客户端原标题（按钮文案随之变化）。 */
@@ -78,6 +79,60 @@ export function RenameDialog({
   );
 }
 
+/** 会话 ID：展示客户端会话 ID 与完整行标识，逐项可复制。只读，不改任何数据。 */
+export function SessionIdsDialog({
+  keyId,
+  row,
+  onClose,
+}: {
+  keyId: string;
+  row: SessionRow;
+  onClose: () => void;
+}) {
+  const fields = [
+    { label: '会话 ID', value: row.session_id },
+    { label: '来源标识', value: row.source_key },
+    { label: '平台', value: row.source_label },
+    { label: '类型', value: row.kind },
+    { label: '完整标识', value: keyId },
+  ];
+  const copy = (value: string) => {
+    void navigator.clipboard.writeText(value);
+    toast('已复制');
+  };
+
+  return (
+    <Dialog
+      open
+      title="会话 ID"
+      subtitle="完整标识含账号维度，用于定位与排查；此处只读，不改会话。"
+      footer={
+        <Button size="sm" variant="ghost" onClick={onClose}>
+          关闭
+        </Button>
+      }
+      onClose={onClose}
+    >
+      <div className="sessions-dialog-form">
+        {fields.map((field) => (
+          <div key={field.label} className="sessions-id-row">
+            <span className="sessions-dialog-label">{field.label}</span>
+            <code className="sessions-id-value">{field.value || '—'}</code>
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-label={`复制${field.label}`}
+              onClick={() => copy(field.value)}
+            >
+              复制
+            </Button>
+          </div>
+        ))}
+      </div>
+    </Dialog>
+  );
+}
+
 /** 标签编辑：打开时取回这条会话的真实标签（保存是全量替换，不取回就会清空已有标签）。 */
 export function TagsDialog({
   keyId,
@@ -136,7 +191,7 @@ export function TagsDialog({
     <Dialog
       open
       title="会话标签"
-      subtitle="标签只存在本工具里；同一会话可挂多个，筛选下拉按标签过滤。"
+      subtitle="标签只存在本工具里；同一会话可挂多个。"
       footer={
         <>
           <span className="flex-1" />

@@ -268,6 +268,11 @@ const FEATURES: &[FeatureDef] = &[
         label: "云端校验",
         hint: "刷新账号状态时用保存的凭据问一次平台只读接口；云端给不出答案就按本机客户端的凭据判",
     },
+    FeatureDef {
+        key: "claim",
+        label: "活动领取",
+        hint: "领取平台活动奖励；目前只有 ZCode 有可领取的活动",
+    },
 ];
 
 pub struct PlatformDef {
@@ -337,6 +342,7 @@ const PLATFORMS: &[PlatformDef] = &[
             full("用国内版账号档案写入 CodeBuddy IDE 的登录态"),
             full("用国内版账号档案写入 IDEA 插件的登录态"),
             part("先问资源包接口校验凭据；令牌续期协议未公开，过期仍需客户端或网页重新授权"),
+            no("没有可领取的活动"),
         ],
     },
     PlatformDef {
@@ -358,6 +364,7 @@ const PLATFORMS: &[PlatformDef] = &[
             no(CB_INTL_NOTE),
             no(CB_INTL_NOTE),
             part("先问资源包接口校验凭据；国际版令牌续期同样未公开，过期需重新授权"),
+            no("没有可领取的活动"),
         ],
     },
     PlatformDef {
@@ -379,6 +386,7 @@ const PLATFORMS: &[PlatformDef] = &[
             no(CB_SCOPE_NOTE),
             no(CB_SCOPE_NOTE),
             full("先问配额接口校验凭据；账号有效期取 refresh token，不受访问令牌每天续期影响"),
+            no("没有可领取的活动"),
         ],
     },
     PlatformDef {
@@ -400,6 +408,7 @@ const PLATFORMS: &[PlatformDef] = &[
             no(CB_SCOPE_NOTE),
             no(CB_SCOPE_NOTE),
             full("先问配额接口校验凭据；账号有效期取 refresh token，不受访问令牌每天续期影响"),
+            no("没有可领取的活动"),
         ],
     },
     PlatformDef {
@@ -421,6 +430,7 @@ const PLATFORMS: &[PlatformDef] = &[
             no(CB_SCOPE_NOTE),
             no(CB_SCOPE_NOTE),
             full("先问额度接口校验凭据；额度窗口本身就来自云端，不读本地缓存"),
+            full("活动奖励需要浏览器验证码，领取时现拉列表"),
         ],
     },
     PlatformDef {
@@ -444,6 +454,7 @@ const PLATFORMS: &[PlatformDef] = &[
             no(CB_SCOPE_NOTE),
             no(CB_SCOPE_NOTE),
             part("先问额度接口校验 Cookie；有效期接口不返回，过期时间仍按本地记录提醒"),
+            no("豆包领取接口会被风控，本工具不做活动领取"),
         ],
     },
     PlatformDef {
@@ -465,6 +476,7 @@ const PLATFORMS: &[PlatformDef] = &[
             no(CB_SCOPE_NOTE),
             no(CB_SCOPE_NOTE),
             part("先问积分接口校验凭据；令牌续期只能在客户端里完成，过期需重新登录"),
+            no("没有可领取的活动"),
         ],
     },
     PlatformDef {
@@ -486,6 +498,7 @@ const PLATFORMS: &[PlatformDef] = &[
             no(CB_SCOPE_NOTE),
             no(CB_SCOPE_NOTE),
             part("先刷新访问令牌再查签到活动校验凭据；访问令牌约 2 小时有效，由本地 refresh token 续期，续期失败需重新登录"),
+            no("没有可领取的活动"),
         ],
     },
     PlatformDef {
@@ -507,6 +520,7 @@ const PLATFORMS: &[PlatformDef] = &[
             full("接收方：用 WorkBuddy 国内版账号档案写入 CodeBuddy IDE"),
             full("接收方：用 WorkBuddy 国内版账号档案写入 IDEA 插件"),
             no("账号体系跟随 WorkBuddy，不单独查云端；校验与刷新都在 WorkBuddy 那一行走"),
+            no("接收方不参与活动领取"),
         ],
     },
 ];

@@ -5,9 +5,8 @@
 // 组内既可以是行列表，也可以是卡片（额度型平台）。
 // 字段数据仍来自 columns.ts：格式化、健康装饰与排序口径只有一份，不另写一套。
 //
-// **卡片是唯一的操作面**：切换登录 / IDE / 插件、签到、领取、刷新、凭据、Token、
-// 授权、改名、备注、启停、删除全部收在这里，详情弹窗只读。理由很直接——用户
-// 在列表上就能把事做完，不必先点开一个弹窗再找按钮。
+// **卡片是唯一的操作面**：切换登录 / IDE / 插件、领取、刷新、凭据、Token、
+// 授权、启停、删除全部收在账号名一行的动作区，详情弹窗只读；签到只留顶部全局入口。
 import { useMemo, useState } from 'react';
 import { useQueries } from '@tanstack/react-query';
 import { cn } from '@/components/ui/button';
@@ -15,8 +14,9 @@ import { SkeletonBlock } from '@/components/ui/form';
 import { Switch, Tooltip } from '@/components/ui';
 import { ICONS, IconCopy, IconLoading, type IconName } from '@/components/ui/icons';
 import { toast } from '@/components/ui/toast';
+import type { CapabilityCheck } from '@/lib/capabilities';
 import { queryCmd } from '@/lib/cmd';
-import { FEATURE_CHECKIN, featurePlatform } from '@/lib/features';
+import { featurePlatform } from '@/lib/features';
 import { daysUntil, fmtDay } from '@/lib/format';
 import { errText } from '@/lib/ipc';
 import type { AccountView, EffectiveTask } from '@/lib/types';
@@ -42,11 +42,10 @@ const TONE_SURFACE: Record<string, string> = {
 };
 
 /**
- * 卡片指标格：标签在上、结论在下，三等分铺满卡片宽度。
+ * 卡片指标格：标签在上、结论在下，等分铺满一行。
  *
- * 原先按内容收边的胶囊会在短字段右侧留一块空白，长字段又挤到下一行，
- * 同一组卡片看起来参差不齐。固定格子后每张卡的高度、列位完全一致，
- * 扫读时眼睛只动纵向不动横向；结论仍是纯文字，不重复挂图标。
+ * 没有结论（也没有签到开关）的格子整块不渲染，剩下的自然撑满宽度；
+ * 不留「—」占位，因为空值本身不是这条账号要传达的信息。
  */
 function Metric({
   label,
@@ -65,10 +64,11 @@ function Metric({
   extra?: React.ReactNode;
   className?: string;
 }) {
+  if (!value && !extra) return null;
   return (
     <div
       className={cn(
-        'min-w-0 rounded-lg bg-card/70 px-2.5 py-1.5 ring-1 ring-inset ring-line/70',
+        'min-w-0 flex-1 rounded-lg bg-card/70 px-2.5 py-1.5 ring-1 ring-inset ring-line/70',
         className,
       )}
     >
@@ -85,7 +85,7 @@ function Metric({
         )}
         title={value ?? undefined}
       >
-        {value || '—'}
+        {value}
       </div>
     </div>
   );
@@ -180,14 +180,10 @@ export interface CardHandlers {
   onSwitchIde: (row: AccountView) => void;
   onSwitchIdea: (row: AccountView) => void;
   onRestore: (row: AccountView) => void;
-  onCheckin: (row: AccountView) => void;
-  onRefreshCredits: (row: AccountView) => void;
   onRefreshCredential: (row: AccountView) => void;
   onOpenToken: (row: AccountView) => void;
   onReauth: (row: AccountView) => void;
   onClaim: (row: AccountView) => void;
-  onAlias: (row: AccountView) => void;
-  onNote: (row: AccountView) => void;
   onToggleEnabled: (row: AccountView) => void;
   onDelete: (row: AccountView) => void;
   /** 参与 / 退出自动签到（账号级开关） */
@@ -203,6 +199,8 @@ export interface AccountListProps {
   /** 当前账号 / 可切换两份查询都已成功：只有此时才敢说「仅网页登录」 */
   canJudgeSwitch: boolean;
   featureOn: (platform: string, feature: string) => boolean;
+  /** 这家平台实际具备的能力，卡片按钮只按它生成 */
+  capability: CapabilityCheck;
   canSwitch: (row: AccountView) => boolean;
   canRestore: (row: AccountView) => boolean;
   canSwitchIde: (row: AccountView) => boolean;
@@ -394,30 +392,33 @@ function tokenState(token: { value: number | null | undefined; error: boolean })
 }
 
 /**
- * 一张卡片的动作清单。可见性在这里收口：
- * 平台没有的能力（切换 / 恢复 / 签到 / 领取）不生成条目，不占位也不画灰点。
+ * 一张卡片的动作清单：主按钮放在账号名那一行，其余统一收进「更多」。
+ * 平台没有的能力不生成条目，不占位也不画点不动的按钮。
  */
 function cardActions(row: AccountView, props: AccountListProps): CardAction[] {
   const h = props.handlers;
   const isCurrent = props.currentSet.has(row.iid);
   const busyOf = (key: string) => props.busyKey === `${key}:${row.iid}`;
   const actions: CardAction[] = [];
+  const capable = (feature: string) => props.capability(platformOf(row), feature);
 
-  if (props.canSwitch(row)) {
+  // 当前登录 / 没档案时「切换」没有可执行的语义，不画点不动的按钮
+  if (capable('switch') && props.canSwitch(row) && row.has_secret && !isCurrent) {
     actions.push({
       key: 'switch',
       group: 0,
-      label: '切换客户端登录',
+      label: '切换登录',
       icon: <ICONS.switch size={15} />,
-      disabled: !row.has_secret || isCurrent || !!props.busyKey,
+      disabled: !!props.busyKey,
       busy: busyOf('switch'),
       onClick: () => h.onSwitch(row),
     });
   }
-  if (props.canSwitchIde(row)) {
+  if (capable('switch_ide') && props.canSwitchIde(row)) {
     actions.push({
       key: 'switch-ide',
       group: 0,
+      menu: true,
       label: '切换 CodeBuddy IDE 登录',
       icon: <ICONS.ide size={15} />,
       disabled: !!props.busyKey,
@@ -425,10 +426,11 @@ function cardActions(row: AccountView, props: AccountListProps): CardAction[] {
       onClick: () => h.onSwitchIde(row),
     });
   }
-  if (props.canSwitchIdea(row)) {
+  if (capable('switch_idea') && props.canSwitchIdea(row)) {
     actions.push({
       key: 'switch-idea',
       group: 0,
+      menu: true,
       label: '切换 IDEA 插件登录',
       icon: <ICONS.plugin size={15} />,
       disabled: !!props.busyKey,
@@ -436,67 +438,55 @@ function cardActions(row: AccountView, props: AccountListProps): CardAction[] {
       onClick: () => h.onSwitchIdea(row),
     });
   }
-  if (props.canRestore(row)) {
+  // 恢复历史会话只对当前登录的账号有意义
+  if (capable('restore') && props.canRestore(row) && isCurrent) {
     actions.push({
       key: 'restore',
       group: 0,
-      label: '恢复对话（把历史会话关联到这个号）',
+      menu: true,
+      label: '恢复历史会话',
       icon: <ICONS.history size={15} />,
-      disabled: !isCurrent || !!props.busyKey,
+      disabled: !!props.busyKey,
       onClick: () => h.onRestore(row),
     });
   }
-
-  if (row.requires_checkin && props.featureOn(featurePlatform(row.platform, row.iid), FEATURE_CHECKIN)) {
-    actions.push({
-      key: 'checkin',
-      group: 1,
-      label: '立即签到',
-      icon: <ICONS.calendar size={15} />,
-      disabled: !row.has_secret || row.checked_in === true || !!props.busyKey,
-      busy: busyOf('checkin'),
-      onClick: () => h.onCheckin(row),
-    });
-  }
-  if (row.platform === 'zcode') {
+  if (capable('claim')) {
     actions.push({
       key: 'claim',
       group: 1,
+      menu: true,
       label: '领取活动',
       icon: <ICONS.gift size={15} />,
       disabled: !!props.busyKey,
       onClick: () => h.onClaim(row),
     });
   }
-  actions.push({
-    key: 'credits',
-    group: 1,
-    label: '刷新积分与余额',
-    icon: <ICONS.money size={15} />,
-    disabled: !row.has_secret || !!props.busyKey,
-    busy: busyOf('credits'),
-    onClick: () => h.onRefreshCredits(row),
-  });
-  actions.push({
-    key: 'credential',
-    group: 1,
-    label: '刷新凭据（重扫客户端，不查余额）',
-    icon: <ICONS.refresh size={15} />,
-    disabled: !row.has_secret || !!props.busyKey,
-    busy: busyOf('refresh-credential'),
-    onClick: () => h.onRefreshCredential(row),
-  });
-  if (row.has_secret) {
+  // 积分刷新只留顶部全局入口；凭据修复与重新授权放出来，避免卡片只剩「更多」。
+  // 凭据形态不同，这个动作实际做的事也不同：能重扫客户端的写「重扫客户端」，
+  // 豆包这类 Cookie 只存本机的走云端只读校验，不能叫「刷新」。
+  const cookieOnly = row.login?.shape.kind === 'pasted_cookie';
+  if (row.has_secret && capable('renew')) {
+    actions.push({
+      key: 'credential',
+      group: 1,
+      label: cookieOnly ? '校验 Cookie' : '重扫客户端',
+      icon: cookieOnly ? <ICONS.key size={15} /> : <ICONS.laptop size={15} />,
+      disabled: !!props.busyKey,
+      busy: busyOf('refresh-credential'),
+      onClick: () => h.onRefreshCredential(row),
+    });
     actions.push({
       key: 'token',
       group: 1,
+      menu: true,
       label: '更新 Token',
       icon: <ICONS.key size={15} />,
       disabled: !!props.busyKey,
       onClick: () => h.onOpenToken(row),
     });
   }
-  if (row.platform !== 'trae') {
+  // 重新授权复用浏览器登录链路：只有能力表允许浏览器登录的平台才给入口
+  if (capable('login')) {
     actions.push({
       key: 'reauth',
       group: 1,
@@ -506,26 +496,10 @@ function cardActions(row: AccountView, props: AccountListProps): CardAction[] {
       onClick: () => h.onReauth(row),
     });
   }
-
-  actions.push({
-    key: 'alias',
-    group: 2,
-    label: '改名',
-    icon: <ICONS.edit size={15} />,
-    disabled: !!props.busyKey,
-    onClick: () => h.onAlias(row),
-  });
-  actions.push({
-    key: 'note',
-    group: 2,
-    label: '备注',
-    icon: <ICONS.notebook size={15} />,
-    disabled: !!props.busyKey,
-    onClick: () => h.onNote(row),
-  });
   actions.push({
     key: 'power',
     group: 2,
+    menu: true,
     label: row.enabled ? '停用账号' : '启用账号',
     icon: <ICONS.power size={15} />,
     disabled: !!props.busyKey,
@@ -535,6 +509,7 @@ function cardActions(row: AccountView, props: AccountListProps): CardAction[] {
   actions.push({
     key: 'delete',
     group: 2,
+    menu: true,
     label: '删除账号',
     icon: <ICONS.delete size={15} />,
     danger: true,
@@ -640,6 +615,18 @@ export function AccountList(props: AccountListProps) {
                 row.requires_checkin &&
                 props.featureOn(platformOf(row), 'checkin') &&
                 !!checkinEffective;
+              // 一格有效数据都没有时连分隔线一起省掉，卡片不留空壳
+              const hasMetric =
+                group.key === 'zcode' ||
+                !!(
+                  loginCell?.text ||
+                  shape ||
+                  token?.text ||
+                  creditCell?.text ||
+                  checkin ||
+                  expiringCell?.text ||
+                  showCheckinSwitch
+                );
               const actions = cardActions(row, props);
               return (
                 <li
@@ -661,7 +648,7 @@ export function AccountList(props: AccountListProps) {
                   <div className="flex min-w-0 items-start gap-1.5">
                     <DragHandle row={row} props={props} />
                     <div className="min-w-0 flex-1">
-                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
                         <CellText
                           cell={{ text: row.name }}
                           onOpen={() => props.onSelect(row.iid)}
@@ -680,64 +667,65 @@ export function AccountList(props: AccountListProps) {
                         </span>
                       )}
                     </div>
-                    <UidButton iid={row.iid} name={row.name} />
-                  </div>
-
-                  {/* 两排等宽指标格：第一排讲登录与凭据，第二排讲积分 / 签到 / 到期。
-                      固定三列让每张卡的列位完全一致，短字段不再留白、长字段不再换行。 */}
-                  <div className="grid grid-cols-3 gap-1.5 border-t border-line pt-2.5">
-                    <Metric label="登录态" value={loginCell?.text} tone={loginCell?.tone} />
-                    <Metric label="凭据形态" value={shape} />
-                    <Metric label="Token" value={token?.text} tone={token?.tone} />
-                  </div>
-
-                  {group.key !== 'zcode' ? (
-                    <div className="grid grid-cols-3 gap-1.5">
-                      <Metric
-                        label={group.presentation.creditLabel}
-                        value={creditCell?.text}
-                        tone={creditCell?.tone}
-                        emphasis
-                      />
-                      <Metric
-                        label="签到"
-                        value={checkin}
-                        tone={checkinCell?.tone}
-                        extra={
-                          showCheckinSwitch ? (
-                            <Switch
-                              size="sm"
-                              checked={checkinEffective?.enabled ?? false}
-                              disabled={!!props.busyKey}
-                              label={`「${row.name}」参与自动签到`}
-                              hint={
-                                '参与自动签到\n打开后每天定时任务只签打开了这项的账号；手动签到不受影响'
-                              }
-                              onCheckedChange={() => props.handlers.onToggleCheckin(row)}
-                            />
-                          ) : undefined
-                        }
-                      />
-                      <Metric label="最近到期" value={expiringCell?.text} tone={expiringCell?.tone} />
+                    <div className="flex shrink-0 items-center gap-1">
+                      <CardActions actions={actions} />
+                      <UidButton iid={row.iid} name={row.name} />
                     </div>
-                  ) : (
-                    /* 额度型平台没有「积分到期」与「签到」：配额按模型逐条画进度条，
-                       是唯一必须占满整行的一块。 */
-                    <div className="min-w-0 rounded-xl bg-card/70 px-3 py-2.5 ring-1 ring-line/70">
-                      <div className="flex items-center justify-between text-xs text-muted">
-                        <span className="truncate">{group.presentation.creditLabel}</span>
-                        <span>按模型</span>
+                  </div>
+
+                  {/* 两排指标格：有值的格子平分整行；空值不画，也不留破折号占位。 */}
+                  {hasMetric && (
+                    <div className="flex flex-col gap-1.5 border-t border-line pt-2.5">
+                      <div className="flex gap-1.5">
+                        <Metric label="登录态" value={loginCell?.text} tone={loginCell?.tone} />
+                        <Metric label="凭据形态" value={shape} />
+                        <Metric label="Token" value={token?.text} tone={token?.tone} />
                       </div>
-                      <div className="mt-2">
-                        <QuotaBars quota={row.quota ?? {}} />
-                      </div>
+
+                      {group.key !== 'zcode' ? (
+                        <div className="flex gap-1.5">
+                          <Metric
+                            label={group.presentation.creditLabel}
+                            value={creditCell?.text}
+                            tone={creditCell?.tone}
+                            emphasis
+                          />
+                          <Metric
+                            label="签到"
+                            value={checkin}
+                            tone={checkinCell?.tone}
+                            extra={
+                              showCheckinSwitch ? (
+                                <Switch
+                                  size="sm"
+                                  checked={checkinEffective?.enabled ?? false}
+                                  disabled={!!props.busyKey}
+                                  label={`「${row.name}」参与自动签到`}
+                                  hint={
+                                    '参与自动签到\n打开后每天定时任务只签打开了这项的账号；手动签到不受影响'
+                                  }
+                                  onCheckedChange={() => props.handlers.onToggleCheckin(row)}
+                                />
+                              ) : undefined
+                            }
+                          />
+                          <Metric label="最近到期" value={expiringCell?.text} tone={expiringCell?.tone} />
+                        </div>
+                      ) : (
+                        /* 额度型平台没有「积分到期」与「签到」：配额按模型逐条画进度条，
+                           是唯一必须占满整行的一块。 */
+                        <div className="min-w-0 rounded-xl bg-card/70 px-3 py-2.5 ring-1 ring-line/70">
+                          <div className="flex items-center justify-between text-xs text-muted">
+                            <span className="truncate">{group.presentation.creditLabel}</span>
+                            <span>按模型</span>
+                          </div>
+                          <div className="mt-2">
+                            <QuotaBars quota={row.quota ?? {}} />
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
-
-                  {/* 动作条：卡片是唯一操作面，详情只读 */}
-                  <div className="border-t border-line pt-2">
-                    <CardActions actions={actions} />
-                  </div>
                 </li>
               );
             })}

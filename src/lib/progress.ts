@@ -16,6 +16,8 @@ export interface BatchProgress {
   fail: number;
   /** `end` 到了就为 false；界面据此收掉计数，不必等按钮 loading 自己停 */
   running: boolean;
+  /** 最近一条进度事件的时间：界面据此丢弃上一批残留的读数 */
+  updatedAt: number;
 }
 
 type Payload = {
@@ -50,6 +52,7 @@ function wire(): void {
         skip: 0,
         fail: 0,
         running: true,
+        updatedAt: Date.now(),
       });
     } else {
       const entry = current.get(p.action);
@@ -65,6 +68,7 @@ function wire(): void {
       } else {
         entry.running = false;
       }
+      entry.updatedAt = Date.now();
     }
     notify();
   });

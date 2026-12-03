@@ -23,6 +23,10 @@ origin: string | null,
  */
 unnamed: boolean, 
 /**
+ * 列表不展示未命名会话：扫描后由聚合卡片统一计数与清理。false = 不限。
+ */
+exclude_unnamed: boolean, 
+/**
  * 只看置顶会话。
  */
 pinned: boolean, 

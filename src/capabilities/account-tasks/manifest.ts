@@ -6,6 +6,6 @@ export const manifest: Manifest = {
   icon: 'account-tasks',
   order: 3,
   group: '账号',
-  note: '任务开关、定时任务与内置任务',
+  note: '定时任务与内置任务',
   fluid: true,
 };

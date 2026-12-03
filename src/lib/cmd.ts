@@ -161,10 +161,7 @@ export interface CmdArgs {
   session_running_clients: { keys: string[] };
   session_keys: { filter: Filter };
   session_facets: void;
-  session_archive: { keys: string[]; on: boolean };
   session_purge: { keys: string[] };
-  session_retention: void;
-  session_retention_set: { days: number };
   session_pin: { keys: string[]; on: boolean };
   session_rename: { key: string; title: string | null };
   session_hide: { keys: string[]; on: boolean };
@@ -349,10 +346,7 @@ export interface CmdReturn {
   session_running_clients: string[];
   session_keys: string[];
   session_facets: Facets;
-  session_archive: number;
   session_purge: PurgeReport;
-  session_retention: number;
-  session_retention_set: number;
   session_pin: number;
   session_rename: void;
   session_hide: number;
@@ -567,9 +561,6 @@ const CMD_LABELS: Record<string, string> = {
   session_purge: '彻底删除会话',
   session_keys: '读取全部会话键',
   session_facets: '读取会话筛选值',
-  session_archive: '归档会话',
-  session_retention: '读取自动归档天数',
-  session_retention_set: '设置自动归档天数',
   session_pin: '置顶会话',
   session_rename: '重命名会话',
   session_hide: '隐藏会话',
@@ -690,8 +681,6 @@ const KEY_ACTIONS = new Set<string>([
   'account_add_finish',
   'session_scan',
   'session_purge',
-  'session_archive',
-  'session_retention_set',
   'session_pin',
   'session_rename',
   'session_hide',

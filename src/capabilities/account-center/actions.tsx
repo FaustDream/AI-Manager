@@ -3,20 +3,21 @@
 // 动作都写客户端文件或打平台接口（失败要重做），所以一律先确认再执行；
 // 真正调用在 page 里，这里只负责「按什么条件可点、点了之后长什么样」。
 //
-// 卡片是唯一的操作面：详情弹窗只读，不再放动作按钮。动作一律用**矢量图标**
-// （lucide），十几个中文按钮会把卡片撑爆；名称交给 title 与 aria-label，
-// 分组之间画一条细线，避免一眼看过去是一排没有边界的点。
-import { Fragment, type ReactNode } from 'react';
+// 卡片是唯一的操作面：详情弹窗只读，不再放动作按钮。
+// 动作按频次分两层：主按钮保留「图标 + 可见文字」，低频的收进「更多」菜单；
+// 两层都紧跟在账号名那一行，不另起一排。
+import { type ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
-import { IconLoading } from '@/components/ui/icons';
+import { DropdownMenu, type MenuEntry } from '@/components/ui';
+import { IconMore } from '@/components/ui/icons';
 import type { AccountView } from '@/lib/types';
 import { webLoginUsable } from './columns';
 
 /** 一个卡片动作。可见性由调用方决定：平台没有的功能不生成条目，不占位。 */
 export interface CardAction {
   key: string;
-  /** 动作名：同时是 title、aria-label 与读屏名称。 */
+  /** 动作名：图标条的 title/aria-label，也是文字按钮与菜单项的可见名称。 */
   label: string;
   icon: ReactNode;
   onClick: () => void;
@@ -24,46 +25,61 @@ export interface CardAction {
   danger?: boolean;
   /** 正在跑这个动作：图标换成转圈，且不可重复点。 */
   busy?: boolean;
-  /** 分组序号：相邻两项组号不同时画一条分隔线。 */
+  /** 分组序号：相邻两项组号不同时画一条分隔线 / 菜单分隔线。 */
   group: number;
+  /** 收进「更多」菜单：低频操作不占账号名那一行，名称在菜单里以文字出现。 */
+  menu?: boolean;
 }
 
-function CardActionButton({ action }: { action: CardAction }) {
-  const blocked = action.disabled || action.busy;
-  return (
-    <button
-      type="button"
-      // 点击区 28×28：图标 15px，但可点面积够手指与触控板命中。
-      className={`flex h-7 w-7 items-center justify-center rounded-sm transition-colors duration-[var(--dur-1)] ${
-        blocked
-          ? 'cursor-default text-muted opacity-40'
-          : action.danger
-            ? 'cursor-pointer text-bad hover:bg-bad/10'
-            : 'cursor-pointer text-accent hover:bg-accent/10'
-      }`}
-      disabled={blocked}
-      title={action.label}
-      aria-label={action.label}
-      onClick={action.onClick}
-    >
-      {action.busy ? <IconLoading size={15} className="animate-spin" /> : action.icon}
-    </button>
-  );
-}
+/** 白瓷底 + 柔和跟随光晕：沿用 Button 的 sheen 机制，只把底色与光色收淡。 */
+const ACTION_CLASS =
+  'account-action border-transparent bg-card/90 text-fg2 shadow-sm ring-1 ring-line/70 enabled:hover:bg-card enabled:hover:text-fg enabled:hover:ring-accent/30';
 
-/** 卡片底部的动作条：图标 + 分组分隔线，自动换行。 */
+/** 账号名那一行的动作区：主按钮 + 更多菜单。 */
 export function CardActions({ actions }: { actions: CardAction[] }) {
   if (actions.length === 0) return null;
+  const inline = actions.filter((action) => !action.menu);
+  const menu = actions.filter((action) => action.menu);
+  const entries: (MenuEntry | 'separator')[] = [];
+  menu.forEach((action, index) => {
+    if (index > 0 && menu[index - 1].group !== action.group) entries.push('separator');
+    entries.push({
+      key: action.key,
+      label: action.label,
+      icon: action.icon,
+      onSelect: action.onClick,
+      disabled: action.disabled,
+      danger: action.danger,
+    });
+  });
+
   return (
-    <div className="flex flex-wrap items-center gap-0.5">
-      {actions.map((action, index) => (
-        <Fragment key={action.key}>
-          {index > 0 && actions[index - 1].group !== action.group && (
-            <span className="mx-1 h-3.5 w-px bg-line" aria-hidden />
-          )}
-          <CardActionButton action={action} />
-        </Fragment>
+    <div className="flex items-center gap-1">
+      {inline.map((action) => (
+        <Button
+          key={action.key}
+          size="sm"
+          className={ACTION_CLASS}
+          loading={action.busy}
+          disabled={action.disabled}
+          onClick={action.onClick}
+        >
+          {action.icon}
+          {action.label}
+        </Button>
       ))}
+      {menu.length > 0 && (
+        <DropdownMenu
+          label="账号更多操作"
+          entries={entries}
+          trigger={
+            <Button size="sm" className={ACTION_CLASS} loading={menu.some((action) => action.busy)}>
+              <IconMore size={14} />
+              更多
+            </Button>
+          }
+        />
+      )}
     </div>
   );
 }

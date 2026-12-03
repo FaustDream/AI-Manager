@@ -483,18 +483,9 @@ pub async fn dispatch(state: &AppState, name: &str, v: &Value) -> Result<Value, 
             to_json(cmd::sessions::session_keys(state, filter).await)
         }
         "session_facets" => to_json(cmd::sessions::session_facets(state).await),
-        "session_archive" => {
-            let (keys, on) = (arg(v, "keys")?, arg(v, "on")?);
-            to_json(cmd::sessions::session_archive(state, keys, on).await)
-        }
         "session_purge" => {
             let keys = arg(v, "keys")?;
             to_json(cmd::sessions::session_purge(state, keys).await)
-        }
-        "session_retention" => to_json(cmd::sessions::session_retention(state).await),
-        "session_retention_set" => {
-            let days = arg(v, "days")?;
-            to_json(cmd::sessions::session_retention_set(state, days).await)
         }
         "session_pin" => {
             let (keys, on) = (arg(v, "keys")?, arg(v, "on")?);

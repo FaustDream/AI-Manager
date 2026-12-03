@@ -1,8 +1,7 @@
 //! 会话永久删除：关客户端 → 删正文与库行 → 清索引 → 重启客户端。
 //!
-//! 这里只做不可逆清理。门槛在 `Service::purge`——
-//! 只有已归档或特殊状态（客户端已删除 / 云端占位 / 旧账号）的会话能走到这里，
-//! 可见会话必须先归档。
+//! 这里只做不可逆清理。选中即可删，不设归档门槛；确认在界面完成，
+//! 坏 key 由 `Service::purge` 在动手前挡下。
 
 use crate::app::accounts::add::client_exe;
 pub use crate::app::clients::checkpoint;
@@ -10,6 +9,7 @@ use crate::app::clients::Roots;
 use crate::app::db::Db;
 use crate::app::error::{AppError, ErrorKind, Result};
 use crate::app::process::start_detached;
+use crate::app::progress;
 use crate::app::sessions::preview;
 use crate::app::sessions::sources::wb;
 use crate::app::sessions::store::SqliteSessions;
@@ -28,9 +28,6 @@ pub struct PurgeReport {
     pub files: usize,
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub bytes: i64,
-    /// 被门槛挡下的可见会话数（可见会话必须先归档）
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
-    pub refused: usize,
     pub errors: Vec<String>,
     /// 关/重启客户端的告警：重启失败必须让用户看见，否则就是「客户端被关了没起来」
     pub warnings: Vec<String>,
@@ -170,7 +167,14 @@ fn restart_clients(closed: &[String], warnings: &mut Vec<String>) {
 
 /// 主入口：一批行 key，删完返回统计。任何一条失败都不会影响其他条。
 /// `with_guard=false` 只给测试用：不碰真实客户端进程。
-pub fn purge(roots: &Roots, db: &Db, keys: &[String], with_guard: bool) -> Result<PurgeReport> {
+pub fn purge(
+    roots: &Roots,
+    db: &Db,
+    keys: &[String],
+    with_guard: bool,
+    action: &str,
+    batch: &str,
+) -> Result<PurgeReport> {
     let mut targets = Vec::new();
     for key in keys {
         targets.push((key.clone(), preview::parse_key(key)?));
@@ -208,36 +212,49 @@ pub fn purge(roots: &Roots, db: &Db, keys: &[String], with_guard: bool) -> Resul
     let mut hidden: Vec<String> = Vec::new();
     for (key, target) in &targets {
         if target.kind == "trae" || target.kind == "trae_plugin" || target.kind == "qoder_plugin" {
-            match crate::app::sessions::marks::hide(db, std::slice::from_ref(key)) {
+            let outcome = match crate::app::sessions::marks::hide(db, std::slice::from_ref(key)) {
                 Ok(_) => {
                     report.deleted += 1;
                     hidden.push(key.clone());
+                    "ok"
                 }
-                Err(e) => report
-                    .errors
-                    .push(format!("{}：{}", target.session_id, e.message)),
-            }
+                Err(e) => {
+                    report
+                        .errors
+                        .push(format!("{}：{}", target.session_id, e.message));
+                    "fail"
+                }
+            };
+            progress::tick(action, batch, outcome);
             continue;
         }
         let title = titles.get(key).cloned().unwrap_or_default();
-        match super::backend::backend_for(&target.kind) {
+        let outcome = match super::backend::backend_for(&target.kind) {
             Some(backend) => match backend.purge(roots, target) {
                 Ok((files, bytes)) => {
                     report.deleted += 1;
                     report.files += files;
                     report.bytes += bytes;
                     handled.push((*target).clone());
+                    "ok"
                 }
-                Err(e) => report
-                    .errors
-                    .push(format!("{}：{}", one_line(&title), e.message)),
+                Err(e) => {
+                    report
+                        .errors
+                        .push(format!("{}：{}", one_line(&title), e.message));
+                    "fail"
+                }
             },
-            None => report.errors.push(format!(
-                "{}：{} 的会话删不了（正文在云端）",
-                one_line(&title),
-                target.kind
-            )),
-        }
+            None => {
+                report.errors.push(format!(
+                    "{}：{} 的会话删不了（正文在云端）",
+                    one_line(&title),
+                    target.kind
+                ));
+                "fail"
+            }
+        };
+        progress::tick(action, batch, outcome);
     }
 
     // 索引行清掉；同一 id 以后重新出现时不该带着旧状态
