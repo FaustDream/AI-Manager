@@ -92,7 +92,7 @@ export function SourceTag({
 }) {
   if (kind === 'builtin') {
     return (
-      <Tag tone="muted" className="shrink-0 rounded-full px-2" title="这个软件自带或你自己放进来的，不在分发库里">
+      <Tag tone="muted" className="shrink-0 rounded-full px-2">
         自带
       </Tag>
     );
@@ -100,13 +100,13 @@ export function SourceTag({
   if (kind === 'official') {
     const name = from ? (label?.(from) ?? from) : '某软件';
     return (
-      <Tag tone="muted" className="shrink-0 rounded-full px-2" title={`从 ${name} 的官方技能收录进来`}>
+      <Tag tone="muted" className="shrink-0 rounded-full px-2">
         收录·{name}
       </Tag>
     );
   }
   return (
-    <Tag tone="accent" className="shrink-0 rounded-full px-2" title="手动导入或自行创建的个人技能">
+    <Tag tone="accent" className="shrink-0 rounded-full px-2">
       个人
     </Tag>
   );

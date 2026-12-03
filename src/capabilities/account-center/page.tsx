@@ -16,14 +16,17 @@ import { fmtMs } from '@/lib/format';
 import {
   FEATURE_RESTORE,
   FEATURE_SWITCH,
+  FEATURE_SWITCH_IDE,
+  FEATURE_SWITCH_IDEA,
   featurePlatform,
   usePlatformFeatures,
 } from '@/lib/features';
-import type { AccountView } from '@/lib/types';
+import type { AccountView, EffectiveTask } from '@/lib/types';
 import { AccountDetailDialog } from './detail';
 import { RestoreDialog, SwitchDialog } from './actions';
+import { AliasDialog, ClaimPlansDialog, NoteDialog, TokenDialog } from './dialogs';
 import { AccountList } from './list';
-import { AddAccountDialog, AccountToolbar } from './toolbar';
+import { AddAccountDialog, AccountToolbar, ReauthDialog } from './toolbar';
 import { moveBy, useRowDrag } from './use-row-drag';
 import { moveGroupBy, useGroupDrag } from './use-group-drag';
 import { groupAccounts } from './platform-presentation';
@@ -50,6 +53,12 @@ export default function AccountCenterPage() {
   const [addOpen, setAddOpen] = useState(false);
   const [switchTarget, setSwitchTarget] = useState<AccountView | null>(null);
   const [restoreTarget, setRestoreTarget] = useState<AccountView | null>(null);
+  // 卡片动作的四个弹窗：改名 / 备注 / 更新 Token / ZCode 领取，另有重新授权
+  const [aliasTarget, setAliasTarget] = useState<AccountView | null>(null);
+  const [noteTarget, setNoteTarget] = useState<AccountView | null>(null);
+  const [tokenTarget, setTokenTarget] = useState<AccountView | null>(null);
+  const [reauthTarget, setReauthTarget] = useState<AccountView | null>(null);
+  const [claimTarget, setClaimTarget] = useState<AccountView | null>(null);
   // 切换成功的行留一小段高光：动画结束就清掉，行回到普通的「当前账号」底色
   const [switchedIid, setSwitchedIid] = useState<string | null>(null);
   // 查询失败是运行时状态：接口这轮报错就标红，成功后自动消失，不落库
@@ -63,6 +72,14 @@ export default function AccountCenterPage() {
   const switchableSet = useMemo(() => new Set(switchable.data ?? []), [switchable.data]);
   // 哪个软件显示哪个入口（切换 / 恢复对话 / 签到）由设置页决定，页面不再写平台名单
   const features = usePlatformFeatures();
+
+  // 每项自动任务对这个账号到底跑不跑：卡片的「参与签到」开关读这份结论，
+  // 与「账号任务」页共用同一个查询键，改完一处两边同时失效。
+  const effective = useQuery<Record<string, Record<string, EffectiveTask>>>({
+    queryKey: ['account-task-effective'],
+    queryFn: () => queryCmd('account_task_effective'),
+    staleTime: 30_000,
+  });
 
   // 「添加账号」里每个平台已有几个号：WorkBuddy 国内/国际共用 platform 键，
   // 按 iid 的 @intl 后缀拆开，否则两版会被算成同一个平台。
@@ -85,6 +102,13 @@ export default function AccountCenterPage() {
     if (!iid) return;
     sessionStorage.removeItem('aim.focusAccount');
     setSelected(iid);
+  }, []);
+
+  // 账号配置页的「添加账号」跳到这里后直接拉开添加弹窗，少点一次。
+  useEffect(() => {
+    if (sessionStorage.getItem('aim.accountAdd') !== '1') return;
+    sessionStorage.removeItem('aim.accountAdd');
+    setAddOpen(true);
   }, []);
 
   // 首屏补刷一轮余额（只刷积分，不签到）：每次进页面只打一轮平台接口。
@@ -244,19 +268,7 @@ export default function AccountCenterPage() {
 
   // 列表上的「刷新 Token 有效期」：重扫客户端取最新 token 与到期时间，
   // 再让列表与详情的 token 读数一起失效。本应用不自己续期，文案由后端结论给出。
-  const refreshTokenExpiry = (row: AccountView) =>
-    runBusy('refresh-credential', async () => {
-      const out = await runCmd('account_refresh_credential', { iid: row.iid });
-      if (out === undefined) return;
-      toast(out.message);
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: ['accounts'] }),
-        qc.invalidateQueries({ queryKey: ['detail'] }),
-        qc.invalidateQueries({ queryKey: ['token-expiry', row.iid] }),
-        qc.invalidateQueries({ queryKey: ['current'] }),
-        qc.invalidateQueries({ queryKey: ['switchable'] }),
-      ]);
-    });
+  // 与卡片上的「刷新凭据」是同一条命令（都重扫客户端），不再单列一个图标。
 
   // 添加账号的整条链路（关客户端 → 备份登录态 → 打开登录页 → 扫描）都在弹窗里，
   // 页面只负责在扫完后刷新列表——弹窗中途不关，用户才看得到「正在做什么」。
@@ -356,6 +368,93 @@ export default function AccountCenterPage() {
     features.on(featurePlatform(row.platform, row.iid), FEATURE_SWITCH);
   const canRestoreAccount = (row: AccountView) =>
     features.on(featurePlatform(row.platform, row.iid), FEATURE_RESTORE);
+  const canSwitchIde = (row: AccountView) =>
+    features.on(featurePlatform(row.platform, row.iid), FEATURE_SWITCH_IDE);
+  const canSwitchIdea = (row: AccountView) =>
+    features.on(featurePlatform(row.platform, row.iid), FEATURE_SWITCH_IDEA);
+
+  // ---- 卡片动作：全部在这里落地，详情弹窗只读 ----
+
+  const checkinOne = (row: AccountView) =>
+    runBusy(`checkin:${row.iid}`, async () => {
+      const r = await runCmd('checkin_run', { iid: row.iid });
+      if (r === undefined) return;
+      toast(r.message);
+      qc.invalidateQueries({ queryKey: ['accounts'] });
+      qc.invalidateQueries({ queryKey: ['detail', row.iid] });
+    });
+
+  const refreshCreditsOne = (row: AccountView) =>
+    runBusy(`credits:${row.iid}`, async () => {
+      const report = await runCmd('checkin_credits', { iids: [row.iid], trigger: 'user' });
+      if (report === undefined) return;
+      const failed = report.find(([, snapshot]) => snapshot.error);
+      setQueryErrors((prev) => {
+        const next = { ...prev };
+        for (const [iid, snapshot] of report) {
+          if (snapshot.error) next[iid] = snapshot.error;
+          else delete next[iid];
+        }
+        return next;
+      });
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['accounts'] }),
+        qc.invalidateQueries({ queryKey: ['detail', row.iid] }),
+      ]);
+      toast(
+        failed
+          ? `「${row.name}」查询失败：${failed[1].error}`
+          : `已刷新「${row.name}」的积分与余额`,
+      );
+    });
+
+  const refreshCredentialOne = (row: AccountView) =>
+    runBusy(`refresh-credential:${row.iid}`, async () => {
+      const out = await runCmd('account_refresh_credential', { iid: row.iid });
+      if (out === undefined) return;
+      toast(out.message);
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['accounts'] }),
+        qc.invalidateQueries({ queryKey: ['detail', row.iid] }),
+        qc.invalidateQueries({ queryKey: ['token-expiry', row.iid] }),
+        qc.invalidateQueries({ queryKey: ['current'] }),
+        qc.invalidateQueries({ queryKey: ['switchable'] }),
+      ]);
+    });
+
+  // 参与 / 退出自动签到：只改这一个账号的 checkin 开关，别的任务开关原样保留。
+  const toggleCheckin = (row: AccountView) =>
+    runBusy(`checkin-flag:${row.iid}`, async () => {
+      const flags = await queryCmd('account_task_flags', { iid: row.iid });
+      const current = effective.data?.[row.iid]?.checkin?.enabled ?? false;
+      if ((await runCmd('account_task_flags_set', {
+        iid: row.iid,
+        flags: { ...flags, checkin: !current },
+      })) === undefined)
+        return;
+      qc.invalidateQueries({ queryKey: ['account-task-effective'] });
+      qc.invalidateQueries({ queryKey: ['account-task-board'] });
+      toast(!current ? `「${row.name}」已参与自动签到` : `「${row.name}」已退出自动签到`);
+    });
+
+  // 三端同号、分开切换：这两个动作只动 CodeBuddy IDE / 插件的登录，
+  // 用这个账号的 WorkBuddy 档案写入（卡片的「切换登录」只切 WorkBuddy 本体）。
+  const switchCodebuddy = (row: AccountView, target: 'software' | 'idea') =>
+    runBusy(`switch-${target}:${row.iid}`, async () => {
+      const label = target === 'software' ? 'CodeBuddy IDE' : 'CodeBuddy 插件';
+      const ok = await confirmAction({
+        title: `切换 ${label} 登录`,
+        message:
+          `把 ${label} 的登录切成国内版账号「${row.name}」？\n\n` +
+          `用这个账号的 WorkBuddy 档案写入，写前自动备份；需要先关闭 ${label}。\n` +
+          '切换后会清掉该端的账号缓存，模型与权限按新账号重新拉取。',
+      });
+      if (!ok) return;
+      const r = await runCmd('account_switch_codebuddy', { iid: row.iid, target });
+      if (r === undefined) return;
+      toast(r.message);
+      qc.invalidateQueries({ queryKey: ['codebuddy-targets'] });
+    });
 
   const theme = useThemeChoice();
   const Skin = getAccountLayout(theme);
@@ -406,8 +505,11 @@ export default function AccountCenterPage() {
                   featureOn={features.on}
                   canSwitch={canSwitchAccount}
                   canRestore={canRestoreAccount}
+                  canSwitchIde={canSwitchIde}
+                  canSwitchIdea={canSwitchIdea}
+                  effective={effective.data}
                   queryErrors={queryErrors}
-                  busy={!!busy}
+                  busyKey={busy}
                   switchingIid={switchingIid}
                   switchedIid={switchedIid}
                   dragging={dragging}
@@ -418,11 +520,23 @@ export default function AccountCenterPage() {
                   groupDropAt={groupDropAt}
                   startGroupDrag={startGroupDrag}
                   moveGroup={(key, delta) => void moveGroup(key, delta)}
-                  onSwitch={setSwitchTarget}
-                  onRestore={setRestoreTarget}
-                  onToggleEnabled={(row) => void toggleEnabled(row)}
-                  onDelete={(row) => void removeAccount(row)}
-                  onRefreshTokenExpiry={(row) => void refreshTokenExpiry(row)}
+                  handlers={{
+                    onSwitch: setSwitchTarget,
+                    onSwitchIde: (row) => void switchCodebuddy(row, 'software'),
+                    onSwitchIdea: (row) => void switchCodebuddy(row, 'idea'),
+                    onRestore: setRestoreTarget,
+                    onCheckin: (row) => void checkinOne(row),
+                    onRefreshCredits: (row) => void refreshCreditsOne(row),
+                    onRefreshCredential: (row) => void refreshCredentialOne(row),
+                    onOpenToken: setTokenTarget,
+                    onReauth: setReauthTarget,
+                    onClaim: setClaimTarget,
+                    onAlias: setAliasTarget,
+                    onNote: setNoteTarget,
+                    onToggleEnabled: (row) => void toggleEnabled(row),
+                    onDelete: (row) => void removeAccount(row),
+                    onToggleCheckin: (row) => void toggleCheckin(row),
+                  }}
                   loading={accounts.isLoading}
                 />
               )}
@@ -463,6 +577,20 @@ export default function AccountCenterPage() {
         busy={busy?.startsWith('restore:') ?? false}
         onClose={() => setRestoreTarget(null)}
         onConfirm={doRestore}
+      />
+
+      {/* 卡片动作的弹窗：都挂在页面这一层，卡片只负责触发 */}
+      <AliasDialog target={aliasTarget} onClose={() => setAliasTarget(null)} />
+      <NoteDialog target={noteTarget} onClose={() => setNoteTarget(null)} />
+      <TokenDialog target={tokenTarget} onClose={() => setTokenTarget(null)} />
+      <ClaimPlansDialog target={claimTarget} onClose={() => setClaimTarget(null)} />
+      <ReauthDialog
+        target={reauthTarget}
+        onClose={() => setReauthTarget(null)}
+        onDone={() => {
+          qc.invalidateQueries({ queryKey: ['accounts'] });
+          if (reauthTarget) qc.invalidateQueries({ queryKey: ['detail', reauthTarget.iid] });
+        }}
       />
     </>
   );

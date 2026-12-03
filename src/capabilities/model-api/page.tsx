@@ -5,7 +5,7 @@
 // 端口/Key/模型的读写仍走命令面（model_api_*），页面不直接 invoke。
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
-import { Hint, Notice, Tag, Tooltip } from '@/components/ui';
+import { Notice, Tag } from '@/components/ui';
 import { Button, cn } from '@/components/ui/button';
 import { Section } from '@/components/ui/card';
 import { confirmAction } from '@/components/ui/confirm';
@@ -312,28 +312,24 @@ ANTHROPIC_MODEL=<模型 ID>`,
               >
                 {info.running ? '停止' : '启动'}
               </Button>
-              <Hint content="停掉旧监听后按配置端口重新绑定" focusable={false}>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => void restart()}
-                  loading={restarting}
-                  disabled={!info.running}
-                >
-                  重启
-                </Button>
-              </Hint>
-              <Hint content="带 Key 真发一次 /v1/models，验证监听、鉴权与上游" focusable={false}>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => void probeRun()}
-                  loading={probing}
-                  disabled={!info.running}
-                >
-                  自检
-                </Button>
-              </Hint>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => void restart()}
+                loading={restarting}
+                disabled={!info.running}
+              >
+                重启
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => void probeRun()}
+                loading={probing}
+                disabled={!info.running}
+              >
+                自检
+              </Button>
             </>
           )
         }
@@ -474,20 +470,19 @@ ANTHROPIC_MODEL=<模型 ID>`,
             {/* 示例切换用胶囊分段：选中白底小阴影，和整页的分段控件保持一套语言 */}
             <div className="flex w-fit flex-wrap gap-1 rounded-full border border-line bg-bg/60 p-1">
               {snippetTabs.map((tab) => (
-                <Tooltip key={tab.key} content={tab.endpoint}>
-                  <button
-                    type="button"
-                    onClick={() => setSnippetKey(tab.key)}
-                    className={cn(
-                      'h-8 cursor-pointer rounded-full px-3 text-xs font-medium transition-colors duration-[var(--dur-1)]',
-                      snippetKey === tab.key
-                        ? 'bg-card text-fg shadow-card'
-                        : 'text-muted hover:bg-hover/60 hover:text-fg',
-                    )}
-                  >
-                    {tab.label}
-                  </button>
-                </Tooltip>
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => setSnippetKey(tab.key)}
+                  className={cn(
+                    'h-8 cursor-pointer rounded-full px-3 text-xs font-medium transition-colors duration-[var(--dur-1)]',
+                    snippetKey === tab.key
+                      ? 'bg-card text-fg shadow-card'
+                      : 'text-muted hover:bg-hover/60 hover:text-fg',
+                  )}
+                >
+                  {tab.label}
+                </button>
               ))}
             </div>
             <div className="mt-3 font-mono text-xs text-muted">
@@ -531,19 +526,18 @@ ANTHROPIC_MODEL=<模型 ID>`,
                 ) : (
                   <div className="mt-3 flex max-h-[19rem] flex-col gap-1 overflow-y-auto rounded-2xl border border-line bg-bg/60 p-2">
                     {visibleModels.map((model) => (
-                      <Tooltip key={model.id} content="点击复制模型 ID">
-                        <button
-                          type="button"
-                          onClick={() => void copy(model.id, `model:${model.id}`)}
-                          className="flex cursor-pointer items-baseline gap-2 rounded-xl px-3 py-2 text-left transition-colors duration-[var(--dur-1)] hover:bg-hover/60"
-                        >
-                          <span className="shrink-0 text-md text-fg2">{model.name}</span>
-                          <code className="min-w-0 flex-1 truncate text-xs text-muted">{model.id}</code>
-                          <span className="shrink-0 text-xs text-muted">
-                            {copied === `model:${model.id}` ? '已复制' : ''}
-                          </span>
-                        </button>
-                      </Tooltip>
+                      <button
+                        key={model.id}
+                        type="button"
+                        onClick={() => void copy(model.id, `model:${model.id}`)}
+                        className="flex cursor-pointer items-baseline gap-2 rounded-xl px-3 py-2 text-left transition-colors duration-[var(--dur-1)] hover:bg-hover/60"
+                      >
+                        <span className="shrink-0 text-md text-fg2">{model.name}</span>
+                        <code className="min-w-0 flex-1 truncate text-xs text-muted">{model.id}</code>
+                        <span className="shrink-0 text-xs text-muted">
+                          {copied === `model:${model.id}` ? '已复制' : ''}
+                        </span>
+                      </button>
                     ))}
                   </div>
                 )}

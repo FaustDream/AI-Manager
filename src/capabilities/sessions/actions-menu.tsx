@@ -72,7 +72,6 @@ export function ContextMenu({
             role="menuitem"
             disabled={item.disabled}
             data-danger={item.danger ? 'true' : undefined}
-            title={item.hint}
             onClick={() => {
               onClose();
               item.onSelect();

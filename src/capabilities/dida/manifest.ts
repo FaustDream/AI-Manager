@@ -5,6 +5,6 @@ export const manifest: Manifest = {
   title: '滴答清单',
   icon: 'dida',
   order: 8,
-  group: '滴答清单',
+  group: '资产',
   note: '把任务写进滴答清单：清单、截止时间与优先级',
 };

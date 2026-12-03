@@ -225,71 +225,61 @@ export function didaTrail(
     cell: ({ task }) => (
       <div className="flex items-center justify-end gap-0.5">
         {isCompleted(task) && onReopen && (
-          <Hint content="恢复进行中">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="h-8 w-8 p-0"
-              aria-label={`恢复「${task.title}」进行中`}
-              onClick={() => onReopen(task)}
-            >
-              <RotateCcw size={16} />
-            </Button>
-          </Hint>
-        )}
-        {!isCompleted(task) && (
-          <Hint content="标记为已完成">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="h-8 w-8 p-0"
-              aria-label={`完成「${task.title}」`}
-              onClick={() => onComplete(task)}
-            >
-              <CheckCircle2 size={16} />
-            </Button>
-          </Hint>
-        )}
-        {onAddChild && !isCompleted(task) && (
-          <Hint content="在这个任务下新建子任务">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="h-8 w-8 p-0"
-              aria-label={`在「${task.title}」下新建子任务`}
-              onClick={() => onAddChild(task)}
-            >
-              <Plus size={16} />
-            </Button>
-          </Hint>
-        )}
-        <Hint content="编辑任务">
           <Button
             type="button"
             variant="ghost"
             size="sm"
             className="h-8 w-8 p-0"
-            aria-label={`编辑「${task.title}」`}
-            onClick={() => onEdit(task)}
+            aria-label={`恢复「${task.title}」进行中`}
+            onClick={() => onReopen(task)}
           >
-            <Pencil size={16} />
+            <RotateCcw size={16} />
           </Button>
-        </Hint>
-        <Hint content="删除任务（可撤销）">
+        )}
+        {!isCompleted(task) && (
           <Button
             type="button"
             variant="ghost"
             size="sm"
-            className="h-6 w-6 p-0 hover:text-bad"
-            aria-label={`删除「${task.title}」`}
-            onClick={() => onDelete(task)}
+            className="h-8 w-8 p-0"
+            aria-label={`完成「${task.title}」`}
+            onClick={() => onComplete(task)}
           >
-            <Trash2 size={16} />
+            <CheckCircle2 size={16} />
           </Button>
-        </Hint>
+        )}
+        {onAddChild && !isCompleted(task) && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-8 w-8 p-0"
+            aria-label={`在「${task.title}」下新建子任务`}
+            onClick={() => onAddChild(task)}
+          >
+            <Plus size={16} />
+          </Button>
+        )}
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="h-8 w-8 p-0"
+          aria-label={`编辑「${task.title}」`}
+          onClick={() => onEdit(task)}
+        >
+          <Pencil size={16} />
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="h-6 w-6 p-0 hover:text-bad"
+          aria-label={`删除「${task.title}」`}
+          onClick={() => onDelete(task)}
+        >
+          <Trash2 size={16} />
+        </Button>
       </div>
     ),
   };

@@ -34,7 +34,7 @@ const FEATURES: &[FeatureDef] = &[
     FeatureDef {
         key: CHECKIN,
         label: "显示签到",
-        hint: "账号中心与详情页的签到按钮、列表签到列；关掉后自动签到仍按定时任务跑",
+        hint: "账号中心与详情页的签到按钮、列表签到列；只藏入口，自动与手动签到都不受影响",
     },
     FeatureDef {
         key: SWITCH,
@@ -63,59 +63,7 @@ const FEATURES: &[FeatureDef] = &[
     },
 ];
 
-/// 一家平台（软件）。`capability` 指回能力表的行：CodeBuddy IDE 与 IDEA 插件共用
-/// `codebuddy` 那一行，但界面要分开给开关——它们的登录态各写各的。
-struct PlatformDef {
-    key: &'static str,
-    label: &'static str,
-    capability: &'static str,
-}
-
-/// 顺序 = 设置页的行顺序 = 用户熟悉的产品顺序。
-const PLATFORMS: &[PlatformDef] = &[
-    PlatformDef {
-        key: "workbuddy",
-        label: "WorkBuddy 国内版",
-        capability: "workbuddy",
-    },
-    PlatformDef {
-        key: "workbuddy_intl",
-        label: "WorkBuddy 国际版",
-        capability: "workbuddy_intl",
-    },
-    // CodeBuddy IDE / CodeBuddy 插件（IDEA）不再单独列成一行：它们的「切换 IDE / 切换插件」
-    // 入口已经嵌进 WorkBuddy 国内版账号的详情，这里只保留这两列，供用户按「workbuddy」这一行开关。
-    PlatformDef {
-        key: "zcode",
-        label: "ZCode",
-        capability: "zcode",
-    },
-    PlatformDef {
-        key: "qoder",
-        label: "Qoder CN",
-        capability: "qoder",
-    },
-    PlatformDef {
-        key: "qoder_intl",
-        label: "Qoder 国际版",
-        capability: "qoder_intl",
-    },
-    PlatformDef {
-        key: "trae",
-        label: "Trae",
-        capability: "trae",
-    },
-    PlatformDef {
-        key: "doubao",
-        label: "豆包",
-        capability: "doubao",
-    },
-    PlatformDef {
-        key: "ima",
-        label: "ima",
-        capability: "ima",
-    },
-];
+// 平台名单不在这里维护：能力表是唯一真源，本模块只叠加用户的显示覆盖。
 
 // ------------------------------------------------------------------ 给界面的形状
 
@@ -161,33 +109,23 @@ pub struct FeatureMatrix {
 
 // ------------------------------------------------------------------ 判据
 
-/// 功能表的平台键 → 平台定义。**能力表查询必须先过这一步**：
-/// 两张表的键统一经 `capability` 字段映射，直接拿功能表键查能力表可能查不到。
-fn platform_def(key: &str) -> Option<&'static PlatformDef> {
-    PLATFORMS.iter().find(|p| p.key == key)
-}
-
 /// 平台本身有没有这个能力。`Partial` 也算有（能用但有限制，限制写在能力表里）。
-/// `platform` 是功能表的平台键（`workbuddy` / `zcode` …）。
+/// 平台键与能力表同源，不再做二次映射。
 pub fn available(platform: &str, feature: &str) -> bool {
-    let Some(def) = platform_def(platform) else {
-        return false;
-    };
     matches!(
-        capability::support_of(def.capability, feature),
+        capability::support_of(platform, feature),
         Some((Support::Full, _)) | Some((Support::Partial, _))
     )
 }
 
-/// 平台键与展示名（按界面顺序）。任务开关板与功能矩阵共用同一份平台名单，
-/// 界面不再各自维护一份「有哪些平台」。
+/// 平台键与展示名（按界面顺序）。名单与顺序都在能力表，本模块不另存一份。
 pub fn platforms() -> impl Iterator<Item = (&'static str, &'static str)> {
-    PLATFORMS.iter().map(|p| (p.key, p.label))
+    capability::account_platforms().map(|p| (p.key, p.label))
 }
 
 /// 功能表平台键 → 展示名；未知平台返回 None。
 pub fn platform_label(platform: &str) -> Option<&'static str> {
-    platform_def(platform).map(|p| p.label)
+    capability::platform_label(platform)
 }
 
 /// 不可用的原因（能力表原文）。可用或未知平台时返回空串。
@@ -198,7 +136,7 @@ pub fn unavailable_note(platform: &str, feature: &str) -> String {
 
 /// 不可用的原因：直接复用能力表的原文，界面不再另写一套解释。
 fn note_of(platform: &str, feature: &str) -> String {
-    match platform_def(platform).and_then(|def| capability::support_of(def.capability, feature)) {
+    match capability::support_of(platform, feature) {
         Some((Support::None, note)) => note.to_string(),
         _ => String::new(),
     }
@@ -222,13 +160,9 @@ pub fn enabled(platform: &str, feature: &str) -> bool {
     resolve(&config::get().features, platform, feature)
 }
 
-/// 账号 iid → 功能表的平台键。WorkBuddy 两版共用 `workbuddy` 前缀，靠 `@intl` 后缀区分。
+/// 账号 iid → 功能表的平台键。判定口径在能力表，前端 `featurePlatform` 与它对齐。
 pub fn platform_of_iid(iid: &str) -> &str {
-    let platform = iid.split(':').next().unwrap_or("");
-    if platform == "workbuddy" && crate::app::accounts::is_intl_account(iid) {
-        return "workbuddy_intl";
-    }
-    platform
+    capability::platform_of_iid(iid)
 }
 
 /// 设置页的矩阵：可用性来自能力表，勾选来自配置。
@@ -243,8 +177,7 @@ pub fn matrix() -> FeatureMatrix {
                 hint: f.hint.to_string(),
             })
             .collect(),
-        platforms: PLATFORMS
-            .iter()
+        platforms: capability::account_platforms()
             .map(|p| FeatureRow {
                 key: p.key.to_string(),
                 label: p.label.to_string(),

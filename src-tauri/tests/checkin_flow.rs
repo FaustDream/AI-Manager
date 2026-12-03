@@ -100,6 +100,13 @@ async fn run_round_skips_marked_accounts_without_any_api_call() {
     let clock = Arc::new(clock_at("2026-10-30T10:00:00+08:00"));
     let service = Service::new(db.clone(), http.clone(), clock.clone());
 
+    // 签到按需参与：先让这个账号明确参加自动签到，再验「已签就跳过」
+    ai_manager::app::accounts::taskflags::set(
+        &db,
+        &iid,
+        std::collections::BTreeMap::from([("checkin".to_string(), true)]),
+    )
+    .unwrap();
     // 本机已记录今天签过：轮询必须直接跳过，不能为了「确认」再打状态/签到接口
     ai_manager::app::checkin::SqliteCheckin::new(&db)
         .mark_today(&iid, clock.as_ref())

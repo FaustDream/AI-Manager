@@ -1,13 +1,12 @@
-// 猫猫旅行卡片：只对 WorkBuddy 国内版渲染。
-// 状态与地点来自平台接口；领取/派出是写操作，必须由用户点击或打开「自动旅行」后
-// 由「猫猫旅行」定时任务执行。账号级偏好落 kv，重扫不会丢。
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
-import { Button, cn } from '@/components/ui/button';
+// 猫猫旅行页签：**只读数据**。状态、奖励、地点、来信与旅行记录都在这里看，
+// 派出 / 领取 / 自动旅行开关已移到「设置 → 自动任务」：
+// 参与开关建立或停用这个账号的旅行定时任务，领取与派出由任务的「立即执行」
+// 或定时触发完成。写操作不再出现在详情弹窗里。
+import { useQuery } from '@tanstack/react-query';
+import { cn } from '@/components/ui/button';
 import { StateBlock } from '@/components/ui/form';
-import { Hint, Notice, Picker, Switch, Tag, Tooltip } from '@/components/ui';
-import { toast } from '@/components/ui/toast';
-import { queryCmd, runCmd, useBusy } from '@/lib/cmd';
+import { Notice, Tag } from '@/components/ui';
+import { queryCmd } from '@/lib/cmd';
 import { fmtAmount, fmtTime } from '@/lib/format';
 import { errText } from '@/lib/ipc';
 import type { AccountView, ActivityOverview, TravelState } from '@/lib/types';
@@ -21,24 +20,13 @@ const STATE_META: Record<TravelState, { label: string; tone: 'ok' | 'warn' | 'ba
 };
 
 export function TravelCard({ account }: { account: AccountView }) {
-  const qc = useQueryClient();
-  const { busy, run } = useBusy();
-  const [selectedLocation, setSelectedLocation] = useState<number | null>(null);
-
   const overview = useQuery<ActivityOverview>({
     queryKey: ['activity', account.iid],
     queryFn: () => queryCmd('activity_overview', { iid: account.iid }),
     staleTime: 30_000,
+    // 只读展示：定时任务的写入会推事件；这里低频重取兜底，不放刷新按钮
+    refetchInterval: 60_000,
   });
-
-  useEffect(() => {
-    if (!overview.data) return;
-    setSelectedLocation(
-      overview.data.prefs.location_id ??
-        overview.data.config.locations[0]?.id ??
-        null,
-    );
-  }, [overview.data]);
 
   if (overview.isLoading) {
     return (
@@ -65,59 +53,10 @@ export function TravelCard({ account }: { account: AccountView }) {
   const status = data.status;
   const state: TravelState = status.state ?? 'unknown';
   const meta = STATE_META[state];
-  const locations = data.config.locations;
-  const prefs = data.prefs;
   const records = data.records;
   const events = data.events;
   const buddyName = status.buddy_name ?? data.config.buddy_name;
   const locationName = status.location?.name;
-  const canDepart = state === 'idle' || state === 'arrived';
-  const canClaim = state === 'arrived';
-
-  const refreshAll = async () => {
-    await Promise.all([
-      overview.refetch(),
-      qc.invalidateQueries({ queryKey: ['accounts'] }),
-      qc.invalidateQueries({ queryKey: ['detail', account.iid] }),
-    ]);
-  };
-
-  const claim = () =>
-    run('travel-claim', async () => {
-      const result = await runCmd('activity_claim', { iid: account.iid });
-      if (result === undefined) return;
-      toast(result.message);
-      // 领取会加积分：顺手刷一次余额，列表不用等下一轮
-      await queryCmd('checkin_credits', { iids: [account.iid] }).catch(() => {});
-      await refreshAll();
-    });
-
-  const depart = () =>
-    run('travel-depart', async () => {
-      const result = await runCmd('activity_depart', {
-        iid: account.iid,
-        location: selectedLocation,
-      });
-      if (result === undefined) return;
-      toast(result.message);
-      await refreshAll();
-    });
-
-  const savePrefs = (enabled: boolean, location: number | null) =>
-    run('travel-pref', async () => {
-      const saved = await runCmd('activity_pref_set', {
-        iid: account.iid,
-        enabled,
-        location,
-      });
-      if (saved === undefined) return;
-      setSelectedLocation(location);
-      toast(enabled ? '已开启自动旅行：定时任务会回来→领取→再派出' : '已关闭自动旅行');
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: ['activity', account.iid] }),
-        qc.invalidateQueries({ queryKey: ['schedules'] }),
-      ]);
-    });
 
   return (
     <section className="px-4 py-3">
@@ -127,14 +66,7 @@ export function TravelCard({ account }: { account: AccountView }) {
         <Tag tone={meta.tone}>{meta.label}</Tag>
         {status.daily_limit_reached && <Tag tone="warn">今日上限</Tag>}
         <span className="flex-1" />
-        <Button
-          size="sm"
-          variant="ghost"
-          onClick={() => overview.refetch()}
-          disabled={!!busy}
-        >
-          刷新
-        </Button>
+        <span className="text-xs text-muted">操作见 设置 → 自动任务</span>
       </div>
 
       {/* 事实行只在旅途中/回来后有意义：待派出时全是一排「—」，直接不画 */}
@@ -153,9 +85,7 @@ export function TravelCard({ account }: { account: AccountView }) {
           {locationName && (
             <div>
               <div className="text-muted">地点</div>
-              <Hint content={locationName} focusable={false} className="block truncate">
-                {locationName}
-              </Hint>
+              <span className="block truncate">{locationName}</span>
             </div>
           )}
         </div>
@@ -173,66 +103,6 @@ export function TravelCard({ account }: { account: AccountView }) {
           <Notice tone="warn">{data.warnings.join('；')}</Notice>
         </div>
       )}
-
-      <div className="mt-2 flex flex-wrap items-center gap-2">
-        {canClaim && (
-          <Button
-            size="sm"
-            variant="primary"
-            onClick={claim}
-            loading={busy === 'travel-claim'}
-            disabled={!!busy || status.daily_limit_reached}
-          >
-            领取奖励
-          </Button>
-        )}
-        {canDepart && (
-          <Tooltip content={locations.length === 0 ? '平台没有返回可去的地点' : undefined}>
-            <Button
-              size="sm"
-              onClick={depart}
-              loading={busy === 'travel-depart'}
-              disabled={!!busy || status.daily_limit_reached || locations.length === 0}
-            >
-              {state === 'arrived' ? '再次派出' : '派出去旅行'}
-            </Button>
-          </Tooltip>
-        )}
-        {locations.length > 0 && (
-          <Hint content="选择旅行地点；开启自动旅行时这里就是默认地点" focusable={false}>
-            <Picker
-              label="旅行地点"
-              value={selectedLocation === null ? '' : String(selectedLocation)}
-              onValueChange={(next) => {
-                const value = next ? Number(next) : null;
-                setSelectedLocation(value);
-                if (prefs.enabled) void savePrefs(true, value);
-              }}
-              disabled={!!busy}
-              className="max-w-[220px]"
-              options={locations.map((location) => ({
-                value: String(location.id),
-                label: `${location.name}${
-                  location.duration_hours_min && location.duration_hours_max
-                    ? `（${location.duration_hours_min}-${location.duration_hours_max}h，+${location.reward_credit_min ?? '?'}-${location.reward_credit_max ?? '?'}）`
-                    : ''
-                }`,
-              }))}
-            />
-          </Hint>
-        )}
-        <label className="flex items-center gap-1.5 text-xs text-fg2">
-          <Switch
-            checked={prefs.enabled}
-            onCheckedChange={(next) => void savePrefs(next, selectedLocation)}
-            disabled={!!busy || locations.length === 0}
-            label="参与自动旅行"
-            hint="开启后，「猫猫旅行」定时任务会按这个地点领取并再派出"
-            size="sm"
-          />
-          参与自动旅行
-        </label>
-      </div>
 
       {/* 旅行记录：本机事件为主、平台记录折叠；限高滚动，数据再多也不把卡片撑长 */}
       {(events.length > 0 || records.length > 0) && (
@@ -254,13 +124,7 @@ export function TravelCard({ account }: { account: AccountView }) {
                 >
                   {event.kind === 'depart' ? '派出' : event.kind === 'arrive' ? '回来' : '领到'}
                 </span>
-                <Hint
-                  content={event.location}
-                  focusable={false}
-                  className="min-w-0 truncate text-fg2"
-                >
-                  {event.location || '—'}
-                </Hint>
+                <span className="min-w-0 truncate text-fg2">{event.location || '—'}</span>
                 {event.amount !== null && (
                   <span className="tabular-nums text-ok">+{fmtAmount(event.amount)}</span>
                 )}

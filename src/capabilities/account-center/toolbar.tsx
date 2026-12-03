@@ -15,7 +15,7 @@ import { Button, cn } from '@/components/ui/button';
 import { IconAdd, IconKey, IconMoney } from '@/components/ui/icons';
 import { Dialog } from '@/components/ui/dialog';
 import { Input, Textarea } from '@/components/ui/form';
-import { Hint, Picker, Tooltip } from '@/components/ui';
+import { Hint, Picker } from '@/components/ui';
 import { toast } from '@/components/ui/toast';
 import { errText } from '@/lib/ipc';
 import { featurePlatform, usePlatformFeatures } from '@/lib/features';
@@ -79,76 +79,43 @@ export function AccountToolbar({
   const refresh = actions['refresh-credentials'];
 
   return (
-    /* 图标 + 一个词：纯图标在几个刷新类动作之间分不出来，纯文字又太长。
-       完整口径进 title 气泡。 */
+    /* 图标 + 一个词：纯图标在几个刷新类动作之间分不出来，纯文字又太长。 */
     <div className="flex flex-wrap items-center gap-1.5">
       {/* 主按钮给「添加账号」：这是页面唯一的正经工作流。
           账号同步已改为启动时后台自动扫描，这里不再放手动「扫描客户端」按钮。 */}
-      <Tooltip content="客户端登录、网页登录或粘贴 Cookie，登录后保存账号">
-        <Button variant="primary" onClick={onAdd} disabled={!!busy}>
-          <IconAdd size={16} />
-          添加账号
-        </Button>
-      </Tooltip>
+      <Button variant="primary" onClick={onAdd} disabled={!!busy}>
+        <IconAdd size={16} />
+        添加账号
+      </Button>
       {checkin.state !== 'hidden' && (
-        <Tooltip
-          content={
-            busy === 'checkin'
-              ? '签到中…'
-              : checkin.state === 'disabled'
-                ? `签到：${checkin.reason}`
-                : '对所有可签到账号提交一次签到；今天已签的自动跳过（会联网）'
-          }
+        <Button
+          onClick={onCheckin}
+          loading={busy === 'checkin'}
+          disabled={!!busy || checkin.state === 'disabled'}
         >
-          <Button
-            onClick={onCheckin}
-            loading={busy === 'checkin'}
-            disabled={!!busy || checkin.state === 'disabled'}
-          >
-            <Check size={16} />
-            签到
-          </Button>
-        </Tooltip>
+          <Check size={16} />
+          签到
+        </Button>
       )}
       {credits.state !== 'hidden' && (
-        <Tooltip
-          content={
-            busy === 'credits'
-              ? '刷新积分中…'
-              : credits.state === 'disabled'
-                ? `刷新积分：${credits.reason}`
-                : '只查余额、发放批次与额度窗口，不提交签到（会联网）'
-          }
+        <Button
+          onClick={onRefreshCredits}
+          loading={busy === 'credits'}
+          disabled={!!busy || credits.state === 'disabled'}
         >
-          <Button
-            onClick={onRefreshCredits}
-            loading={busy === 'credits'}
-            disabled={!!busy || credits.state === 'disabled'}
-          >
-            <IconMoney size={16} />
-            刷新积分
-          </Button>
-        </Tooltip>
+          <IconMoney size={16} />
+          刷新积分
+        </Button>
       )}
       {refresh.state !== 'hidden' && (
-        <Tooltip
-          content={
-            busy === 'refresh-credentials'
-              ? '正在重扫客户端并刷新账号…'
-              : refresh.state === 'disabled'
-                ? `刷新凭据：${refresh.reason}`
-                : '刷新凭据：重扫客户端，更新每个账号的最新凭据、到期时间与登录态；没有可重扫客户端的账号改问平台只读接口（不查余额）'
-          }
+        <Button
+          onClick={onRefreshCredentials}
+          loading={busy === 'refresh-credentials'}
+          disabled={!!busy || refresh.state === 'disabled'}
         >
-          <Button
-            onClick={onRefreshCredentials}
-            loading={busy === 'refresh-credentials'}
-            disabled={!!busy || refresh.state === 'disabled'}
-          >
-            <IconKey size={16} />
-            刷新凭据
-          </Button>
-        </Tooltip>
+          <IconKey size={16} />
+          刷新凭据
+        </Button>
       )}
     </div>
   );

@@ -1,7 +1,8 @@
-//! 账号级任务开关：每个账号可以按任务单独关掉自动执行。
+//! 账号级任务开关：每个账号可以按任务单独打开 / 关掉自动执行。
 //!
 //! 与 `AccountView.enabled`（总停用）是两层：总停用一次摘掉这个账号的全部
-//! 自动任务；这里做的是细粒度覆盖。默认全部为开，没写过的账号不改变现有行为。
+//! 自动任务；这里做的是细粒度选择。**缺省值由任务注册表给**：签到缺省关
+//! （没打开的号不进签到轮询，避免把整个账号库都送进平台接口），其余缺省开。
 //!
 //! 存 kv 而不是给账号表加列：这是一份按 iid 索引的小字典，不参与查询排序；
 //! 加列要迁移账号库，代价远大于收益。
@@ -11,8 +12,8 @@ use crate::app::error::{AppError, ErrorKind, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// 与界面任务列一一对应。新增任务必须同步这里与前端 `ACCOUNT_TASKS`。
-pub const TASKS: [&str; 4] = ["checkin", "credits", "travel", "status"];
+/// 任务键来自唯一注册表，不再在本模块另写一份。
+pub use crate::app::task_registry::KEYS as TASKS;
 
 const KV_KEY: &str = "account_task_flags";
 
@@ -42,37 +43,11 @@ pub fn enabled(db: &Db, iid: &str, task: &str) -> Result<bool> {
     Ok(get(db, iid)?
         .get(task)
         .copied()
-        .unwrap_or(true))
+        .unwrap_or_else(|| crate::app::task_registry::default_enabled(task)))
 }
 
-/// **调度器唯一该读的口径**：账号级开关 AND 平台级开关板。
-///
-/// 两层各自独立：账号级是「这个号单独关掉了什么」，平台级是任务页上按平台摆的总闸。
-/// 只读 `all()` 会让平台级开关变成假开关——界面关了、定时任务照跑。
-/// 返回每个账号的完整四项，调用方不必再关心「没写过 = 开」的缺省规则。
-pub fn effective_all(db: &Db) -> Result<BTreeMap<String, Flags>> {
-    let own_all = all(db)?;
-    let gate = super::taskboard::gate(db)?;
-    let mut out = BTreeMap::new();
-    for row in super::repo::list(db)? {
-        let platform = crate::app::features::platform_of_iid(&row.iid);
-        let own = own_all.get(&row.iid);
-        let mut flags = Flags::new();
-        for task in TASKS {
-            let own_on = own.and_then(|row| row.get(task)).copied().unwrap_or(true);
-            // 布局里没有这个开关（平台不支持 / 老数据）时按开处理：
-            // 不能因为布局缺项就把旧账号的自动任务一起停掉。
-            let gate_on = gate
-                .get(platform)
-                .and_then(|row| row.get(task))
-                .copied()
-                .unwrap_or(true);
-            flags.insert(task.to_string(), own_on && gate_on);
-        }
-        out.insert(row.iid, flags);
-    }
-    Ok(out)
-}
+/// 生效判定在 `task_resolver`：本模块只负责账号级这份原始值。
+/// 页面和调度器都不要再自己拼 `AND`，否则「为什么没跑」会各说各话。
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskFlagRow {
@@ -90,9 +65,12 @@ pub fn rows(db: &Db) -> Result<Vec<TaskFlagRow>> {
 pub fn set(db: &Db, iid: &str, flags: Flags) -> Result<()> {
     let mut map = all(db)?;
     map.insert(iid.to_string(), flags);
-    db.kv_set(KV_KEY, &serde_json::to_string(&map).map_err(|e| {
-        AppError::new(ErrorKind::Invalid, format!("账号任务开关无法序列化：{e}"))
-    })?)
+    db.kv_set(
+        KV_KEY,
+        &serde_json::to_string(&map).map_err(|e| {
+            AppError::new(ErrorKind::Invalid, format!("账号任务开关无法序列化：{e}"))
+        })?,
+    )
 }
 
 #[cfg(test)]
@@ -100,10 +78,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn missing_flags_default_to_enabled() {
+    fn missing_flags_follow_the_task_default() {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open_at(&dir.path().join("app.db")).unwrap();
-        assert!(enabled(&db, "workbuddy:a", "checkin").unwrap());
+        // 签到按需参与：没写过就是「不参与自动签到」，手动签到不受影响
+        assert!(!enabled(&db, "workbuddy:a", "checkin").unwrap());
+        assert!(enabled(&db, "workbuddy:a", "credits").unwrap());
         assert!(get(&db, "workbuddy:a").unwrap().is_empty());
     }
 
@@ -116,7 +96,9 @@ mod tests {
         set(&db, "workbuddy:a", flags).unwrap();
         assert!(!enabled(&db, "workbuddy:a", "checkin").unwrap());
         assert!(enabled(&db, "workbuddy:a", "credits").unwrap());
-        assert!(enabled(&db, "workbuddy:b", "checkin").unwrap());
+        // 别的账号没写过：按任务缺省（签到不参与、积分参与）
+        assert!(!enabled(&db, "workbuddy:b", "checkin").unwrap());
+        assert!(enabled(&db, "workbuddy:b", "credits").unwrap());
     }
 
     fn seed(db: &Db, iid: &str, platform: &str) {
@@ -128,6 +110,7 @@ mod tests {
                 platform_label: "Test".into(),
                 account_id: iid.split(':').nth(1).unwrap_or("x").into(),
                 name: "测试账号".into(),
+                requires_checkin: true,
                 ..Default::default()
             },
             1,
@@ -141,7 +124,14 @@ mod tests {
         let db = Db::open_at(&dir.path().join("app.db")).unwrap();
         seed(&db, "workbuddy:a", "workbuddy");
         seed(&db, "qoder:b", "qoder");
-        assert!(effective_all(&db).unwrap()["workbuddy:a"]["checkin"]);
+        // 签到缺省关：先显式打开，才谈得上「平台总闸否决账号级开」
+        for iid in ["workbuddy:a", "qoder:b"] {
+            set(&db, iid, Flags::from([("checkin".to_string(), true)])).unwrap();
+        }
+        assert!(
+            crate::app::accounts::task_resolver::effective_all(&db).unwrap()["workbuddy:a"]
+                ["checkin"]
+        );
 
         let mut board = super::super::taskboard::stored(&db).unwrap();
         let group = board
@@ -157,10 +147,10 @@ mod tests {
             .enabled = false;
         super::super::taskboard::save(&db, board).unwrap();
 
-        let flags = effective_all(&db).unwrap();
+        let flags = crate::app::accounts::task_resolver::effective_all(&db).unwrap();
         assert!(
             !flags["workbuddy:a"]["checkin"],
-            "平台总闸关了，账号级缺省开也不能跑"
+            "平台总闸关了，账号级打开也不能跑"
         );
         assert!(flags["workbuddy:a"]["credits"], "关一个任务不该牵连别的");
         assert!(flags["qoder:b"]["checkin"], "别的平台不受影响");
@@ -174,11 +164,14 @@ mod tests {
         set(
             &db,
             "workbuddy:a",
-            Flags::from([("credits".to_string(), false)]),
+            Flags::from([
+                ("credits".to_string(), false),
+                ("checkin".to_string(), true),
+            ]),
         )
         .unwrap();
-        let flags = effective_all(&db).unwrap();
+        let flags = crate::app::accounts::task_resolver::effective_all(&db).unwrap();
         assert!(!flags["workbuddy:a"]["credits"]);
-        assert!(flags["workbuddy:a"]["checkin"]);
+        assert!(flags["workbuddy:a"]["checkin"], "显式打开的签到不受影响");
     }
 }

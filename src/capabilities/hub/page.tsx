@@ -19,7 +19,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
 import { SkeletonRows, StateBlock } from '@/components/ui/form';
 import { DataTable } from '@/components/ui/table';
-import { Hint, Notice, Tabs, Tag, Tooltip } from '@/components/ui';
+import { Hint, Notice, Tabs, Tag } from '@/components/ui';
 import { toast } from '@/components/ui/toast';
 import type { HubSnapshot, Step } from '@/lib/types';
 
@@ -293,11 +293,7 @@ export default function HubPage() {
         className="self-start"
         onValueChange={setTab}
         items={[
-          {
-            value: 'distribute',
-            label: '分发中心',
-            hint: '技能与 MCP 的分发入口：把分发库部署到各软件',
-          },
+          { value: 'distribute', label: '分发中心' },
           ...snap.targets.map((t) => ({
             value: t.key,
             label: (
@@ -400,9 +396,9 @@ export default function HubPage() {
                     header: (
                       <div className="grid w-64 grid-cols-8">
                         {snap.targets.map((t) => (
-                          <Hint key={t.key} content={t.label} focusable={false} className="cursor-help text-center text-[11px] leading-5 text-muted">
+                          <span key={t.key} className="text-center text-[11px] leading-5 text-muted" title={t.label}>
                             {CODE[t.key] ?? t.key}
-                          </Hint>
+                          </span>
                         ))}
                       </div>
                     ),
@@ -413,19 +409,17 @@ export default function HubPage() {
                           const state = skill.states.find(([k]) => k === t.key)?.[1] ?? 'missing';
                           return (
                             <span key={t.key} className="flex h-7 w-full items-center justify-center">
-                              <Tooltip content={`${t.label}：${STATE_LABEL[state] ?? state}`}>
-                                <button
-                                  className={`h-3 w-3 cursor-pointer transition-transform duration-[var(--dur-1)] hover:scale-125 ${
-                                    state === 'synced'
-                                      ? 'rounded-full bg-ok'
-                                      : state === 'stale'
-                                        ? 'rotate-45 bg-warn'
-                                        : 'rounded-full border border-line-strong bg-transparent'
-                                  }`}
-                                  aria-label={`${skill.name} 在 ${t.label}：${STATE_LABEL[state] ?? state}，点击去该软件页`}
-                                  onClick={() => setTab(t.key)}
-                                />
-                              </Tooltip>
+                              <button
+                                className={`h-3 w-3 cursor-pointer transition-transform duration-[var(--dur-1)] hover:scale-125 ${
+                                  state === 'synced'
+                                    ? 'rounded-full bg-ok'
+                                    : state === 'stale'
+                                      ? 'rotate-45 bg-warn'
+                                      : 'rounded-full border border-line-strong bg-transparent'
+                                }`}
+                                aria-label={`${skill.name} 在 ${t.label}：${STATE_LABEL[state] ?? state}，点击去该软件页`}
+                                onClick={() => setTab(t.key)}
+                              />
                             </span>
                           );
                         })}
@@ -732,17 +726,15 @@ export default function HubPage() {
                       header: '操作',
                       width: 112,
                       cell: (inst) => (
-                        <Hint content="复制进分发库，之后就能像个人技能一样部署到其他软件" focusable={false}>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            loading={busy === `take:${inst.name}`}
-                            disabled={!!busy && busy !== `take:${inst.name}`}
-                            onClick={() => void takeSkill(inst.name, tab)}
-                          >
-                            收录
-                          </Button>
-                        </Hint>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          loading={busy === `take:${inst.name}`}
+                          disabled={!!busy && busy !== `take:${inst.name}`}
+                          onClick={() => void takeSkill(inst.name, tab)}
+                        >
+                          收录
+                        </Button>
                       ),
                     },
                   ]}
@@ -880,20 +872,18 @@ export default function HubPage() {
                       header: '操作',
                       width: 112,
                       cell: (row) => (
-                        <Hint content="收进分发库，之后就能部署到其他软件" focusable={false}>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => {
-                              setClaim({ name: row.name, source: tab });
-                              setClaimPicked(
-                                new Set(snap.targets.filter((t) => t.key !== tab && !row.present.includes(t.key)).map((t) => t.key)),
-                              );
-                            }}
-                          >
-                            收录
-                          </Button>
-                        </Hint>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => {
+                            setClaim({ name: row.name, source: tab });
+                            setClaimPicked(
+                              new Set(snap.targets.filter((t) => t.key !== tab && !row.present.includes(t.key)).map((t) => t.key)),
+                            );
+                          }}
+                        >
+                          收录
+                        </Button>
                       ),
                     },
                   ]}

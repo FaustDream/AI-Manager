@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { KeyRound, Plus, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
-import { Button, Card, Dialog, Field, Input, Notice, Picker, Section, SkeletonBlock, StateBlock, Tag, Tooltip, cn, confirmAction } from '@/components/ui';
+import { Button, Card, Dialog, Field, Input, Notice, Picker, Section, SkeletonBlock, StateBlock, Tag, cn, confirmAction } from '@/components/ui';
 import { DataTable, type Column } from '@/components/ui/table';
 import { errMsg, queryCmd, runCmd, useBusy } from '@/lib/cmd';
 import type { CatalogJob, CatalogRefreshReport, CatalogSourceStatus, CatalogSyncRequest } from '@/lib/types';
@@ -154,18 +154,10 @@ export function CatalogSources() {
     { key: 'progress', header: '分页 / HTTP / 游标', wrap: true, cell: (row) => <Progress row={row} attempted={row.last_attempt !== null} /> },
     { key: 'error', header: '错误 / 警告', wrap: true, cell: (row) => <Problems row={row} /> },
     { key: 'actions', header: '来源操作', wrap: true, cell: (row) => <div className="flex flex-wrap gap-1">
-      <Tooltip content={dateError || unavailableReason(row) || '按上方采集模式与日期范围刷新此来源'}>
-        <Button type="button" size="sm" variant="soft" disabled={!!busy || !sourceReady(row) || !!dateError} loading={busy === `refresh:${row.source}`} onClick={() => void refresh(row.source)}><RefreshCw size={16} aria-hidden />采集</Button>
-      </Tooltip>
-      <Tooltip content={!row.implemented ? '该来源尚未接入' : row.status === 'running' ? '采集完成后可修改' : undefined}>
-        <Button type="button" size="sm" variant="ghost" disabled={!!busy || !row.implemented || row.status === 'running'} loading={busy === `toggle:${row.source}`} aria-label={`${row.enabled ? '停用' : '启用'} ${row.label}`} aria-pressed={row.enabled} onClick={() => void toggle(row)}>{row.enabled ? '停用' : '启用'}</Button>
-      </Tooltip>
-      {row.requires_key && row.implemented && <Tooltip content={row.status === 'running' ? '采集完成后可修改密钥' : undefined}>
-        <Button type="button" size="sm" variant="ghost" disabled={!!busy || row.status === 'running'} aria-label={`配置 ${row.label} 密钥`} onClick={() => { setToken(''); setKeyError(null); setKeySource(row); }}><KeyRound size={16} aria-hidden />密钥</Button>
-      </Tooltip>}
-      <Tooltip content="停用并从采集管理移除；已采集数据保留，可再新增回来">
-        <Button type="button" size="sm" variant="ghost" disabled={!!busy} loading={busy === `source:remove:${row.source}`} aria-label={`移除 ${row.label}`} onClick={() => void removeSource(row)}><Trash2 size={16} aria-hidden />移除</Button>
-      </Tooltip>
+      <Button type="button" size="sm" variant="soft" disabled={!!busy || !sourceReady(row) || !!dateError} loading={busy === `refresh:${row.source}`} onClick={() => void refresh(row.source)}><RefreshCw size={16} aria-hidden />采集</Button>
+      <Button type="button" size="sm" variant="ghost" disabled={!!busy || !row.implemented || row.status === 'running'} loading={busy === `toggle:${row.source}`} aria-label={`${row.enabled ? '停用' : '启用'} ${row.label}`} aria-pressed={row.enabled} onClick={() => void toggle(row)}>{row.enabled ? '停用' : '启用'}</Button>
+      {row.requires_key && row.implemented && <Button type="button" size="sm" variant="ghost" disabled={!!busy || row.status === 'running'} aria-label={`配置 ${row.label} 密钥`} onClick={() => { setToken(''); setKeyError(null); setKeySource(row); }}><KeyRound size={16} aria-hidden />密钥</Button>}
+      <Button type="button" size="sm" variant="ghost" disabled={!!busy} loading={busy === `source:remove:${row.source}`} aria-label={`移除 ${row.label}`} onClick={() => void removeSource(row)}><Trash2 size={16} aria-hidden />移除</Button>
     </div> },
   ];
   const jobColumns: Column<CatalogJob>[] = [
@@ -176,9 +168,7 @@ export function CatalogSources() {
     { key: 'error', header: '错误 / 警告', wrap: true, cell: (row) => <Problems row={row} /> },
     { key: 'retry', header: '操作', cell: (row) => {
       const source = sources.find((item) => item.source === row.source);
-      return canRetry(row.status) ? <Tooltip content={source ? unavailableReason(source) || '重试此失败/部分完成任务' : '来源状态尚未读取'}>
-        <Button type="button" size="sm" variant="soft" disabled={!!busy || !source || !sourceReady(source)} loading={busy === `retry:${row.id}`} onClick={() => void retry(row)}><RotateCcw size={16} aria-hidden />重试</Button>
-      </Tooltip> : <span className="text-xs text-muted">无重试操作</span>;
+      return canRetry(row.status) ? <Button type="button" size="sm" variant="soft" disabled={!!busy || !source || !sourceReady(source)} loading={busy === `retry:${row.id}`} onClick={() => void retry(row)}><RotateCcw size={16} aria-hidden />重试</Button> : <span className="text-xs text-muted">无重试操作</span>;
     } },
   ];
 
@@ -194,15 +184,13 @@ export function CatalogSources() {
             disabled: !sourceReady(row),
           })),
         ]} /></Field>
-        <Field label="开始日期" htmlFor="catalog-sync-start"><Tooltip content="不填则使用后端配置范围；历史回填必须填写">
+        <Field label="开始日期" htmlFor="catalog-sync-start" hint="不填则用后端配置范围；历史回填必填">
           <Input id="catalog-sync-start" type="date" value={start} disabled={!!busy} invalid={!!dateError && !!start} onChange={(event) => setStart(event.target.value)} />
-        </Tooltip></Field>
-        <Field label="结束日期（不含当天）" htmlFor="catalog-sync-end"><Tooltip content="开始日期包含，结束日期不包含；历史回填必须填写">
+        </Field>
+        <Field label="结束日期（不含当天）" htmlFor="catalog-sync-end" hint="开始包含、结束不含；历史回填必填">
           <Input id="catalog-sync-end" type="date" value={end} disabled={!!busy} invalid={!!dateError && !!end} onChange={(event) => setEnd(event.target.value)} />
-        </Tooltip></Field>
-        <Tooltip content={dateError || (!available.length ? '没有可采集的已接入、已启用且已配置来源' : '手动采集；自动调度由后端负责')}>
-          <Button type="button" size="sm" variant="primary" disabled={!!busy || !!dateError || !available.length || statusQ.isError || statusQ.isLoading} loading={busy === 'refresh:all'} onClick={() => void refresh()}><RefreshCw size={16} aria-hidden />手动采集</Button>
-        </Tooltip>
+        </Field>
+        <Button type="button" size="sm" variant="primary" disabled={!!busy || !!dateError || !available.length || statusQ.isError || statusQ.isLoading} loading={busy === 'refresh:all'} onClick={() => void refresh()}><RefreshCw size={16} aria-hidden />手动采集</Button>
       </div>
       <div className="flex flex-wrap items-center gap-2 border-t border-line pt-2">
         <Button type="button" size="sm" variant={successfulOnly ? 'soft' : 'ghost'} aria-pressed={successfulOnly} onClick={() => setSuccessfulOnly(!successfulOnly)}>只看成功源</Button>

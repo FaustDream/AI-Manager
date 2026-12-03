@@ -25,7 +25,6 @@ import {
   Button,
   Checkbox,
   Field,
-  Hint,
   Input,
   Notice,
   Picker,
@@ -547,46 +546,40 @@ export default function DidaPage() {
               />
             )}
             <span className="mx-0.5 h-5 w-px bg-line" aria-hidden />
-            <Hint content="刷新数据" focusable={false}>
-              <Button
-                size="sm"
-                variant="ghost"
-                className="h-8 w-8 px-0"
-                aria-label="刷新数据"
-                onClick={() => void snapshotQ.refetch()}
-              >
-                <RefreshCw size={16} />
-              </Button>
-            </Hint>
-            <Hint content="编辑当前清单" focusable={false}>
-              <Button
-                size="sm"
-                variant="ghost"
-                className="h-8 w-8 px-0"
-                aria-label="编辑当前清单"
-                onClick={() => {
-                  setEditingProject(selectedProject);
-                  setProjectDialogOpen(true);
-                }}
-                disabled={!selectedProject}
-              >
-                <Pencil size={16} />
-              </Button>
-            </Hint>
-            <Hint content="新建清单" focusable={false}>
-              <Button
-                size="sm"
-                variant="ghost"
-                className="h-8 w-8 px-0"
-                aria-label="新建清单"
-                onClick={() => {
-                  setEditingProject(null);
-                  setProjectDialogOpen(true);
-                }}
-              >
-                <Plus size={16} />
-              </Button>
-            </Hint>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-8 w-8 px-0"
+              aria-label="刷新数据"
+              onClick={() => void snapshotQ.refetch()}
+            >
+              <RefreshCw size={16} />
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-8 w-8 px-0"
+              aria-label="编辑当前清单"
+              onClick={() => {
+                setEditingProject(selectedProject);
+                setProjectDialogOpen(true);
+              }}
+              disabled={!selectedProject}
+            >
+              <Pencil size={16} />
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-8 w-8 px-0"
+              aria-label="新建清单"
+              onClick={() => {
+                setEditingProject(null);
+                setProjectDialogOpen(true);
+              }}
+            >
+              <Plus size={16} />
+            </Button>
             {tab === 'open' && (
               <Button
                 size="md"
@@ -731,7 +724,6 @@ export default function DidaPage() {
               checked={showCompleted}
               onCheckedChange={setShowCompleted}
               label="显示已完成"
-              hint="未完成视图里混入区间内已完成任务"
               size="sm"
             />
           </div>
@@ -799,17 +791,15 @@ export default function DidaPage() {
               <Trash2 size={16} />
               批量删除
             </Button>
-            <Hint content="取消选择" focusable={false}>
-              <Button
-                size="sm"
-                variant="ghost"
-                className="h-8 w-8 px-0"
-                aria-label="取消选择"
-                onClick={() => setSelected(new Set())}
-              >
-                <X size={16} />
-              </Button>
-            </Hint>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-8 w-8 px-0"
+              aria-label="取消选择"
+              onClick={() => setSelected(new Set())}
+            >
+              <X size={16} />
+            </Button>
           </div>
         )}
 

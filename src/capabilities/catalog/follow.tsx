@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { BellRing, CalendarDays } from 'lucide-react';
-import { Button, Card, Hint, Picker, SkeletonBlock, StateBlock, Tag, cn } from '@/components/ui';
+import { Button, Card, Picker, SkeletonBlock, StateBlock, Tag, cn } from '@/components/ui';
 import { errMsg, queryCmd, runCmd } from '@/lib/cmd';
 import { listen } from '@/lib/events';
 import { notify } from '@/lib/notify';
@@ -136,10 +136,8 @@ export function CatalogFollowView({ onOpen }: { onOpen: (key: string) => void })
     <Card className="p-4">
       {statesFilter}
       <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-line pt-3">
-        <Hint content="在追的作品有新发行时弹桌面通知，需在设置里开启桌面通知" focusable={false}>
-          <BellRing size={16} className="text-muted" aria-hidden />
-        </Hint>
-        <span className="text-xs text-muted">新发行会在这里标记并提醒</span>
+        <BellRing size={16} className="text-muted" aria-hidden />
+        <span className="text-xs text-muted">新发行会在这里标记；桌面通知需在设置里开启</span>
       </div>
     </Card>
     {rowsQ.isError ? <StateBlock kind="error" title="追剧列表读取失败" detail={errMsg(rowsQ.error)} onRetry={() => void rowsQ.refetch()} />

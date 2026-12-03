@@ -6,7 +6,7 @@ export const manifest: Manifest = {
   icon: 'settings',
   order: 10,
   group: '设置',
-  note: '外观、通知、定时任务、空间与回收站',
+  note: '外观、通知、空间与回收站',
   // 设置页永远保留：功能开关本身就在这里，关掉就再也进不来了。
   alwaysOn: true,
 };

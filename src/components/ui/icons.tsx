@@ -13,6 +13,8 @@ import {
   CalendarCheck,
   Check,
   Clock,
+  Code2,
+  Copy,
   Gift,
   History,
   KeyRound,
@@ -22,6 +24,7 @@ import {
   NotebookPen,
   Pencil,
   Power,
+  Puzzle,
   RefreshCw,
   SquarePlus,
   Trash2,
@@ -78,6 +81,12 @@ export const IconLink = wrap(Link);
 /** 领取活动 */
 export const IconGift = wrap(Gift);
 export const IconWarning = wrap(TriangleAlert);
+/** 复制（UID 等元信息） */
+export const IconCopy = wrap(Copy);
+/** 切换 CodeBuddy IDE 登录 */
+export const IconIde = wrap(Code2);
+/** 切换 IDEA 插件登录 */
+export const IconPlugin = wrap(Puzzle);
 
 /** 图标名 → 组件。列定义里只存名字，渲染时才取组件（纯数据不碰 JSX）。 */
 export const ICONS = {
@@ -100,6 +109,9 @@ export const ICONS = {
   link: IconLink,
   gift: IconGift,
   warning: IconWarning,
+  copy: IconCopy,
+  ide: IconIde,
+  plugin: IconPlugin,
 } as const;
 
 export type IconName = keyof typeof ICONS;

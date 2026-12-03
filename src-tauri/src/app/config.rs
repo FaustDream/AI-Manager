@@ -118,6 +118,24 @@ pub struct SessionsConfig {
     pub scan_interval_min: u64,
 }
 
+/// 定时任务的**默认种子**。只在「还没有任何定时任务配置」时读一次，
+/// 之后以设置页里的实际规则为准（用户改过就按用户的）。
+///
+/// 放配置文件而不是写在 `schedule::seed()` 里：默认几点签到、默认开不开，
+/// 属于「应用怎么跑」，要和签到并发、超时一样能在 `data/config.toml` 里解释清楚。
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export, export_to = "../../src/lib/types/"))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScheduleConfig {
+    /// 「每日签到」默认时刻（HH:mm）
+    pub checkin_at: String,
+    /// 首次生成时是否带上「每日签到」这条任务；关掉 = 只建状态刷新与资料库采集
+    pub checkin_enabled: bool,
+    /// 「每日状态刷新」默认时刻（HH:mm），与签到错开
+    pub status_at: String,
+}
+
 /// 点主窗口关闭按钮时的行为。存配置文件而不是 kv：它是运行行为，
 /// 和签到并发、超时一样属于「应用怎么跑」，改完要能被 `data/config.toml` 解释。
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -183,6 +201,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub sessions: SessionsConfig,
     #[serde(default)]
+    pub schedule: ScheduleConfig,
+    #[serde(default)]
     pub activity: ActivityConfig,
     #[serde(default)]
     pub accounts: AccountsConfig,
@@ -225,6 +245,17 @@ impl Default for SessionsConfig {
     fn default() -> Self {
         Self {
             scan_interval_min: 5,
+        }
+    }
+}
+impl Default for ScheduleConfig {
+    fn default() -> Self {
+        Self {
+            // 沿用升级前写死的时刻，老用户不该因为一次升级就「签到突然不跑了」
+            checkin_at: "08:30".into(),
+            checkin_enabled: true,
+            // 与签到错开：两者都要读账号库，挤在同一分钟只是白排一次队列
+            status_at: "09:00".into(),
         }
     }
 }
@@ -293,6 +324,15 @@ source_timeout_secs = 600
 [sessions]
 # 本机会话索引增量扫描的间隔分钟
 scan_interval_min = 5
+
+[schedule]
+# 首次启动时生成的「每日签到」时刻（HH:mm）。之后以设置 → 自动任务里的规则为准。
+checkin_at = "08:30"
+# 是否生成「每日签到」这条默认任务；关掉 = 只建状态刷新与资料库采集。
+# 注意：签到还要求账号在「账号任务」里打开签到开关，缺省不参与。
+checkin_enabled = true
+# 「每日状态刷新」默认时刻（HH:mm），与签到错开
+status_at = "09:00"
 
 [activity]
 # 每个账号保留的本机旅行记录条数
@@ -442,6 +482,21 @@ mod tests {
         assert_eq!(config.network.timeout_secs, 42);
         assert_eq!(config.network.get_retry, 1, "缺字段应回默认");
         assert_eq!(config.checkin.max_concurrent, 3);
+    }
+
+    #[test]
+    fn schedule_defaults_live_in_the_config_file() {
+        let config: AppConfig = toml::from_str("").unwrap();
+        assert_eq!(config.schedule.checkin_at, "08:30");
+        assert!(config.schedule.checkin_enabled);
+        assert_eq!(config.schedule.status_at, "09:00");
+
+        // 用户改文件即生效，代码里不再有第二份时刻
+        let config: AppConfig =
+            toml::from_str("[schedule]\ncheckin_at = \"07:10\"\ncheckin_enabled = false").unwrap();
+        assert_eq!(config.schedule.checkin_at, "07:10");
+        assert!(!config.schedule.checkin_enabled);
+        assert_eq!(config.schedule.status_at, "09:00", "没写的字段仍回默认");
     }
 
     #[test]

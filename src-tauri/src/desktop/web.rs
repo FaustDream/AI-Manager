@@ -371,6 +371,7 @@ pub async fn dispatch(state: &AppState, name: &str, v: &Value) -> Result<Value, 
             let (iid, flags) = (arg(v, "iid")?, arg(v, "flags")?);
             to_json(cmd::accounts::account_task_flags_set(state, iid, flags).await)
         }
+        "account_task_effective" => to_json(cmd::accounts::account_task_effective(state).await),
         "account_task_board" => to_json(cmd::accounts::account_task_board(state).await),
         "account_task_board_set" => {
             let board = arg(v, "board")?;
@@ -652,8 +653,7 @@ pub async fn dispatch(state: &AppState, name: &str, v: &Value) -> Result<Value, 
             to_json(cmd::dida::dida_task_detail(state, project_id, task_id).await)
         }
         "dida_tasks_completed" => {
-            let (project_ids, from, to) =
-                (arg(v, "project_ids")?, arg(v, "from")?, arg(v, "to")?);
+            let (project_ids, from, to) = (arg(v, "project_ids")?, arg(v, "from")?, arg(v, "to")?);
             to_json(cmd::dida::dida_tasks_completed(state, project_ids, from, to).await)
         }
         "dida_tasks_undone" => to_json(cmd::dida::dida_tasks_undone(state).await),
@@ -666,8 +666,11 @@ pub async fn dispatch(state: &AppState, name: &str, v: &Value) -> Result<Value, 
             to_json(cmd::dida::dida_tasks_move(state, pairs, to_project_id).await)
         }
         "dida_task_assign" => {
-            let (project_id, task_id, username) =
-                (arg(v, "project_id")?, arg(v, "task_id")?, arg(v, "username")?);
+            let (project_id, task_id, username) = (
+                arg(v, "project_id")?,
+                arg(v, "task_id")?,
+                arg(v, "username")?,
+            );
             to_json(cmd::dida::dida_task_assign(state, project_id, task_id, username).await)
         }
         "dida_task_unassign" => {
@@ -721,8 +724,15 @@ pub async fn dispatch(state: &AppState, name: &str, v: &Value) -> Result<Value, 
         }
         "catalog_jobs" => to_json(cmd::catalog::catalog_jobs(state).await),
         "catalog_source_set" => {
-            let (source, enabled, token, clear_key) = (arg(v, "source")?, arg(v, "enabled")?, arg(v, "token")?, arg(v, "clear_key")?);
-            to_json(cmd::catalog::catalog_source_set(state, source, enabled, token, clear_key).await)
+            let (source, enabled, token, clear_key) = (
+                arg(v, "source")?,
+                arg(v, "enabled")?,
+                arg(v, "token")?,
+                arg(v, "clear_key")?,
+            );
+            to_json(
+                cmd::catalog::catalog_source_set(state, source, enabled, token, clear_key).await,
+            )
         }
         "catalog_retry" => {
             let id = arg(v, "id")?;

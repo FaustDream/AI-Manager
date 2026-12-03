@@ -224,8 +224,12 @@ export function saveFontChoice(choice: FontChoice): void {
   }
 }
 
-/** 菜单顺序的存取键：存能力 id 序列，属纯显示偏好。 */
-export const NAV_ORDER_KEY = 'nav.order';
+/**
+ * 菜单顺序的存取键：存能力 id 序列，属纯显示偏好。
+ * v2：账号配置与日志升成一级页、Dock 分组后，旧顺序把新页排在末尾会打乱分组，
+ * 因此换键让这一版按清单顺序重新落位（用户之后照旧可以拖动排序）。
+ */
+export const NAV_ORDER_KEY = 'nav.order.v2';
 /** 页面开关的存取键：存被关掉的能力 id（缺省 = 全开）。 */
 export const NAV_HIDDEN_KEY = 'nav.hidden';
 

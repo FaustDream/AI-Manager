@@ -18,7 +18,7 @@ import { Drawer } from '@/components/ui/drawer';
 import { Input, SkeletonBlock, StateBlock } from '@/components/ui/form';
 import { DataTable, type Column } from '@/components/ui/table';
 import { toast } from '@/components/ui/toast';
-import { Hint, Picker, Switch, Tabs, Tag, Tooltip } from '@/components/ui';
+import { Hint, Picker, Switch, Tabs, Tag } from '@/components/ui';
 import { fmtAmount, fmtMs, fmtTime } from '@/lib/format';
 import { takePreset } from '@/lib/nav';
 import { ALERT_SEEN_KEY, newestAlertAt, shouldAlert } from './alerts';
@@ -366,22 +366,10 @@ function LogsPane() {
             }}
             items={[
               { value: 'all', label: '全部日志' },
-              {
-                value: 'alert',
-                label: `异常 ${stats.abnormal}`,
-                hint: '只显示 warn / error，信息级噪声全部隐藏',
-              },
+              { value: 'alert', label: `异常 ${stats.abnormal}` },
               { value: 'action', label: '执行动作' },
-              {
-                value: 'stat',
-                label: '聚合',
-                hint: '按「模块 + 动作 + 结果」聚合，回答哪一类在反复出问题',
-              },
-              {
-                value: 'claims',
-                label: '最近领取',
-                hint: '本工具实际领取过的积分（签到 / 活动 / 猫猫旅行）',
-              },
+              { value: 'stat', label: '聚合' },
+              { value: 'claims', label: '最近领取' },
             ]}
           />
           {view !== 'claims' && (
@@ -389,40 +377,26 @@ function LogsPane() {
               {/* 排障预设（P2-15）：最常问的两句话「今天哪里失败了」「这周有什么异常」
                   以前要手动改视图 + 级别 + 时间窗三处，这里一键到位。 */}
               <span className="flex items-center gap-1">
-                <Hint content="全部日志 + 只看 error + 今天" focusable={false}>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => applyPreset('today-fail')}
-                  >
-                    今天失败
-                  </Button>
-                </Hint>
-                <Hint content="异常视图（warn 及以上）+ 近 7 天" focusable={false}>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => applyPreset('week-alert')}
-                  >
-                    近 7 天异常
-                  </Button>
-                </Hint>
+                <Button size="sm" variant="ghost" onClick={() => applyPreset('today-fail')}>
+                  今天失败
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => applyPreset('week-alert')}>
+                  近 7 天异常
+                </Button>
               </span>
               {view !== 'alert' && (
-                <Hint content="只看该级别及以上" focusable={false}>
-                  <Picker
-                    value={minLevel ?? 'all'}
-                    label="只看该级别及以上"
-                    onValueChange={(next) => setMinLevel((next === 'all' ? null : next) as Level | null)}
-                    options={[
-                      { value: 'all', label: '全部级别' },
-                      { value: 'debug', label: 'debug+' },
-                      { value: 'info', label: 'info+' },
-                      { value: 'warn', label: 'warn+' },
-                      { value: 'error', label: 'error' },
-                    ]}
-                  />
-                </Hint>
+                <Picker
+                  value={minLevel ?? 'all'}
+                  label="只看该级别及以上"
+                  onValueChange={(next) => setMinLevel((next === 'all' ? null : next) as Level | null)}
+                  options={[
+                    { value: 'all', label: '全部级别' },
+                    { value: 'debug', label: 'debug+' },
+                    { value: 'info', label: 'info+' },
+                    { value: 'warn', label: 'warn+' },
+                    { value: 'error', label: 'error' },
+                  ]}
+                />
               )}
               <Input
                 placeholder="模块"
@@ -475,21 +449,19 @@ function LogsPane() {
               >
                 清空
               </Button>
-              <Hint content="导出当前筛选结果（时间窗同样生效）" focusable={false}>
-                <Button
-                  size="sm"
-                  loading={exporting}
-                  onClick={async () => {
-                    setExporting(true);
-                    // 导出是动作：走 runCmd，失败由命令面统一提示，成功再 toast 路径
-                    const path = await runCmd('log_export', { path: null, filter });
-                    setExporting(false);
-                    if (path !== undefined) toast(path);
-                  }}
-                >
-                  导出
-                </Button>
-              </Hint>
+              <Button
+                size="sm"
+                loading={exporting}
+                onClick={async () => {
+                  setExporting(true);
+                  // 导出是动作：走 runCmd，失败由命令面统一提示，成功再 toast 路径
+                  const path = await runCmd('log_export', { path: null, filter });
+                  setExporting(false);
+                  if (path !== undefined) toast(path);
+                }}
+              >
+                导出
+              </Button>
             </>
           )}
         </div>
@@ -547,35 +519,31 @@ function LogsPane() {
             <span className="flex-1" />
             {view === 'action' && (
               <>
-                <Hint content="动作结果" focusable={false}>
-                  <Picker
-                    value={outcome || 'all'}
-                    label="动作结果"
-                    onValueChange={(next) => setOutcome(next === 'all' ? '' : next)}
-                    options={[
-                      { value: 'all', label: '全部结果' },
-                      { value: 'ok', label: '成功' },
-                      { value: 'skip', label: '跳过' },
-                      { value: 'fail', label: '失败' },
-                      { value: 'retry', label: '待重试' },
-                      { value: 'partial', label: '部分成功' },
-                    ]}
-                  />
-                </Hint>
-                <Hint content="触发方" focusable={false}>
-                  <Picker
-                    value={trigger || 'all'}
-                    label="触发方"
-                    onValueChange={(next) => setTrigger(next === 'all' ? '' : next)}
-                    options={[
-                      { value: 'all', label: '全部触发' },
-                      { value: 'user', label: '手动' },
-                      { value: 'auto', label: '自动' },
-                      { value: 'schedule', label: '定时' },
-                      { value: 'startup', label: '启动' },
-                    ]}
-                  />
-                </Hint>
+                <Picker
+                  value={outcome || 'all'}
+                  label="动作结果"
+                  onValueChange={(next) => setOutcome(next === 'all' ? '' : next)}
+                  options={[
+                    { value: 'all', label: '全部结果' },
+                    { value: 'ok', label: '成功' },
+                    { value: 'skip', label: '跳过' },
+                    { value: 'fail', label: '失败' },
+                    { value: 'retry', label: '待重试' },
+                    { value: 'partial', label: '部分成功' },
+                  ]}
+                />
+                <Picker
+                  value={trigger || 'all'}
+                  label="触发方"
+                  onValueChange={(next) => setTrigger(next === 'all' ? '' : next)}
+                  options={[
+                    { value: 'all', label: '全部触发' },
+                    { value: 'user', label: '手动' },
+                    { value: 'auto', label: '自动' },
+                    { value: 'schedule', label: '定时' },
+                    { value: 'startup', label: '启动' },
+                  ]}
+                />
                 <Input
                   placeholder="主体 / 账号"
                   className="w-28"
@@ -596,14 +564,9 @@ function LogsPane() {
                 当前结果 {view === 'stat' ? `${groups.data?.length ?? 0} 类` : `${stats.total} 条`}
               </span>
               {view !== 'alert' && (
-                <Tooltip content="切到异常视图：只显示 warn / error">
-                  <button
-                    className="cursor-pointer text-warn hover:underline"
-                    onClick={openAlerts}
-                  >
-                    异常 {stats.abnormal} 次（错误 {errorCount} · 警告 {warnCount}）
-                  </button>
-                </Tooltip>
+                <button className="cursor-pointer text-warn hover:underline" onClick={openAlerts}>
+                  异常 {stats.abnormal} 次（错误 {errorCount} · 警告 {warnCount}）
+                </button>
               )}
               {view === 'alert' && (
                 <span className="text-warn">
@@ -645,14 +608,12 @@ function LogsPane() {
           <Button size="sm" variant="ghost" onClick={openAlerts}>
             查看异常
           </Button>
-          <Tooltip content="这批已经看过，不再提示">
-            <button
-              className="cursor-pointer text-muted hover:text-fg"
-              onClick={() => markSeen(newestAlertAt(alertRows))}
-            >
-              知道了
-            </button>
-          </Tooltip>
+          <button
+            className="cursor-pointer text-muted hover:text-fg"
+            onClick={() => markSeen(newestAlertAt(alertRows))}
+          >
+            知道了
+          </button>
         </div>
       )}
 
@@ -864,7 +825,6 @@ function ClaimsTable({
         />
       }
       onRowClick={(row) => goAccount(row.iid)}
-      rowHint={() => '跳到账号中心'}
     />
   );
 }
@@ -999,10 +959,9 @@ function LogRow({
   const [expanded, setExpanded] = useState(false);
   const open = forceExpanded || expanded;
   return (
-    <Tooltip content={onActivate ? '点击查看这一行的上下文' : undefined}>
-      <div
-        className={cn(
-          'border-b border-line px-2 py-1 text-xs',
+    <div
+      className={cn(
+        'border-b border-line px-2 py-1 text-xs',
           onActivate && 'cursor-pointer hover:bg-hover/60',
           line.level === 'error' ? 'bg-bad/5' : line.level === 'warn' ? 'bg-warn/5' : '',
           active && 'ring-1 ring-accent/60',
@@ -1038,11 +997,7 @@ function LogRow({
               </span>
             </Hint>
           )}
-          {line.subject && (
-            <Hint content={line.subject} focusable={false}>
-              <span className="font-semibold text-fg">{line.subject}</span>
-            </Hint>
-          )}
+          {line.subject && <span className="font-semibold text-fg">{line.subject}</span>}
           <span className="text-fg2">{line.action ?? line.module}</span>
           {line.trigger && (
             <span className="text-muted">[{TRIGGER_LABEL[line.trigger] ?? line.trigger}]</span>
@@ -1054,30 +1009,26 @@ function LogRow({
           {line.batch && <span className="text-muted">批次={line.batch}</span>}
           <span className="ml-auto flex items-center gap-2">
             {failed && onDetail && (
-              <Tooltip content="按服务器日志的粒度查看异常详情">
-                <button
-                  className="cursor-pointer font-sans text-xs font-medium text-bad hover:underline"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onDetail();
-                  }}
-                >
-                  详情
-                </button>
-              </Tooltip>
+              <button
+                className="cursor-pointer font-sans text-xs font-medium text-bad hover:underline"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onDetail();
+                }}
+              >
+                详情
+              </button>
             )}
             {onContext && (
-              <Tooltip content="查看这一行前后的日志">
-                <button
-                  className="cursor-pointer font-sans text-xs text-accent hover:underline"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onContext();
-                  }}
-                >
-                  上下文
-                </button>
-              </Tooltip>
+              <button
+                className="cursor-pointer font-sans text-xs text-accent hover:underline"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onContext();
+                }}
+              >
+                上下文
+              </button>
             )}
           </span>
         </div>
@@ -1112,8 +1063,7 @@ function LogRow({
             {line.attempts && <span className="text-muted">重试={line.attempts}</span>}
           </div>
         )}
-      </div>
-    </Tooltip>
+    </div>
   );
 }
 
@@ -1185,20 +1135,18 @@ function ContextDrawer({
       <div className="flex h-full flex-col gap-2">
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
           <span>上下文行数</span>
-          <Hint content="前后各取多少行" focusable={false}>
-            <Picker
-              value={String(span)}
-              label="前后各取多少行"
-              onValueChange={(next) => setSpan(Number(next) || 20)}
-              options={[
-                { value: '10', label: '前后各 10 行' },
-                { value: '20', label: '前后各 20 行' },
-                { value: '50', label: '前后各 50 行' },
-                { value: '100', label: '前后各 100 行' },
-                { value: '200', label: '前后各 200 行' },
-              ]}
-            />
-          </Hint>
+          <Picker
+            value={String(span)}
+            label="前后各取多少行"
+            onValueChange={(next) => setSpan(Number(next) || 20)}
+            options={[
+              { value: '10', label: '前后各 10 行' },
+              { value: '20', label: '前后各 20 行' },
+              { value: '50', label: '前后各 50 行' },
+              { value: '100', label: '前后各 100 行' },
+              { value: '200', label: '前后各 200 行' },
+            ]}
+          />
           <label className="flex items-center gap-1.5">
             <Switch checked={onlyAlert} onCheckedChange={setOnlyAlert} label="只看异常" size="sm" />
             <span>只看异常</span>
@@ -1260,14 +1208,12 @@ function ContextDrawer({
                     {line.subject && <span className="text-fg">{line.subject}</span>}
                     {isAnchor && <Tag tone="accent">锚点</Tag>}
                     {failed && (
-                      <Tooltip content="打开异常详情">
-                        <button
-                          className="ml-auto cursor-pointer text-xs text-bad hover:underline"
-                          onClick={() => onOpenDetail(line)}
-                        >
-                          详情
-                        </button>
-                      </Tooltip>
+                      <button
+                        className="ml-auto cursor-pointer text-xs text-bad hover:underline"
+                        onClick={() => onOpenDetail(line)}
+                      >
+                        详情
+                      </button>
                     )}
                   </div>
                   <div className="mt-0.5 whitespace-pre-wrap break-words text-fg2">
@@ -1533,7 +1479,6 @@ function StatTable({
         />
       }
       onRowClick={(row) => onPick(row.stat)}
-      rowHint={() => '点击回到明细，并按这一类的模块与动作筛选'}
     />
   );
 }

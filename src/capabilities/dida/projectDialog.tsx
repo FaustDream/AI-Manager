@@ -6,7 +6,6 @@ import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
 import { Field, Input, Picker, Switch } from '@/components/ui';
-import { Hint } from '@/components/ui/tooltip';
 import { toast } from '@/components/ui/toast';
 import { runCmd } from '@/lib/cmd';
 import type {
@@ -111,21 +110,20 @@ export function ProjectDialog({
             {(options?.colors ?? []).map((c) => {
               const active = color === c.value;
               return (
-                <Hint key={c.value} content={c.label} focusable={false}>
-                  <button
-                    type="button"
-                    aria-label={`颜色：${c.label}`}
-                    aria-pressed={active}
-                    onClick={() => setColor(active ? null : c.value)}
-                    className={
-                      'grid h-7 w-7 place-items-center rounded-full border transition-colors duration-[var(--dur-1)] ' +
-                      (active
-                        ? 'border-accent ring-2 ring-accent/30 ring-offset-1 ring-offset-bg'
-                        : 'border-line hover:border-line-strong')
-                    }
-                    style={{ backgroundColor: c.value }}
-                  />
-                </Hint>
+                <button
+                  key={c.value}
+                  type="button"
+                  aria-label={`颜色：${c.label}`}
+                  aria-pressed={active}
+                  onClick={() => setColor(active ? null : c.value)}
+                  className={
+                    'grid h-7 w-7 place-items-center rounded-full border transition-colors duration-[var(--dur-1)] ' +
+                    (active
+                      ? 'border-accent ring-2 ring-accent/30 ring-offset-1 ring-offset-bg'
+                      : 'border-line hover:border-line-strong')
+                  }
+                  style={{ backgroundColor: c.value }}
+                />
               );
             })}
             {color === null && (

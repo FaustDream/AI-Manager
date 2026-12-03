@@ -1,6 +1,7 @@
 // accounts 的 IPC 命令：只做转接，业务在 app/ 对应模块。
 
 use super::*;
+use crate::app::accounts::task_resolver::EffectiveTask;
 use crate::app::error::ErrorKind;
 
 // ------------------------------------------------------------------ 账号中心
@@ -388,7 +389,10 @@ pub async fn account_token_expiry(
     let db = state.db.clone();
     crate::app::runtime::blocking(move || {
         let bytes = crate::app::accounts::repo::secret_of(&db, &iid)?.ok_or_else(|| {
-            AppError::new(crate::app::error::ErrorKind::Invalid, "这个账号没有保存凭据")
+            AppError::new(
+                crate::app::error::ErrorKind::Invalid,
+                "这个账号没有保存凭据",
+            )
         })?;
         let cred = crate::app::accounts::credential::Credential::parse(&bytes)?;
         Ok::<_, AppError>(crate::app::timeutil::jwt_exp_ms(&cred.token))
@@ -419,6 +423,20 @@ pub async fn account_task_flags_set(
 ) -> std::result::Result<(), String> {
     let db = state.db.clone();
     crate::app::runtime::blocking(move || crate::app::accounts::taskflags::set(&db, &iid, flags))
+        .await
+        .map_err(err_text)?
+        .map_err(err_text)
+}
+
+/// 每个账号每项自动任务的最终生效结果与阻断原因。页面与调度器共用这一份裁决。
+pub async fn account_task_effective(
+    state: &AppState,
+) -> std::result::Result<
+    std::collections::BTreeMap<String, std::collections::BTreeMap<String, EffectiveTask>>,
+    String,
+> {
+    let db = state.db.clone();
+    crate::app::runtime::blocking(move || crate::app::accounts::task_resolver::details(&db))
         .await
         .map_err(err_text)?
         .map_err(err_text)

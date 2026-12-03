@@ -11,6 +11,7 @@ import {
   Search,
   Settings,
   ServerCog,
+  SlidersHorizontal,
   Users,
   Wallet,
 } from 'lucide-react';
@@ -18,6 +19,7 @@ import type { LucideIcon } from 'lucide-react';
 
 const MAP: Record<string, LucideIcon> = {
   'account-center': Wallet,
+  'account-config': SlidersHorizontal,
   'account-tasks': CalendarCheck,
   sessions: MessagesSquare,
   hub: Blocks,

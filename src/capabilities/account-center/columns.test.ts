@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import type { AccountView } from '@/lib/types';
 import { COLUMNS, webLoginUsable } from './columns';
+import { creditUnit } from './credit-unit';
 
 const credit = COLUMNS.find((c) => c.key === 'credit')!;
 const checkin = COLUMNS.find((c) => c.key === 'checkin')!;
@@ -28,13 +29,13 @@ describe('WorkBuddy 网页登录用途', () => {
 });
 
 describe('积分 / 配额列', () => {
-  it('本次查询失败时仍显示库里已有的余额，并把原因留在 title', () => {
+  it('本次查询失败时仍显示库里已有的余额，并把原因留在第二行', () => {
     const cell = credit.cell(account(), {
       'workbuddy:u1@intl': 'HTTP 401（登录态可能过期）',
     });
     expect(cell.text).toContain('60');
     expect(cell.text).not.toBe('查询失败');
-    expect(cell.title).toContain('HTTP 401');
+    expect(cell.sub).toContain('HTTP 401');
   });
 
   it('积分制平台显示完整数值、固定两位小数（不缩写万/亿）', () => {
@@ -44,9 +45,8 @@ describe('积分 / 配额列', () => {
   });
 
   it('ima 的余额单位是「算力」，不沿用「积分」', () => {
-    const cell = credit.cell(account({ iid: 'ima:u1', platform: 'ima' }), {});
-    expect(cell.title).toContain('可用算力');
-    expect(cell.title).not.toContain('积分');
+    expect(creditUnit('ima')).toBe('算力');
+    expect(creditUnit('workbuddy')).toBe('积分');
   });
 
   it('额度型账号查询失败时仍显示剩余百分比', () => {
@@ -77,8 +77,7 @@ describe('最近到期列', () => {
     );
     expect(cell.text).toBe('11-28');
     expect(cell.tone).toBe('warn');
-    expect(cell.title).toContain('最近一笔积分到期：2026-11-28');
-    expect(cell.title).not.toContain('15:30');
+    expect(cell.text).not.toContain('15:30');
   });
 
   it('10 天内没有要过期的积分时不染警示色', () => {
@@ -87,7 +86,6 @@ describe('最近到期列', () => {
       {},
     );
     expect(cell.tone).toBe('muted');
-    expect(cell.title).toContain('10 天内没有要过期的积分');
   });
 });
 
@@ -123,23 +121,20 @@ describe('凭据到期列', () => {
 });
 
 describe('签到列', () => {
-  it('签没签到只用图标表达，文字退到 title（否则和图标重复一遍）', () => {
+  it('签没签到只用图标表达，不再写重复文字', () => {
     const signed = checkin.cell(account({ requires_checkin: true, checked_in: true }), {});
     expect(signed.text).toBe('');
     expect(signed.icon).toBe('check');
-    expect(signed.title).toContain('已签到');
 
     const missing = checkin.cell(account({ requires_checkin: true, checked_in: false }), {});
     expect(missing.text).toBe('');
     expect(missing.icon).toBe('clock');
-    expect(missing.title).toContain('没签到');
   });
 
   it('没有签到玩法的平台不画图标：没有的功能不该占一个叉号', () => {
     const cell = checkin.cell(account({ platform: 'zcode', requires_checkin: false, checked_in: null }), {});
     expect(cell.icon).toBeUndefined();
     expect(cell.text).toBe('');
-    expect(cell.title).toContain('没有签到玩法');
   });
 
   it('在设置里关掉签到入口后，列表不再显示签到状态', () => {
@@ -159,7 +154,7 @@ describe('签到列', () => {
     expect(seen).toEqual(['workbuddy_intl']);
   });
 
-  it('「约 HH:MM」不是签到状态，时间要继续显示', () => {
+  it('只回答今天签没签：不再显示「约 HH:MM」这种调度信息', () => {
     const cell = checkin.cell(
       account({
         requires_checkin: true,
@@ -168,7 +163,8 @@ describe('签到列', () => {
       }),
       {},
     );
-    expect(cell.text).toBe('约 11-12 09:30');
+    expect(cell.text).toBe('');
+    expect(cell.icon).toBe('loading');
   });
 });
 
@@ -201,7 +197,6 @@ describe('登录态列（按平台隔离）', () => {
     const cell = login.cell(account({ enabled: true, login: loginState() } as never), {});
     expect(cell.text).toBe('当前登录');
     expect(cell.sub).toContain('会话档案包');
-    expect(cell.title).toContain('多账号并存');
     expect(cell.tone).toBe('ok');
     expect(cell.icon).toBe('check');
   });
@@ -228,8 +223,6 @@ describe('登录态列（按平台隔离）', () => {
     );
     expect(cell.sub).toContain('粘贴 Cookie');
     expect(cell.sub).not.toContain('会话档案包');
-    expect(cell.title).toContain('不下发凭据到期时间');
-    expect(cell.title).not.toContain('可一键切换');
   });
 
   it('Trae 的设备绑定只读态不承诺切换', () => {
@@ -253,8 +246,6 @@ describe('登录态列（按平台隔离）', () => {
       {},
     );
     expect(cell.sub).toContain('设备绑定只读');
-    expect(cell.title).not.toContain('多账号并存');
-    expect(cell.title).not.toContain('可一键切换');
   });
 
   it('已过期与未保存是两种结论，颜色也不同', () => {

@@ -59,6 +59,7 @@ export type { StoredGroup } from './types/StoredGroup';
 export type { StoredItem } from './types/StoredItem';
 export type { TaskBoard } from './types/TaskBoard';
 export type { BoardTask } from './types/BoardTask';
+export type { EffectiveTask } from './types/EffectiveTask';
 export type { BoardItem } from './types/BoardItem';
 export type { BoardGroup } from './types/BoardGroup';
 export type { BoardSupport } from './types/BoardSupport';

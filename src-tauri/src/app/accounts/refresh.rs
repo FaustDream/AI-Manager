@@ -133,7 +133,7 @@ fn sync_with_filtered(
 ) -> Result<RefreshReport> {
     let mut report = RefreshReport::default();
     // 生效口径 = 账号级开关 AND 平台级开关板：只读 all() 会让任务页的平台开关失效
-    let flags = super::taskflags::effective_all(db).unwrap_or_default();
+    let flags = super::task_resolver::effective_all(db).unwrap_or_default();
     let rows: Vec<_> = repo::list(db)?
         .into_iter()
         .filter(|row| {
@@ -345,6 +345,18 @@ mod tests {
             0,
             "值没变就不该再写一次"
         );
+    }
+
+    #[test]
+    fn status_refresh_skips_disabled_accounts() {
+        let (_dir, db) = setup();
+        seed(&db, "qoder:a", None);
+        seed(&db, "qoder:b", None);
+        repo::set_enabled(&db, "qoder:a", false).unwrap();
+
+        let report = sync_with_filtered(&db, &no_cloud, Some("status")).unwrap();
+
+        assert_eq!(report.total, 1, "总停用的账号不该进入自动状态刷新");
     }
 
     #[test]

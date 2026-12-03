@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronLeft, ChevronRight, Grid2X2, List, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
-import { Button, Card, Field, Hint, Input, Notice, Picker, Section, SkeletonBlock, StateBlock, Tooltip, cn } from '@/components/ui';
+import { Button, Card, Field, Input, Notice, Picker, Section, SkeletonBlock, StateBlock, cn } from '@/components/ui';
 import { DataTable } from '@/components/ui/table';
 import { errMsg, queryCmd } from '@/lib/cmd';
 import { listen } from '@/lib/events';
@@ -32,8 +32,7 @@ type FilterMode = 'any' | 'all';
 function FacetFilter({ id, label, value, items, disabled, onChange, region = false }: {
   id: string; label: string; value: string; items: CatalogFacetCount[]; disabled: boolean; onChange: (value: string) => void; region?: boolean;
 }) {
-  return <Hint content={disabled ? '这些组合筛选适用于媒体库与发行日历' : label} focusable={false}>
-    <Picker
+  return <Picker
       id={id}
       label={label}
       value={value}
@@ -45,8 +44,7 @@ function FacetFilter({ id, label, value, items, disabled, onChange, region = fal
         { value: '', label: `全部${label}` },
         ...items.map((item) => ({ value: item.key, label: `${region ? regionLabel(item.key) : item.label || item.key}（${item.count}）` })),
       ]}
-    />
-  </Hint>;
+    />;
 }
 
 /** 且/或切换：任一命中（or）还是同时包含（and）——同一筛选维度内部的组合方式。 */
@@ -186,17 +184,15 @@ export function CatalogPage() {
           />
         </div>
         <div className="flex min-w-[220px] flex-1 items-center gap-2">
-          <Tooltip content="概览与采集管理不接受作品筛选；输入搜索会转到媒体库">
-            <Input
-              id="catalog-search"
-              type="search"
-              aria-label="搜索作品名称或别名"
-              placeholder="搜索作品名称、原名、别名"
-              value={search}
-              className="w-full"
-              onChange={(event) => { setSearch(event.target.value); setPage(1); if (!isList) changeTab('library'); }}
-            />
-          </Tooltip>
+          <Input
+            id="catalog-search"
+            type="search"
+            aria-label="搜索作品名称或别名"
+            placeholder="搜索作品名称、原名、别名"
+            value={search}
+            className="w-full"
+            onChange={(event) => { setSearch(event.target.value); setPage(1); if (!isList) changeTab('library'); }}
+          />
         </div>
         {isList && <div
           role="group"
@@ -289,20 +285,16 @@ export function CatalogPage() {
               <FacetFilter id="catalog-filter-platform" label="平台" value={filters.platform} items={facetsQ.data?.platforms ?? []} disabled={facetsQ.isLoading} onChange={(value) => changeFilter('platform', value)} />
             </Field>
             <Field label="发行状态" htmlFor="catalog-filter-status">
-              <Hint content="作品发行状态，不是观看状态" focusable={false}>
-                <Picker id="catalog-filter-status" label="发行状态" value={filters.status} size="sm" className="w-full max-w-none" onValueChange={(next) => changeFilter('status', next)} options={[
-                  { value: '', label: '全部发行状态' },
-                  ...Object.entries(MEDIA_STATUSES).map(([key, label]) => ({ value: key, label })),
-                ]} />
-              </Hint>
+              <Picker id="catalog-filter-status" label="发行状态" value={filters.status} size="sm" className="w-full max-w-none" onValueChange={(next) => changeFilter('status', next)} options={[
+                { value: '', label: '全部发行状态' },
+                ...Object.entries(MEDIA_STATUSES).map(([key, label]) => ({ value: key, label })),
+              ]} />
             </Field>
             <Field label="年份从" htmlFor="catalog-filter-year-from">
-              <Hint content="与「年份到」组成区间；只填一边就是单边下限" focusable={false}>
-                <Picker id="catalog-filter-year-from" label="年份从" value={yearFrom} disabled={facetsQ.isLoading} size="sm" className="w-full max-w-none" onValueChange={(next) => { setYearFrom(next); setPage(1); }} options={[
-                  { value: '', label: '不限' },
-                  ...(facetsQ.data?.years ?? []).map((year) => ({ value: String(year), label: `${year} 年` })),
-                ]} />
-              </Hint>
+              <Picker id="catalog-filter-year-from" label="年份从" value={yearFrom} disabled={facetsQ.isLoading} size="sm" className="w-full max-w-none" onValueChange={(next) => { setYearFrom(next); setPage(1); }} options={[
+                { value: '', label: '不限' },
+                ...(facetsQ.data?.years ?? []).map((year) => ({ value: String(year), label: `${year} 年` })),
+              ]} />
             </Field>
             <Field label="年份到" htmlFor="catalog-filter-year-to">
               <Picker id="catalog-filter-year-to" label="年份到" value={yearTo} disabled={facetsQ.isLoading} size="sm" className="w-full max-w-none" onValueChange={(next) => { setYearTo(next); setPage(1); }} options={[
@@ -311,12 +303,10 @@ export function CatalogPage() {
               ]} />
             </Field>
             <Field label="评分下限" htmlFor="catalog-filter-rating">
-              <Hint content="后端选择一个用户/观众评分换算为十分制；来源见条目。不是专业评论或综合评分" focusable={false}>
-                <Picker id="catalog-filter-rating" label="用户或观众评分下限，十分制" value={filters.rating} size="sm" className="w-full max-w-none" onValueChange={(next) => changeFilter('rating', next)} options={[
-                  { value: '', label: '用户/观众评分不限' },
-                  ...[6, 7, 8, 9].map((rating) => ({ value: String(rating), label: `用户/观众 ≥ ${rating} / 10` })),
-                ]} />
-              </Hint>
+              <Picker id="catalog-filter-rating" label="用户或观众评分下限，十分制" value={filters.rating} size="sm" className="w-full max-w-none" onValueChange={(next) => changeFilter('rating', next)} options={[
+                { value: '', label: '用户/观众评分不限' },
+                ...[6, 7, 8, 9].map((rating) => ({ value: String(rating), label: `用户/观众 ≥ ${rating} / 10` })),
+              ]} />
             </Field>
             <Field label="排序" htmlFor="catalog-filter-sort">
               <Picker id="catalog-filter-sort" label="排序" value={sort} size="sm" className="w-full max-w-none" onValueChange={(next) => { setSort(next); setPage(1); }} options={[
@@ -332,13 +322,9 @@ export function CatalogPage() {
           </div>
           {isSchedule && <div className="flex flex-wrap items-center gap-2 border-t border-line px-4 py-3">
             <span className="shrink-0 text-xs font-medium text-fg2">发行日期</span>
-            <Tooltip content={!dateValid ? '请先选择有效日期' : undefined}>
-              <Button type="button" size="sm" variant="ghost" aria-label={tab === 'weekly' ? '上一周' : '上一天'} disabled={!dateValid} onClick={() => changeDate(shiftISO(date, tab === 'weekly' ? -7 : -1))}><ChevronLeft size={16} aria-hidden /></Button>
-            </Tooltip>
+            <Button type="button" size="sm" variant="ghost" aria-label={tab === 'weekly' ? '上一周' : '上一天'} disabled={!dateValid} onClick={() => changeDate(shiftISO(date, tab === 'weekly' ? -7 : -1))}><ChevronLeft size={16} aria-hidden /></Button>
             <Input type="date" aria-label={tab === 'weekly' ? '选择周一至周日的任一天' : '每日发行日期'} value={date} invalid={!dateValid} onChange={(event) => changeDate(event.target.value)} />
-            <Tooltip content={!dateValid ? '请先选择有效日期' : undefined}>
-              <Button type="button" size="sm" variant="ghost" aria-label={tab === 'weekly' ? '下一周' : '下一天'} disabled={!dateValid} onClick={() => changeDate(shiftISO(date, tab === 'weekly' ? 7 : 1))}><ChevronRight size={16} aria-hidden /></Button>
-            </Tooltip>
+            <Button type="button" size="sm" variant="ghost" aria-label={tab === 'weekly' ? '下一周' : '下一天'} disabled={!dateValid} onClick={() => changeDate(shiftISO(date, tab === 'weekly' ? 7 : 1))}><ChevronRight size={16} aria-hidden /></Button>
             <Button type="button" size="sm" variant="ghost" onClick={() => changeDate(todayISO())}>{tab === 'weekly' ? '本周' : '今天'}</Button>
             {dateValid && <span className="text-xs tabular-nums text-fg2">{tab === 'weekly' ? `${formatDay(range.start)} — ${formatDay(range.last)}` : formatDay(date)}</span>}
             {tab === 'weekly' && <div className="flex flex-wrap items-center gap-2">
@@ -382,12 +368,8 @@ function Pagination({ total, page, pageSize, loading, onPage, onPageSize }: {
   return <Card className="flex flex-wrap items-center justify-end gap-3 p-3 text-xs text-fg2">
     <span className="mr-auto tabular-nums" role="status">共 {total} 条 · 第 {page} / {pages} 页</span>
     <Picker label="每页条数" value={String(pageSize)} onValueChange={(next) => onPageSize(Number(next))} options={[24, 48, 100].map((size) => ({ value: String(size), label: `${size} 条 / 页` }))} />
-    <Tooltip content={page <= 1 ? '已是第一页' : loading ? '正在查询' : undefined}>
-      <Button type="button" size="sm" variant="ghost" className="text-sm" disabled={loading || page <= 1} aria-label="上一页" onClick={() => onPage(page - 1)}><ChevronLeft size={16} aria-hidden />上一页</Button>
-    </Tooltip>
-    <Tooltip content={page >= pages ? '已是最后一页' : loading ? '正在查询' : undefined}>
-      <Button type="button" size="sm" variant="ghost" className="text-sm" disabled={loading || page >= pages} aria-label="下一页" onClick={() => onPage(page + 1)}>下一页<ChevronRight size={16} aria-hidden /></Button>
-    </Tooltip>
+    <Button type="button" size="sm" variant="ghost" className="text-sm" disabled={loading || page <= 1} aria-label="上一页" onClick={() => onPage(page - 1)}><ChevronLeft size={16} aria-hidden />上一页</Button>
+    <Button type="button" size="sm" variant="ghost" className="text-sm" disabled={loading || page >= pages} aria-label="下一页" onClick={() => onPage(page + 1)}>下一页<ChevronRight size={16} aria-hidden /></Button>
   </Card>;
 }
 

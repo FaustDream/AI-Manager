@@ -100,17 +100,29 @@ pub fn spawn_scheduler(
                 });
             }
 
-            // 睡到最近一条规则的下次执行时刻；最长 30 分钟兜底，防止时钟跳变漏事件
-            let wait_ms = next_at
-                .map(|next| (next - now).num_milliseconds())
-                .unwrap_or(30 * 60 * 1000)
-                .clamp(5_000, 30 * 60 * 1000) as u64;
+            // 睡到最近一条规则的下次执行时刻。
+            //
+            // 上下界都是防死循环的硬约束：下限 5 秒，规则写错（或时钟回拨）导致
+            // 「永远 due」时，循环也只会每 5 秒醒一次，不会把平台接口打成空转；
+            // 上限 30 分钟兜底，防止时钟跳变漏事件。
+            let wait_ms = next_wait_ms(next_at, now);
             tokio::select! {
                 _ = tokio::time::sleep(std::time::Duration::from_millis(wait_ms)) => {},
                 _ = crate::app::schedule::changed() => {},
             }
         }
     });
+}
+
+/// 两次判定之间的等待毫秒数：睡到最近的下次执行时刻，夹在 5 秒到 30 分钟之间。
+fn next_wait_ms(
+    next_at: Option<chrono::DateTime<chrono::Local>>,
+    now: chrono::DateTime<chrono::Local>,
+) -> u64 {
+    next_at
+        .map(|next| (next - now).num_milliseconds())
+        .unwrap_or(30 * 60 * 1000)
+        .clamp(5_000, 30 * 60 * 1000) as u64
 }
 
 /// 执行一条定时任务的动作本体：返回 (是否成功, 结果文案)，**不写日志**。
@@ -570,4 +582,31 @@ pub fn spawn_catalog_hot_sync(catalog: Arc<crate::app::catalog::Service>) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{Local, TimeZone};
+
+    /// 调度循环的等待必须被夹住：永远 due 的规则最多 5 秒醒一次，
+    /// 没有下次时刻时最多睡 30 分钟——两条都是打破死循环的硬约束。
+    #[test]
+    fn scheduler_wait_is_clamped_on_both_ends() {
+        let now = Local.with_ymd_and_hms(2026, 12, 3, 8, 0, 0).unwrap();
+        assert_eq!(next_wait_ms(Some(now), now), 5_000, "过期时刻不能空转");
+        assert_eq!(
+            next_wait_ms(Some(now - chrono::Duration::minutes(5)), now),
+            5_000
+        );
+        assert_eq!(next_wait_ms(None, now), 30 * 60 * 1000);
+        assert_eq!(
+            next_wait_ms(Some(now + chrono::Duration::hours(5)), now),
+            30 * 60 * 1000
+        );
+        assert_eq!(
+            next_wait_ms(Some(now + chrono::Duration::seconds(90)), now),
+            90_000
+        );
+    }
 }

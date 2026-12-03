@@ -1,15 +1,16 @@
 // 设置中心：通用（主题/桌面通知）、维护（定时任务/空间/回收站）与日志。
 // 日志页收在这里做二级标签；capabilities/logs 只提供内容，不再占一级导航。
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { confirmAction } from '@/components/ui/confirm';
 import { queryCmd, runCmd, useBusy } from '@/lib/cmd';
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
-import { CalendarClock, Info, ScrollText, SlidersHorizontal, Wrench, type LucideIcon } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Info, SlidersHorizontal, Wrench, type LucideIcon } from 'lucide-react';
 import { capabilities } from '@/app/router';
 import { usePageToggles } from '@/lib/ui-state';
-import { onSettingsTab, takeSettingsTab } from '@/lib/nav';
 
-import { fmtSize, fmtTime } from '@/lib/format';
+import { navigate } from '@/lib/nav';
+import { fmtSize } from '@/lib/format';
+import { featurePlatform } from '@/lib/features';
 import { numOr } from '@/lib/num';
 import { Button } from '@/components/ui/button';
 import { Section } from '@/components/ui/card';
@@ -30,8 +31,9 @@ import {
 import { AboutPane } from './about';
 import { AppearancePane } from './appearance';
 
-const LogsPage = lazy(() => import('@/capabilities/logs/page'));
 import type {
+  AccountView,
+  ActivityOverview,
   AppConfig,
   CapabilityMatrix,
   HealthReport,
@@ -41,24 +43,15 @@ import type {
   SelfcheckReport,
   SpaceEntry,
   SpaceReport,
+  TaskBoard,
 } from '@/lib/types';
 
-// 设置页分五个标签页，按「要不要动手」排序：需要用户操作的放前面，只需查看的放后面。
-//   常规 / 自动任务 / 维护 = 改设置、管任务、清回收站；
-//   日志 / 关于 = 看执行流水、跑网络自检与版本更新，从排障到查看逐层收尾。
-type TabKey = 'general' | 'schedule' | 'maintenance' | 'logs' | 'about';
+// 设置页只留三块：常规（外观 / 页面入口 / 通知）、维护（空间 / 回收站）、
+// 关于（自检 / 已知限制 / 版本）。自动任务、账号配置与日志都已是一级页面。
+type TabKey = 'general' | 'maintenance' | 'about';
 
 export default function SettingsPage() {
   const [tab, setTab] = useState<TabKey>('general');
-  // 跨页「查看接口日志」等入口只说要 logs；一次性标记覆盖设置页尚未挂载的情况，
-  // 事件覆盖已经停在设置页的情况——两条路径都落到这里，不散到调用方。
-  useEffect(() => {
-    const open = (next: string) => {
-      if (next === 'logs') setTab('logs');
-    };
-    open(takeSettingsTab() ?? '');
-    return onSettingsTab(open);
-  }, []);
   return (
     <div className="stagger flex flex-col gap-5">
       <TabBar tab={tab} onChange={setTab} />
@@ -70,22 +63,17 @@ export default function SettingsPage() {
           <ConfigPane />
         </>
       )}
-      {tab === 'schedule' && <ScheduleCard />}
       {tab === 'maintenance' && (
         <>
           <ArchiveEntryPane />
+          <Section title="本地服务" note="常驻进程不占一级导航格子">
+            <Button variant="soft" size="sm" onClick={() => navigate('model-api')}>
+              打开接口反代
+            </Button>
+          </Section>
           <RuntimePane />
           <MaintenancePane />
         </>
-      )}
-      {tab === 'logs' && (
-        // 日志页自己是 h-full + 内部滚动：给它一个明确高度，滚动留在日志列表里，
-        // 而不是把整个设置页拉长、让「回到底部」滚走上面的标签栏。
-        <div className="h-[calc(100vh-190px)] min-h-[420px]">
-          <Suspense fallback={<SkeletonBlock rows={8} />}>
-            <LogsPage />
-          </Suspense>
-        </div>
       )}
       {tab === 'about' && (
         <>
@@ -102,9 +90,7 @@ export default function SettingsPage() {
 function TabBar({ tab, onChange }: { tab: TabKey; onChange: (t: TabKey) => void }) {
   const tabs: { key: TabKey; label: string; icon: LucideIcon }[] = [
     { key: 'general', label: '常规', icon: SlidersHorizontal },
-    { key: 'schedule', label: '自动任务', icon: CalendarClock },
     { key: 'maintenance', label: '维护', icon: Wrench },
-    { key: 'logs', label: '日志', icon: ScrollText },
     { key: 'about', label: '关于', icon: Info },
   ];
   return (
@@ -200,26 +186,24 @@ function GeneralPane() {
           </p>
           {perm === 'granted' && (
             <p className="mt-1 pl-[26px] text-xs">
-              <Tooltip content="授权后立即验证能不能真弹出来">
-                <button
-                  type="button"
-                  className="cursor-pointer text-accent underline-offset-2 hover:underline"
-                  onClick={() => {
-                    const sent = notifyTest();
-                    if (!notifyOn) {
-                      toast('先打开上面的开关，再来试发（权限已允许，开关还没开）');
-                      return;
-                    }
-                    toast(
-                      sent
-                        ? '已发出测试通知：没看到请检查 Windows 通知中心是否把浏览器静音了'
-                        : '测试通知没有发出去：确认系统通知没被关闭',
-                    );
-                  }}
-                >
-                  发一条测试通知
-                </button>
-              </Tooltip>
+              <button
+                type="button"
+                className="cursor-pointer text-accent underline-offset-2 hover:underline"
+                onClick={() => {
+                  const sent = notifyTest();
+                  if (!notifyOn) {
+                    toast('先打开上面的开关，再来试发（权限已允许，开关还没开）');
+                    return;
+                  }
+                  toast(
+                    sent
+                      ? '已发出测试通知：没看到请检查 Windows 通知中心是否把浏览器静音了'
+                      : '测试通知没有发出去：确认系统通知没被关闭',
+                  );
+                }}
+              >
+                发一条测试通知
+              </button>
             </p>
           )}
         </div>
@@ -253,10 +237,9 @@ function PageSwitchPane() {
               checked={!hidden.has(cap.manifest.id)}
               onCheckedChange={(next) => setEnabled(cap.manifest.id, next)}
               label={cap.manifest.title}
-              hint={cap.manifest.note}
             />
             <span className="truncate font-medium">{cap.manifest.title}</span>
-            <span className="shrink-0 text-xs text-muted">{cap.manifest.group}</span>
+            <span className="shrink-0 text-xs text-muted">{cap.manifest.note}</span>
           </label>
         ))}
       </div>
@@ -285,125 +268,12 @@ function ConfigPane() {
   const patch = (change: Partial<AppConfig>) => setDraft({ ...draft, ...change });
 
   return (
-    <Section
-      title="配置"
-      note={
-        <Hint content="并发实际执行收敛到 1-6，间隔上限 60 秒，越界值保存时按此修正">
-          data\config.toml
-        </Hint>
-      }
-    >
-      <div className="grid gap-4 md:grid-cols-2">
-        <div>
-          <label className="flex items-center gap-4 text-sm">
-            <Hint
-              className="w-28 shrink-0 text-muted"
-              content="同时跑几个账号的签到。调大更快，但同一平台短时间请求过多更容易被限流；网络差或常失败时调回 1-2。"
-            >
-              签到并发
-            </Hint>
-            <Picker
-              label="签到并发"
-              value={String(draft.checkin.max_concurrent)}
-              onValueChange={(next) =>
-                patch({ checkin: { ...draft.checkin, max_concurrent: numOr(next, 3) } })
-              }
-              options={[1, 2, 3, 4, 5, 6].map((n) => ({ value: String(n), label: `${n} 个` }))}
-            />
-          </label>
-        </div>
-        <div>
-          <label className="flex items-center gap-4 text-sm">
-            <Hint
-              className="w-28 shrink-0 text-muted"
-              content="两个账号之间等多久再发下一个。调大更稳、更不容易被限流，代价是一轮签到更慢；0 = 不等待。"
-            >
-              账号间隔
-            </Hint>
-            <Picker
-              label="账号间隔"
-              value={String(draft.checkin.gap_ms)}
-              onValueChange={(next) =>
-                patch({ checkin: { ...draft.checkin, gap_ms: numOr(next, 0) } })
-              }
-              options={[0, 500, 1000, 2000, 5000].map((ms) => ({
-                value: String(ms),
-                label: ms === 0 ? '不间隔' : `${ms / 1000} 秒`,
-              }))}
-            />
-          </label>
-        </div>
-        <div>
-          <label className="flex items-center gap-4 text-sm">
-            <Hint
-              className="w-28 shrink-0 text-muted"
-              content="单次请求最多等多少秒。走代理或平台慢时调大，能少一些「超时」失败；调太小会把本来能成的请求判成失败。"
-            >
-              请求超时
-            </Hint>
-            <Input
-              type="number"
-              min={3}
-              max={120}
-              className="w-24"
-              value={draft.network.timeout_secs}
-              onChange={(e) => patch({ network: { ...draft.network, timeout_secs: numOr(e.target.value, 15) } })}
-            />
-            <span className="text-xs text-muted">秒（走代理调慢时可调大）</span>
-          </label>
-        </div>
-        <div>
-          <label className="flex items-center gap-4 text-sm">
-            <Hint
-              className="w-28 shrink-0 text-muted"
-              content="只读请求（查积分/查状态）失败后再试几次。调大能扛偶发抖动，但一轮耗时变长；写动作不重试，避免重复提交。"
-            >
-              GET 重试
-            </Hint>
-            <Picker
-              label="GET 重试"
-              value={String(draft.network.get_retry)}
-              onValueChange={(next) =>
-                patch({ network: { ...draft.network, get_retry: numOr(next, 1) } })
-              }
-              options={[0, 1, 2, 3].map((n) => ({ value: String(n), label: `${n} 次` }))}
-            />
-          </label>
-        </div>
-        {/* ZCode 领取、启动扫描属于后台循环，统一放到「自动任务 → 内置任务」里改 */}
-        <div>
-          <label className="flex items-center gap-4 text-sm">
-            <Hint
-              className="w-28 shrink-0 text-muted"
-              content="每个账号在详情页保留多少条旅行/活动记录。只影响显示与本机存储，不影响平台数据。"
-            >
-              旅行记录条数
-            </Hint>
-            <Input
-              type="number"
-              min={10}
-              max={500}
-              className="w-24"
-              value={draft.activity.travel_events_limit}
-              onChange={(e) => patch({ activity: { ...draft.activity, travel_events_limit: numOr(e.target.value, 50) } })}
-            />
-            <span className="text-xs text-muted">每账号保留（10-500）</span>
-          </label>
-        </div>
-        {/* 桌面时代的「关闭按钮 / 自启最小化」已随托盘退役：字段仍在配置里
-            （兼容旧 config.toml），但不再提供界面入口——浏览器形态没有窗口可关。 */}
-      </div>
-
+    <Section title="资料库配置" note="data\config.toml · 账号相关参数已移到「账号配置」">
       {/* 资料库采集的阈值都走这一份配置：改完保存即生效，不另写轮询。 */}
       <div className="mt-3 border-t border-line pt-3">
         <div className="mb-1 flex items-center gap-2 text-xs font-semibold text-fg2">
           资料库采集
-          <Hint
-            className="font-normal text-muted"
-            content="采集只读公开元数据；分页预算与间隔决定一轮多久、覆盖多深，不改变数据源本身的覆盖范围"
-          >
-            数值越界会在保存时按允许范围修正
-          </Hint>
+          <span className="font-normal text-muted">数值越界会在保存时按允许范围修正</span>
         </div>
         <div className="grid gap-3 md:grid-cols-2">
           <label className="flex items-center gap-3 text-sm">
@@ -411,25 +281,24 @@ function ConfigPane() {
               checked={draft.catalog.enabled}
               onCheckedChange={(checked) => patch({ catalog: { ...draft.catalog, enabled: checked } })}
               label="自动采集"
-              hint="关闭后不再自动采集；手动采集与已有资料不受影响"
             />
           </label>
           {([
-            ['同步间隔', 'sync_interval_min', '分钟', '两轮自动采集之间等多久；调大更省请求，调小更新更勤'],
-            ['热刷新间隔', 'hot_interval_min', '分钟', '最新更新热刷新多久跑一轮（只拉国内源最轻页面）；0 = 关闭热刷新'],
-            ['热刷新页预算', 'hot_max_pages', '页', '热刷新单源页数；小预算让 B站只拉时间线、其余源只拉首页/推荐页'],
-            ['全量检查', 'full_check_days', '天', '多久跑一次全量目录（含已完结作品）；日常增量只补近期更新'],
-            ['历史天数', 'history_days', '天', '没填日期时，采集从今天往前覆盖多少天'],
-            ['未来天数', 'future_days', '天', '没填日期时，采集向未来覆盖多少天'],
-            ['每轮分页预算', 'max_pages_per_job', '页', '一轮最多翻多少页；用完后保留游标，下次从断点继续'],
-            ['请求间隔', 'request_gap_ms', '毫秒', '两次请求之间等多久；调大更稳，调小更快但更容易被限流'],
-            ['单源超时', 'source_timeout_secs', '秒', '一个数据源一轮最多跑多久；超时保留已完成的分页'],
-            ['详情刷新', 'detail_interval_hours', '小时', 'Bangumi 等详情源多久补一次；太频繁只会重复请求'],
-            ['重试次数', 'retry_count', '次', '单次请求失败后的重试上限；只重试可安全重放的 GET'],
-            ['重试间隔', 'retry_delay_ms', '毫秒', '每次重试前等多久，按次数递增'],
-          ] as const).map(([label, key, unit, hint]) => (
+            ['同步间隔', 'sync_interval_min', '分钟'],
+            ['热刷新间隔', 'hot_interval_min', '分钟'],
+            ['热刷新页预算', 'hot_max_pages', '页'],
+            ['全量检查', 'full_check_days', '天'],
+            ['历史天数', 'history_days', '天'],
+            ['未来天数', 'future_days', '天'],
+            ['每轮分页预算', 'max_pages_per_job', '页'],
+            ['请求间隔', 'request_gap_ms', '毫秒'],
+            ['单源超时', 'source_timeout_secs', '秒'],
+            ['详情刷新', 'detail_interval_hours', '小时'],
+            ['重试次数', 'retry_count', '次'],
+            ['重试间隔', 'retry_delay_ms', '毫秒'],
+          ] as const).map(([label, key, unit]) => (
             <label key={key} className="flex items-center gap-3 text-sm">
-              <Hint className="w-28 shrink-0 text-muted" content={hint}>{label}</Hint>
+              <span className="w-28 shrink-0 text-muted">{label}</span>
               <Input
                 type="number"
                 min={1}
@@ -444,12 +313,7 @@ function ConfigPane() {
           ))}
         </div>
         <label className="mt-2 flex items-center gap-3 text-sm">
-          <Hint
-            className="w-28 shrink-0 text-muted"
-            content="只影响 TVmaze 的国家电视日历；逗号分隔的大写两位地区码"
-          >
-            关注国家
-          </Hint>
+          <span className="w-28 shrink-0 text-muted">关注国家</span>
           <Input
             className="min-w-0 flex-1"
             value={draft.catalog.countries.join(', ')}
@@ -468,49 +332,33 @@ function ConfigPane() {
         </label>
       </div>
 
-      {/* CodeBuddy 两个客户端的数据目录：默认装在各软件缺省位置，改了安装/配置目录才填。
-          留空 = 用缺省；决定账号详情里「切换 IDE / 切换插件」是否能点、写盘往哪写。 */}
-      <div className="mt-3 border-t border-line pt-3">
-        <div className="mb-1 text-xs font-semibold text-fg2">CodeBuddy 客户端目录（可选）</div>
-        <div className="grid gap-4 md:grid-cols-2">
-          <div>
-            <label className="flex items-center gap-4 text-sm">
-              <Hint
-                className="w-28 shrink-0 text-muted"
-                content={'CodeBuddy IDE 的数据目录（缺省 %APPDATA%\\CodeBuddy CN）。改了 user-data-dir / 安装目录才需要填，留空用缺省。'}
-              >
-                CodeBuddy IDE
-              </Hint>
-              <Input
-                className="min-w-0 flex-1"
-                value={draft.codebuddy.ide_dir}
-                placeholder="%APPDATA%\CodeBuddy CN"
-                onChange={(e) =>
-                  patch({ codebuddy: { ...draft.codebuddy, ide_dir: e.target.value } })
-                }
-              />
-            </label>
-          </div>
-          <div>
-            <label className="flex items-center gap-4 text-sm">
-              <Hint
-                className="w-28 shrink-0 text-muted"
-                content={'JetBrains 配置目录（缺省 %APPDATA%\\JetBrains，插件与 secret-storage.xml 所在）。改了 idea.config.path 才需要填，留空用缺省。'}
-              >
-                插件（IDEA）
-              </Hint>
-              <Input
-                className="min-w-0 flex-1"
-                value={draft.codebuddy.idea_dir}
-                placeholder="%APPDATA%\JetBrains"
-                onChange={(e) =>
-                  patch({ codebuddy: { ...draft.codebuddy, idea_dir: e.target.value } })
-                }
-              />
-            </label>
-          </div>
-        </div>
-      </div>
+      {/* 参数口径集中成可见说明，不再藏在悬停气泡里。 */}
+      <details className="mt-4 rounded-xl border border-line bg-bg/50 px-4 py-2.5 text-xs text-muted">
+        <summary className="cursor-pointer font-medium text-fg2">参数说明</summary>
+        <dl className="mt-3 grid gap-x-8 gap-y-2 md:grid-cols-2">
+          {[
+            ['自动采集', '关闭后不再自动采集；手动采集与已有资料不受影响。'],
+            ['同步间隔', '两轮自动采集之间等多久；调大更省请求，调小更新更勤。'],
+            ['热刷新间隔', '最新更新热刷新多久跑一轮；0 = 关闭热刷新。'],
+            ['热刷新页预算', '热刷新单源页数；小预算让 B站只拉时间线、其余源只拉首页/推荐页。'],
+            ['全量检查', '多久跑一次全量目录（含已完结作品）；日常增量只补近期更新。'],
+            ['历史天数', '没填日期时，采集从今天往前覆盖多少天。'],
+            ['未来天数', '没填日期时，采集向未来覆盖多少天。'],
+            ['每轮分页预算', '一轮最多翻多少页；用完后保留游标，下次从断点继续。'],
+            ['请求间隔', '两次请求之间等多久；调大更稳，调小更快但更容易被限流。'],
+            ['单源超时', '一个数据源一轮最多跑多久；超时保留已完成的分页。'],
+            ['详情刷新', 'Bangumi 等详情源多久补一次；太频繁只会重复请求。'],
+            ['重试次数', '单次请求失败后的重试上限；只重试可安全重放的 GET。'],
+            ['重试间隔', '每次重试前等多久，按次数递增。'],
+            ['关注国家', '只影响 TVmaze 的国家电视日历；逗号分隔的大写两位地区码。'],
+          ].map(([name, desc]) => (
+            <div key={name}>
+              <dt className="font-medium text-fg2">{name}</dt>
+              <dd className="mt-0.5 leading-relaxed">{desc}</dd>
+            </div>
+          ))}
+        </dl>
+      </details>
       <div className="mt-3 flex items-center gap-2">
         <Button
           size="sm"
@@ -524,16 +372,9 @@ function ConfigPane() {
               // 取不到就退回草稿——不能因为一次读取失败把保存整块打断。
               const latest = await queryCmd('config_get').catch(() => null);
               const base = latest ?? draft;
-              const merged = {
-                ...base,
-                checkin: draft.checkin,
-                network: draft.network,
-                catalog: draft.catalog,
-                codebuddy: draft.codebuddy,
-                activity: { ...base.activity, travel_events_limit: draft.activity.travel_events_limit },
-              };
+              const merged = { ...base, catalog: draft.catalog };
               if ((await runCmd('config_set', { config: merged })) === undefined) return;
-              toast('配置已保存并生效（同时写入 data/config.toml）');
+              toast('资料库配置已保存并生效（同时写入 data/config.toml）');
               await Promise.all([
                 qc.invalidateQueries({ queryKey: ['config'] }),
                 qc.invalidateQueries({ queryKey: ['platform-features'] }),
@@ -578,17 +419,16 @@ function LimitsPane() {
       ) : (
         <div className="flex flex-col gap-1">
           {limits.map((item) => (
-            <Tooltip
-              key={`${item.scope}-${item.title}`}
-              content={[item.detail, item.workaround && `怎么做：${item.workaround}`]
-                .filter(Boolean)
-                .join('\n')}
-            >
-              <div className="flex flex-wrap items-baseline gap-2 px-1 py-1.5">
+            <div key={`${item.scope}-${item.title}`} className="flex flex-col gap-0.5 px-1 py-1.5">
+              <div className="flex flex-wrap items-baseline gap-2">
                 <span className="rounded bg-hover px-1.5 text-xs text-fg2">{item.scope}</span>
                 <span className="text-sm">{item.title}</span>
               </div>
-            </Tooltip>
+              <p className="text-xs leading-relaxed text-muted">
+                {item.detail}
+                {item.workaround && ` 怎么做：${item.workaround}`}
+              </p>
+            </div>
           ))}
         </div>
       )}
@@ -631,9 +471,7 @@ function SelfcheckPane() {
               {report.proxy_enabled ? '系统代理已开启' : '系统代理未开启'}
             </Tag>
             {report.proxy_server && (
-              <Hint className="font-mono text-muted" content="WinINET ProxyServer">
-                {report.proxy_server}
-              </Hint>
+              <span className="font-mono text-muted">{report.proxy_server}</span>
             )}
             {!report.proxy_enabled && (
               <span className="text-muted">国际版直连必然超时——先开代理再测</span>
@@ -729,18 +567,17 @@ function RuntimePane() {
           <dt className="text-muted">平台</dt>
           <dd className="flex flex-wrap gap-1">
             {report.platforms.map((platform) => (
-              <Hint
+              <span
                 key={platform.platform}
                 className={
                   platform.failing > 0
                     ? 'rounded bg-bad/15 px-1 text-bad'
                     : 'rounded bg-hover px-1 text-fg2'
                 }
-                content={`最近成功：${fmtTime(platform.last_ok_at)} · 最近失败：${fmtTime(platform.last_fail_at)}`}
               >
                 {platform.label} {platform.accounts}
                 {platform.failing > 0 ? ` · 失败 ${platform.failing}` : ''}
-              </Hint>
+              </span>
             ))}
           </dd>
         </dl>
@@ -790,17 +627,15 @@ function ArchiveEntryPane() {
       title="已归档会话"
       note={archived.isLoading ? '统计中…' : total > 0 ? `已归档 ${total} 条` : undefined}
       actions={
-        <Tooltip content="归档只写本地标记、不删文件；可预览、取消归档或彻底删除。自动归档按最后活动时间计算，超过设定天数没动过的会话会被收进来。">
-          <Button
-            size="sm"
-            variant="soft"
-            onClick={() =>
-              window.dispatchEvent(new CustomEvent('aim:navigate', { detail: 'sessions-archive' }))
-            }
-          >
-            打开已归档会话
-          </Button>
-        </Tooltip>
+        <Button
+          size="sm"
+          variant="soft"
+          onClick={() =>
+            window.dispatchEvent(new CustomEvent('aim:navigate', { detail: 'sessions-archive' }))
+          }
+        >
+          打开已归档会话
+        </Button>
       }
     />
   );
@@ -819,20 +654,13 @@ function MaintenancePane() {
     <div className="flex min-w-0 flex-col gap-5">
       {/* 摘要行：批次明细与逐批删除收进对话框，设置页不再被回收站列表撑高 */}
       <Section
-        title={
-          <Hint
-            focusable={false}
-            content="移除平台技能时，原文件副本先进这里，确认没问题再清空。会话删除不进回收站——那条路径不可恢复，删除前会单独确认。"
-          >
-            平台技能回收站
-          </Hint>
-        }
+        title="平台技能回收站"
         note={
-          trash.isError
+          (trash.isError
             ? '读取失败'
             : (trash.data ?? []).length > 0
               ? `${(trash.data ?? []).length} 个批次 · 共 ${fmtSize((trash.data ?? []).reduce((sum, batch) => sum + batch.size, 0))}`
-              : '空的'
+              : '空的') + ' · 移除技能时副本先进这里，确认后再清空；会话删除不进回收站'
         }
         actions={
           (trash.data ?? []).length > 0 && (
@@ -950,14 +778,75 @@ function shortTs(ts: string | null): string {
   return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
-/** 定时任务：什么时候自动跑签到/积分，由用户定，不再写死在启动代码里。 */
-function ScheduleCard() {
+/**
+ * 定时任务：什么时候自动跑签到 / 积分 / 旅行，由用户定，不再写死在启动代码里。
+ * 页面主体已独立为「账号任务」一级页，这里只导出组件供它挂载。
+ */
+export function ScheduleCard() {
   const qc = useQueryClient();
   const { busy, run: runBusy } = useBusy();
   const list = useQuery<Schedule[]>({
     queryKey: ['schedules'],
     queryFn: () => queryCmd('schedule_list'),
   });
+
+  // 猫猫旅行的操作入口收在这里：每个能旅行的账号一个开关 + 地点，
+  // 打开即建立这个账号的旅行定时任务；领取 / 派出由任务的「立即执行」或定时触发完成。
+  // 详情弹窗只展示只读数据，不再画这些写操作。
+  const accounts = useQuery<AccountView[]>({
+    queryKey: ['accounts'],
+    queryFn: () => queryCmd('account_list'),
+  });
+  const travelAccounts = useMemo(
+    () =>
+      (accounts.data ?? []).filter(
+        (row) => row.has_secret && featurePlatform(row.platform, row.iid) === 'workbuddy',
+      ),
+    [accounts.data],
+  );
+  const overviews = useQueries({
+    queries: travelAccounts.map((row) => ({
+      queryKey: ['activity', row.iid],
+      queryFn: () => queryCmd('activity_overview', { iid: row.iid }),
+      staleTime: 30_000,
+      retry: false,
+    })),
+  });
+  const overviewOf = (iid: string): ActivityOverview | undefined =>
+    overviews[travelAccounts.findIndex((row) => row.iid === iid)]?.data;
+
+  const saveTravelPref = (row: AccountView, enabled: boolean, location: number | null) =>
+    runBusy(`travel-pref:${row.iid}`, async () => {
+      const saved = await runCmd('activity_pref_set', { iid: row.iid, enabled, location });
+      if (saved === undefined) return;
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['activity', row.iid] }),
+        qc.invalidateQueries({ queryKey: ['schedules'] }),
+        qc.invalidateQueries({ queryKey: ['account-task-effective'] }),
+      ]);
+      toast(
+        enabled
+          ? `「${row.name}」已参与自动旅行：定时任务会回来 → 领取 → 再派出`
+          : `「${row.name}」已退出自动旅行`,
+      );
+    });
+
+  // 动作清单来自任务注册表（经任务板下发），不再在页面里另写一份标签
+  const board = useQuery<TaskBoard>({
+    queryKey: ['account-task-board'],
+    queryFn: () => queryCmd('account_task_board'),
+    staleTime: 30_000,
+  });
+  const actionOptions = useMemo(
+    () => [
+      ...(board.data?.tasks ?? []).map((task) => ({
+        value: task.schedule_action as ScheduleAction,
+        label: task.schedule_label,
+      })),
+      { value: 'catalog_sync' as ScheduleAction, label: '资料库采集' },
+    ],
+    [board.data],
+  );
   const [action, setAction] = useState<ScheduleAction>('checkin_round');
   const [kind, setKind] = useState<RuleKind>('daily');
   const [name, setName] = useState('');
@@ -1075,27 +964,75 @@ function ScheduleCard() {
     <>
     <BuiltinCard />
     <Section
-      title={
-        <Hint
-          focusable={false}
-          content="同一任务不会叠着跑（上一轮没结束就跳过）；不同任务同时到点时并行，建议错开时刻。规则改完即时生效。猫猫旅行在到站后 5 分钟内自动领取并续派下一趟。"
-        >
-          定时任务
-        </Hint>
-      }
+      title="定时任务"
+      note="同一任务不会叠着跑；不同任务并行，建议错开时刻。规则改完即时生效。"
       actions={
-        <Tooltip content="云端校验凭据有效性并校正到期时间（不重扫客户端）">
-          <Button
-            size="sm"
-            loading={busy === 'status-now'}
-            disabled={!!busy}
-            onClick={refreshStatusNow}
-          >
-            立即刷新账号状态
-          </Button>
-        </Tooltip>
+        <Button
+          size="sm"
+          loading={busy === 'status-now'}
+          disabled={!!busy}
+          onClick={refreshStatusNow}
+        >
+          立即刷新账号状态
+        </Button>
       }
     >
+
+      {/* 猫猫旅行的写操作都收在自动任务里：详情只读，不再有派出 / 领取按钮 */}
+      {travelAccounts.length > 0 && (
+        <div className="mb-3 rounded-lg border border-line bg-card/60 px-3 py-2">
+          <div className="flex flex-wrap items-baseline gap-2">
+            <span className="text-sm font-medium">猫猫旅行</span>
+            <span className="text-xs text-muted">
+              打开开关即建立这个账号的旅行定时任务；领取与派出由下面任务的「立即执行」或定时触发完成
+            </span>
+          </div>
+          {travelAccounts.map((row) => {
+            const overview = overviewOf(row.iid);
+            const prefs = overview?.prefs;
+            const locations = overview?.config.locations ?? [];
+            return (
+              <div key={row.iid} className="flex flex-wrap items-center gap-2 py-1.5 text-sm">
+                <span className="w-40 shrink-0 truncate">{row.name}</span>
+                <Switch
+                  size="sm"
+                  checked={prefs?.enabled ?? false}
+                  disabled={!!busy || locations.length === 0}
+                  label={`「${row.name}」参与自动旅行`}
+                  hint={
+                    locations.length === 0
+                      ? '平台没有返回可去的地点，暂时无法开启自动旅行'
+                      : '打开后建立这个账号的旅行定时任务，到点自动回来 → 领取 → 再派出'
+                  }
+                  onCheckedChange={(next) =>
+                    void saveTravelPref(row, next, prefs?.location_id ?? locations[0]?.id ?? null)
+                  }
+                />
+                <span className="text-xs text-fg2">自动旅行</span>
+                {prefs?.enabled && locations.length > 0 && (
+                  <Picker
+                    label="旅行地点"
+                    value={prefs.location_id === null ? '' : String(prefs.location_id)}
+                    disabled={!!busy}
+                    className="max-w-[240px]"
+                    onValueChange={(next) =>
+                      void saveTravelPref(row, true, next ? Number(next) : null)
+                    }
+                    options={locations.map((location) => ({
+                      value: String(location.id),
+                      label: `${location.name}${
+                        location.duration_hours_min && location.duration_hours_max
+                          ? `（${location.duration_hours_min}-${location.duration_hours_max}h）`
+                          : ''
+                      }`,
+                    }))}
+                  />
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {list.isLoading && <SkeletonBlock rows={3} />}
       {(list.data ?? []).length === 0 && <p className="text-sm text-muted">还没有定时任务。</p>}
@@ -1105,15 +1042,11 @@ function ScheduleCard() {
           key={item.id}
           className="flex flex-wrap items-center gap-2 border-b border-line px-1 py-1.5 text-sm last:border-b-0"
         >
-          <Hint className="w-48 max-w-full truncate font-medium" content={item.name}>
-            {item.name}
-          </Hint>
+          <span className="w-48 max-w-full truncate font-medium">{item.name}</span>
           <span className="w-28 text-xs text-muted">{ruleText(item)}</span>
           <span className="w-24 text-xs text-muted">上次 {shortTs(item.last_run)}</span>
           {item.next_at && (
-            <Hint className="text-xs text-accent" content="平台给出的预计到站时刻 + 5 分钟领取冗余">
-              下次领取 ~ {shortTs(item.next_at)}
-            </Hint>
+            <span className="text-xs text-accent">下次领取 ~ {shortTs(item.next_at)}</span>
           )}
           <span className="flex-1" />
           <label className="flex cursor-pointer items-center gap-1 text-xs text-fg2">
@@ -1129,16 +1062,14 @@ function ScheduleCard() {
           <Button size="sm" disabled={!!busy} onClick={() => edit(item)}>
             编辑
           </Button>
-          <Tooltip content="按这条任务现在跑一次（记一条手动执行动作）">
-            <Button
-              size="sm"
-              loading={busy === `schedule-run:${item.id}`}
-              disabled={!!busy}
-              onClick={() => runNow(item)}
-            >
-              立即执行
-            </Button>
-          </Tooltip>
+          <Button
+            size="sm"
+            loading={busy === `schedule-run:${item.id}`}
+            disabled={!!busy}
+            onClick={() => runNow(item)}
+          >
+            立即执行
+          </Button>
           <Button
             size="sm"
             variant="danger"
@@ -1168,13 +1099,7 @@ function ScheduleCard() {
           value={action}
           disabled={!!editing}
           onValueChange={(next) => setAction(next as ScheduleAction)}
-          options={[
-            { value: 'checkin_round', label: '签到轮询' },
-            { value: 'credits_round', label: '积分刷新' },
-            { value: 'status_round', label: '账号状态刷新' },
-            { value: 'catalog_sync', label: '资料库采集' },
-            { value: 'travel_round', label: '猫猫旅行' },
-          ]}
+          options={actionOptions}
         />
         <Picker
           label="执行频率"
@@ -1188,28 +1113,27 @@ function ScheduleCard() {
         />
         {kind === 'daily' ? (
           // 原生时间控件：产出恒为 HH:mm，后端不再需要挡格式错误
-          <Tooltip content="每天触发的时刻">
-            <Input
-              className="w-28"
-              type="time"
-              aria-label="触发时刻"
-              value={at}
-              onChange={(e) => setAt(e.target.value)}
-            />
-          </Tooltip>
+          <Input
+            className="w-28"
+            type="time"
+            aria-label="触发时刻"
+            value={at}
+            onChange={(e) => setAt(e.target.value)}
+          />
         ) : (
           <>
-            <Tooltip content={unit === 'hour' ? '间隔小时数（1–168）' : '间隔分钟数（1–10080）'}>
-              <Input
-                className="w-20"
-                type="number"
-                aria-label="间隔数值"
-                min={1}
-                max={unit === 'hour' ? 168 : 10080}
-                value={every}
-                onChange={(e) => setEvery(e.target.value)}
-              />
-            </Tooltip>
+            <Input
+              className="w-20"
+              type="number"
+              aria-label="间隔数值"
+              min={1}
+              max={unit === 'hour' ? 168 : 10080}
+              value={every}
+              onChange={(e) => setEvery(e.target.value)}
+            />
+            <span className="text-xs text-muted">
+              {unit === 'hour' ? '小时（1–168）' : '分钟（1–10080）'}
+            </span>
             <Picker
               label="间隔单位"
               value={unit}
@@ -1262,24 +1186,17 @@ function BuiltinCard() {
       qc.setQueryData(['config'], next);
     });
 
-  const minuteInput = (
-    value: number,
-    onChange: (n: number) => void,
-    label: string,
-    title: string,
-  ) => (
-    <Tooltip content={title}>
-      <Input
-        type="number"
-        min={1}
-        max={1440}
-        className="w-20"
-        aria-label={label}
-        value={value}
-        disabled={!!busy || !data}
-        onChange={(e) => onChange(numOr(e.target.value, value))}
-      />
-    </Tooltip>
+  const minuteInput = (value: number, onChange: (n: number) => void, label: string) => (
+    <Input
+      type="number"
+      min={1}
+      max={1440}
+      className="w-20"
+      aria-label={label}
+      value={value}
+      disabled={!!busy || !data}
+      onChange={(e) => onChange(numOr(e.target.value, value))}
+    />
   );
 
   return (
@@ -1295,15 +1212,12 @@ function BuiltinCard() {
       {data && (
         <div className="flex flex-col gap-2 text-sm">
           <div className="flex flex-wrap items-center gap-3">
-            <Hint className="w-40 shrink-0 text-muted" content="本机会话索引多久增量扫一遍；改小能更快看到新会话">
-              会话扫描
-            </Hint>
+            <span className="w-40 shrink-0 text-muted">会话扫描</span>
             <span className="text-xs text-muted">每</span>
             {minuteInput(
               data.sessions.scan_interval_min,
               (n) => patch((c) => ({ ...c, sessions: { ...c.sessions, scan_interval_min: n } })),
               '会话扫描间隔',
-              '1-1440 分钟',
             )}
             <span className="text-xs text-muted">分钟</span>
           </div>
@@ -1314,7 +1228,6 @@ function BuiltinCard() {
               checked={data.activity.zcode_auto_claim}
               disabled={!!busy}
               label="ZCode 自动领取"
-              hint="开启后按间隔探测可领奖励；领取要过浏览器验证码"
               onCheckedChange={(next) =>
                 patch((c) => ({
                   ...c,
@@ -1327,7 +1240,6 @@ function BuiltinCard() {
               data.activity.zcode_claim_min,
               (n) => patch((c) => ({ ...c, activity: { ...c.activity, zcode_claim_min: n } })),
               'ZCode 领取间隔',
-              '1-1440 分钟',
             )}
             <span className="text-xs text-muted">分钟探测一轮</span>
           </div>
@@ -1338,7 +1250,6 @@ function BuiltinCard() {
               checked={data.accounts.scan_on_startup}
               disabled={!!busy}
               label="启动扫描客户端"
-              hint="启动时把本地客户端里的新账号捞进账号库；关掉则只从浏览器登录添加"
               onCheckedChange={(next) =>
                 patch((c) => ({
                   ...c,
@@ -1375,11 +1286,12 @@ function RefreshPolicyNote() {
 
   return (
     <div className="mt-3 px-3 py-2">
-      <Tooltip content="上面的间隔是上限：到点这一轮只查「距上次成功查询已超过平台最小间隔」的账号，没到点的直接跳过——这是正常的限速，不是失败。手动点账号中心的「签到 · 积分」不受限制。">
-        <p className="text-xs font-semibold">
-          各平台的自动刷新节奏
+      <div className="flex flex-col gap-0.5">
+        <p className="text-xs font-semibold">各平台的自动刷新节奏</p>
+        <p className="text-xs text-muted">
+          下面的间隔是上限；到点只查已超过平台最小间隔的账号，跳过是正常的限速。手动点「签到 · 积分」不受限制。
         </p>
-      </Tooltip>
+      </div>
       <ul className="mt-1.5 flex flex-col gap-1 text-xs">
         {slow.map((p) => (
           <li key={p.platform} className="flex flex-wrap gap-x-2">

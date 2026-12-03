@@ -270,11 +270,13 @@ const FEATURES: &[FeatureDef] = &[
     },
 ];
 
-struct PlatformDef {
-    key: &'static str,
-    label: &'static str,
+pub struct PlatformDef {
+    pub key: &'static str,
+    pub label: &'static str,
     /// 与 `FEATURES` 一一对应
-    cells: &'static [(Support, &'static str)],
+    pub cells: &'static [(Support, &'static str)],
+    /// 是否是账号与任务开关里的可选平台。CodeBuddy 系只是登录态接收方，不独立建号。
+    pub account_scope: bool,
 }
 
 const fn full(note: &'static str) -> (Support, &'static str) {
@@ -319,6 +321,7 @@ const PLATFORMS: &[PlatformDef] = &[
     PlatformDef {
         key: "workbuddy",
         label: "WorkBuddy 国内版",
+        account_scope: true,
         cells: &[
             full(""),
             full(""),
@@ -339,6 +342,7 @@ const PLATFORMS: &[PlatformDef] = &[
     PlatformDef {
         key: "workbuddy_intl",
         label: "WorkBuddy 国际版",
+        account_scope: true,
         cells: &[
             full(""),
             full(""),
@@ -359,6 +363,7 @@ const PLATFORMS: &[PlatformDef] = &[
     PlatformDef {
         key: "qoder",
         label: "Qoder CN",
+        account_scope: true,
         cells: &[
             full(""),
             full(""),
@@ -379,6 +384,7 @@ const PLATFORMS: &[PlatformDef] = &[
     PlatformDef {
         key: "qoder_intl",
         label: "Qoder 国际版",
+        account_scope: true,
         cells: &[
             full(""),
             full(""),
@@ -399,6 +405,7 @@ const PLATFORMS: &[PlatformDef] = &[
     PlatformDef {
         key: "zcode",
         label: "ZCode",
+        account_scope: true,
         cells: &[
             full(""),
             full(""),
@@ -419,6 +426,7 @@ const PLATFORMS: &[PlatformDef] = &[
     PlatformDef {
         key: "doubao",
         label: "豆包",
+        account_scope: true,
         cells: &[
             no("豆包登录走字节 SSO，没有可回调的授权码；改用「粘贴 Cookie」添加"),
             no("电脑版登录态在 Chromium 加密库里，格式随客户端版本变，不解析"),
@@ -441,6 +449,7 @@ const PLATFORMS: &[PlatformDef] = &[
     PlatformDef {
         key: "trae",
         label: "Trae",
+        account_scope: true,
         cells: &[
             no("登录态与设备绑定，本应用只读"),
             full(""),
@@ -461,6 +470,7 @@ const PLATFORMS: &[PlatformDef] = &[
     PlatformDef {
         key: "ima",
         label: "ima",
+        account_scope: true,
         cells: &[
             no("登录态只在 ima 客户端里，本应用不提供浏览器授权"),
             full(""),
@@ -481,6 +491,7 @@ const PLATFORMS: &[PlatformDef] = &[
     PlatformDef {
         key: "codebuddy",
         label: "CodeBuddy 系（IDE / 插件）",
+        account_scope: false,
         cells: &[
             no("与 WorkBuddy 同一账号体系，不单独登录"),
             no("登录态来自 WorkBuddy 档案"),
@@ -499,6 +510,46 @@ const PLATFORMS: &[PlatformDef] = &[
         ],
     },
 ];
+
+/// 能力矩阵的全部行（含只做接收方的 CodeBuddy 系）。
+pub fn platforms() -> impl Iterator<Item = &'static PlatformDef> {
+    PLATFORMS.iter()
+}
+
+/// 账号与任务页的展示顺序（能力矩阵自己的顺序不动，避免影响另一处界面）。
+pub const ACCOUNT_ORDER: &[&str] = &[
+    "workbuddy",
+    "workbuddy_intl",
+    "zcode",
+    "qoder",
+    "qoder_intl",
+    "trae",
+    "doubao",
+    "ima",
+];
+
+/// 能建账号、能摆自动任务开关的平台。任务板与功能矩阵共用这一份名单和顺序。
+pub fn account_platforms() -> impl Iterator<Item = &'static PlatformDef> {
+    ACCOUNT_ORDER
+        .iter()
+        .filter_map(|key| PLATFORMS.iter().find(|p| p.key == *key))
+}
+
+pub fn platform_label(platform: &str) -> Option<&'static str> {
+    PLATFORMS
+        .iter()
+        .find(|p| p.key == platform)
+        .map(|p| p.label)
+}
+
+/// 账号 iid → 平台键。WorkBuddy 两版共用前缀，靠 `@intl` 后缀区分。
+pub fn platform_of_iid(iid: &str) -> &str {
+    let platform = iid.split(':').next().unwrap_or("");
+    if platform == "workbuddy" && crate::app::accounts::is_intl_account(iid) {
+        return "workbuddy_intl";
+    }
+    platform
+}
 
 /// 查一格：某平台某功能到底有多大支持度（附带原因）。
 ///
@@ -562,6 +613,16 @@ pub fn matrix() -> CapabilityMatrix {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn account_platforms_are_unique_and_in_ui_order() {
+        let keys: Vec<&str> = account_platforms().map(|p| p.key).collect();
+        assert_eq!(keys, ACCOUNT_ORDER);
+        assert!(
+            !keys.contains(&"codebuddy"),
+            "CodeBuddy 系是接收方，不能作为账号平台出现"
+        );
+    }
 
     #[test]
     fn every_platform_row_covers_every_feature() {

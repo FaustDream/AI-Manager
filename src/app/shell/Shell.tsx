@@ -23,7 +23,7 @@ import { onIdle } from '@/lib/idle';
 import { CommandPalette, type PaletteItem } from './CommandPalette';
 import { MainDock } from './MainDock';
 import { useDesktopNotifications } from '@/lib/notify';
-import { focusSession, focusSettingsTab } from '@/lib/nav';
+import { focusSession } from '@/lib/nav';
 import type { Filter, Page, SessionRow } from '@/lib/types';
 import { hideSplash } from '@/lib/splash';
 import { loadFont, loadTheme } from '@/lib/theme';
@@ -49,14 +49,11 @@ const PAGE_MOTION = {
 } as const;
 const PAGE_Y = 6;
 
-/** 收进设置二级标签的页面：日志不占底部导航格子，跨页跳转发给设置页切标签。 */
-const SETTINGS_TAB_MODULE = new Set(['logs']);
-
 export function Shell() {
   const caps = useMemo(() => capabilities(), []);
   // 菜单顺序是显示偏好，落 localStorage；存档里没有的能力（新上线）补在末尾。
   // 排序后的清单同时供底部 dock、快捷键编号与命令面板使用，避免四处各排一套。
-  const [navOrder] = usePersistedOrder(NAV_ORDER_KEY);
+  const [navOrder, setNavOrder] = usePersistedOrder(NAV_ORDER_KEY);
   // 页面开关：用户在设置里关掉的页面不占导航位置；alwaysOn（设置页）永不隐藏。
   const [hiddenPages] = usePageToggles();
   // 导航只展示非 hidden 且未被关掉的能力；hidden 的仍可被 aim:navigate 打开
@@ -118,8 +115,7 @@ export function Shell() {
    */
   const go = useCallback(
     (id: string) => {
-      const target = SETTINGS_TAB_MODULE.has(id) ? 'settings' : id;
-      if (SETTINGS_TAB_MODULE.has(id)) focusSettingsTab('logs');
+      const target = id;
       latest.current = target;
       setActive(target);
       if (target === view) return;
@@ -147,12 +143,10 @@ export function Shell() {
   useEffect(() => {
     const onNavigate = (event: Event) => {
       const id = (event as CustomEvent<string>).detail;
-      // 目标落在设置的二级标签时，落点按设置页算：它才是真正要加载的 chunk。
-      const targetId = SETTINGS_TAB_MODULE.has(id) ? 'settings' : id;
-      const cap = caps.find((item) => item.manifest.id === targetId);
+      const cap = caps.find((item) => item.manifest.id === id);
       if (!cap) return;
       // 已关闭的页面不让跨页跳进去：跳进去也没有导航入口能再出来（设置页除外）
-      if (!cap.manifest.alwaysOn && hiddenPages.has(targetId)) {
+      if (!cap.manifest.alwaysOn && hiddenPages.has(id)) {
         toast('该功能已在设置中关闭，先到「设置 → 功能开关」打开');
         return;
       }
@@ -295,6 +289,8 @@ export function Shell() {
           activeId={current?.manifest.id ?? ''}
           onNavigate={go}
           onPalette={openPalette}
+          order={navOrder}
+          onOrderChange={setNavOrder}
         />
 
         <CommandPalette items={paletteItems} placeholder="搜索页面 / 动作 / 会话…（Esc 关闭）" />

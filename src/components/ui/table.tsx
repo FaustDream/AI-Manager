@@ -239,35 +239,33 @@ export function DataTable<R>({
                 }
               >
                 {col.sortValue ? (
-                  <Tooltip content="点击排序：升序 → 降序 → 取消">
-                    <button
-                      type="button"
-                      onClick={() => toggleSort(col.key)}
-                      className={cn(
-                        "inline-flex cursor-pointer items-center gap-1 rounded-sm transition-colors duration-[var(--dur-1)] hover:text-fg",
-                        dir && "text-accent",
-                      )}
-                      aria-label={`${typeof col.header === "string" ? col.header : col.key}：点击排序（升序 → 降序 → 取消）`}
-                    >
-                      {col.header}
-                      {dir === "asc" ? (
-                        <ChevronUp size={12} aria-hidden className="shrink-0" />
-                      ) : dir === "desc" ? (
-                        <ChevronDown
-                          size={12}
-                          aria-hidden
-                          className="shrink-0"
-                        />
-                      ) : (
-                        // 未排序也给一枚淡的双向箭头：否则用户看不出这列能点
-                        <ChevronsUpDown
-                          size={12}
-                          aria-hidden
-                          className="shrink-0 opacity-30"
-                        />
-                      )}
-                    </button>
-                  </Tooltip>
+                  <button
+                    type="button"
+                    onClick={() => toggleSort(col.key)}
+                    className={cn(
+                      "inline-flex cursor-pointer items-center gap-1 rounded-sm transition-colors duration-[var(--dur-1)] hover:text-fg",
+                      dir && "text-accent",
+                    )}
+                    aria-label={`${typeof col.header === "string" ? col.header : col.key}：点击排序（升序 → 降序 → 取消）`}
+                  >
+                    {col.header}
+                    {dir === "asc" ? (
+                      <ChevronUp size={12} aria-hidden className="shrink-0" />
+                    ) : dir === "desc" ? (
+                      <ChevronDown
+                        size={12}
+                        aria-hidden
+                        className="shrink-0"
+                      />
+                    ) : (
+                      // 未排序也给一枚淡的双向箭头：否则用户看不出这列能点
+                      <ChevronsUpDown
+                        size={12}
+                        aria-hidden
+                        className="shrink-0 opacity-30"
+                      />
+                    )}
+                  </button>
                 ) : (
                   col.header
                 )}

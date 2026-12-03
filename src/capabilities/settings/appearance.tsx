@@ -5,7 +5,6 @@
 import { useState } from 'react';
 import { cn } from '@/components/ui/button';
 import { Section } from '@/components/ui/card';
-import { Hint } from '@/components/ui';
 import { applyFont } from '@/lib/theme';
 import { loadFontChoice, saveFontChoice, type FontChoice } from '@/lib/ui-state';
 
@@ -15,11 +14,7 @@ export function AppearancePane() {
   return (
     <Section title="外观">
       <fieldset>
-        <legend className="mb-2 text-xs font-medium text-fg2">
-          <Hint content="正文、表格与说明文字一起放大；只影响本机显示，不写进运行配置" focusable={false}>
-            界面字号
-          </Hint>
-        </legend>
+        <legend className="mb-2 text-xs font-medium text-fg2">界面字号</legend>
         <div className="inline-flex flex-wrap items-center gap-1 rounded-full bg-bg/70 p-0.5">
           {(['standard', 'large'] as const).map((key) => (
             <label

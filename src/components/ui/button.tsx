@@ -19,8 +19,9 @@ export function cn(...inputs: ClassValue[]): string {
 //   2. **加载中不要再叠 `opacity-55`**。禁用态降透明度 + 文字再降一档 = 38%，
 //      浅色主题下几乎读不出来。加载中保持满色，只让文字淡一档；真正禁用才 55%。
 // ────────────────────────────────────────────────────────────────────────────
-import type { ButtonHTMLAttributes, ReactNode } from 'react';
+import type { ButtonHTMLAttributes, PointerEvent, ReactNode } from 'react';
 import { forwardRef } from 'react';
+import { trackSheen } from '@/lib/sheen';
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: 'default' | 'primary' | 'soft' | 'ghost' | 'danger';
@@ -35,7 +36,7 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 function Spinner({ small }: { small?: boolean }) {
   return (
     <svg
-      className={`${small ? 'h-2.5 w-2.5' : 'h-3 w-3'} shrink-0 animate-spin`}
+      className={`${small ? 'h-2.5 w-2.5' : 'h-3 w-3'} relative z-10 shrink-0 animate-spin`}
       viewBox="0 0 24 24"
       fill="none"
       aria-hidden
@@ -52,7 +53,16 @@ function Spinner({ small }: { small?: boolean }) {
 }
 
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
-  { className, variant = 'default', size = 'md', loading = false, children, disabled, ...props },
+  {
+    className,
+    variant = 'default',
+    size = 'md',
+    loading = false,
+    children,
+    disabled,
+    onPointerMove,
+    ...props
+  },
   forwarded,
 ) {
   const busy = loading || disabled;
@@ -70,8 +80,14 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       aria-busy={loading || undefined}
       data-variant={variant}
       disabled={busy}
+      onPointerMove={(event: PointerEvent<HTMLButtonElement>) => {
+        trackSheen(event.currentTarget, event);
+        onPointerMove?.(event);
+      }}
       className={cn(
         'relative inline-flex h-8 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full border border-line px-3 text-xs font-medium',
+        // 悬停流光按按钮份量分型：主按钮扫一道斜光，其余按钮跟随指针泛起柔光
+        variant === 'primary' ? 'sheen-sweep' : 'sheen-glow',
         // transform 一并进过渡：按下时 80ms 内下沉 1px，释放时回弹到 0（不加过冲）
         // transform 与 translate 一并进过渡：Tailwind v4 的位移类走的是 `translate`
         // 属性而不是 `transform`，只写 transform 的话悬停抬升会「啪」地跳过去
@@ -112,7 +128,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
           「图标 + 文字」会被拆成上下两行——按钮看着像一张小卡片。 */}
       <span
         className={cn(
-          'inline-flex items-center gap-1.5 transition-opacity duration-[var(--dur-1)]',
+          'relative z-10 inline-flex items-center gap-1.5 transition-opacity duration-[var(--dur-1)]',
           loading && 'opacity-70',
         )}
       >

@@ -417,7 +417,7 @@ impl Service {
                 };
             }
         };
-        let task_flags = accounts::taskflags::effective_all(&self.db).unwrap_or_default();
+        let task_flags = accounts::task_resolver::effective_all(&self.db).unwrap_or_default();
         let db = self.db.clone();
         let prefs = blocking(move || store::all(&db)).await.unwrap_or_default();
         let targets: Vec<AccountView> = accounts

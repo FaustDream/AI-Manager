@@ -4,8 +4,8 @@
 //!   - `taskflags` 按账号存「这个号关掉了哪些任务」，默认全开，只收窄；
 //!   - 本模块按平台存「这个平台的哪些任务开关存在、开着还是关着」，是平台级总闸。
 //!
-//! 生效口径 = 两层都开（`taskflags::effective_all`）。这样既保留了逐账号的旧交互，
-//! 又让平台级开关真的能停掉一整批账号的自动任务，而不是一个假开关。
+//! 生效口径由 `task_resolver` 统一裁决：平台总闸对账号级开关有否决权。
+//! 这样既保留逐账号的旧交互，又让平台级开关真的能停掉一整批账号，而不是假开关。
 //!
 //! 默认布局完全由能力表推导：平台支持的任务才生成开关，平台做不了的不给开关
 //! （`features::available` 是唯一判据）；某个任务如果**所有平台都不支持**，
@@ -26,56 +26,25 @@ const KV_KEY: &str = "account_task_board";
 /// 同版本内则严格按用户摆的位置渲染（不会把用户移走的开关又变回来）。
 pub const VERSION: u32 = 1;
 
-/// 一个可调度的任务。`feature` 指回能力表的列：支持度是「能不能自动跑」的唯一判据。
-pub struct TaskDef {
-    pub key: &'static str,
-    pub label: &'static str,
-    pub hint: &'static str,
-    pub feature: &'static str,
-}
-
-/// 顺序 = 默认布局里的开关顺序。
-pub const TASKS: &[TaskDef] = &[
-    TaskDef {
-        key: "checkin",
-        label: "签到",
-        hint: "每天定时跑一轮签到",
-        feature: "checkin",
-    },
-    TaskDef {
-        key: "credits",
-        label: "积分刷新",
-        hint: "按平台最小间隔刷新余额与配额",
-        feature: "credits",
-    },
-    TaskDef {
-        key: "travel",
-        label: "猫猫旅行",
-        hint: "自动派出与领取；还要在账号详情里打开自动旅行",
-        feature: "travel",
-    },
-    TaskDef {
-        key: "status",
-        label: "账号状态刷新",
-        hint: "云端校验凭据与校正到期时间",
-        feature: "cloud",
-    },
-];
+/// 任务定义不在本模块维护：任务板、账号开关、调度动作共用 `task_registry`。
+pub use crate::app::task_registry::{TaskDef, TASKS};
 
 fn task_def(key: &str) -> Option<&'static TaskDef> {
-    TASKS.iter().find(|task| task.key == key)
+    crate::app::task_registry::def(key)
 }
 
 /// 平台有没有这个任务（能力表判据）。未知平台一律 false：不认识的平台不该凭空多出开关。
 pub fn supports(platform: &str, task: &str) -> bool {
     match task_def(task) {
-        Some(def) => features::available(platform, def.feature),
+        Some(def) => features::available(platform, def.capability),
         None => false,
     }
 }
 
-/// 平台支持但这个任务默认要不要跑。能力表说「支持」就默认开——默认关等于新装就有任务不跑，
-/// 用户不会去翻这一页找原因；不支持的开关根本不会生成，所以不存在「默认开一个必然失败的开关」。
+/// 平台支持但这个任务默认要不要跑。**平台总闸缺省开**：它表达的是
+/// 「这个平台允许这类自动任务」，不表达「每个账号都参与」——账号级参与
+/// 由 `taskflags` 按任务缺省裁决（签到缺省不参与）。
+/// 如果这里也按任务缺省关，账号级打开就会被总闸否决，用户要开两处才生效。
 fn default_enabled(platform: &str, task: &str) -> bool {
     supports(platform, task)
 }
@@ -125,6 +94,13 @@ pub struct BoardTask {
     pub key: String,
     pub label: String,
     pub hint: String,
+    /// 账号没写过开关时这项任务默认参不参与（任务注册表是唯一真源）。
+    /// 页面置灰兜底与「还差一个前提」的格子都要照它画，不能自己猜「默认全开」。
+    pub default_enabled: bool,
+    /// 定时任务编辑器的动作键；设置页的清单从这里生成，不再另写一份
+    pub schedule_action: String,
+    /// 定时任务列表里的名字
+    pub schedule_label: String,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -168,17 +144,21 @@ pub struct TaskBoard {
 
 /// 默认布局：能力表支持的平台 × 任务。没有可跑任务的平台不生成分组——
 /// 一个只有组头、没有开关的分组只是噪音。
+fn default_items(platform: &str) -> Vec<StoredItem> {
+    TASKS
+        .iter()
+        .filter(|task| supports(platform, task.key))
+        .map(|task| StoredItem {
+            task: task.key.to_string(),
+            enabled: default_enabled(platform, task.key),
+        })
+        .collect()
+}
+
 pub fn default_board() -> StoredBoard {
     let groups = features::platforms()
         .filter_map(|(platform, _)| {
-            let items: Vec<StoredItem> = TASKS
-                .iter()
-                .filter(|task| supports(platform, task.key))
-                .map(|task| StoredItem {
-                    task: task.key.to_string(),
-                    enabled: default_enabled(platform, task.key),
-                })
-                .collect();
+            let items = default_items(platform);
             (!items.is_empty()).then(|| StoredGroup {
                 platform: platform.to_string(),
                 items,
@@ -211,6 +191,40 @@ fn sanitize(mut board: StoredBoard) -> StoredBoard {
         !group.items.is_empty()
     });
     board.version = VERSION;
+    board
+}
+
+/// 读旧布局时按新能力补齐：用户摆过的位置和已有选择都保留，新增开关按默认开追加。
+/// 同版本内绝不补——用户把开关拖走是明确的布局选择，不是数据丢失。
+fn read_board(raw: StoredBoard) -> StoredBoard {
+    let legacy = raw.version < VERSION;
+    let mut board = sanitize(raw);
+    if !legacy {
+        return board;
+    }
+    for (platform, _) in features::platforms() {
+        let defaults = default_items(platform);
+        if defaults.is_empty() {
+            continue;
+        }
+        match board
+            .groups
+            .iter_mut()
+            .find(|group| group.platform == platform)
+        {
+            Some(group) => {
+                for item in defaults {
+                    if !group.items.iter().any(|current| current.task == item.task) {
+                        group.items.push(item);
+                    }
+                }
+            }
+            None => board.groups.push(StoredGroup {
+                platform: platform.to_string(),
+                items: defaults,
+            }),
+        }
+    }
     board
 }
 
@@ -247,7 +261,7 @@ fn validate(board: &StoredBoard) -> Result<()> {
                 ));
             }
             if !supports(&group.platform, &item.task) {
-                let note = features::unavailable_note(&group.platform, task.feature);
+                let note = features::unavailable_note(&group.platform, task.capability);
                 return Err(AppError::new(
                     ErrorKind::Conflict,
                     if note.is_empty() {
@@ -282,7 +296,7 @@ fn parse(raw: &str) -> Result<StoredBoard> {
 /// 当前布局。没写过就是能力表推导出的默认布局。
 pub fn stored(db: &Db) -> Result<StoredBoard> {
     match db.kv_get(KV_KEY)? {
-        Some(raw) => Ok(sanitize(parse(&raw)?)),
+        Some(raw) => Ok(read_board(parse(&raw)?)),
         None => Ok(default_board()),
     }
 }
@@ -313,6 +327,9 @@ pub fn view(db: &Db) -> Result<TaskBoard> {
                 key: task.key.to_string(),
                 label: task.label.to_string(),
                 hint: task.hint.to_string(),
+                default_enabled: crate::app::task_registry::default_enabled(task.key),
+                schedule_action: task.schedule_action.to_string(),
+                schedule_label: task.schedule_label.to_string(),
             })
             .collect(),
         groups: board
@@ -450,6 +467,7 @@ mod tests {
     fn defaults_are_enabled_for_supported_tasks() {
         let (_dir, db) = db();
         let board = view(&db).unwrap();
+        // 平台总闸缺省开：平台能做的任务都允许跑；「哪个账号参与」是账号级的事
         assert!(board
             .groups
             .iter()
@@ -591,14 +609,44 @@ mod tests {
         });
         db.kv_set(KV_KEY, &raw.to_string()).unwrap();
         let board = view(&db).unwrap();
-        assert_eq!(board.groups.len(), 1);
-        let items: Vec<&str> = board.groups[0]
+        assert!(
+            !board.groups.iter().any(|g| g.platform == "unknown"),
+            "不认识的平台要清掉"
+        );
+        let group = group(&board, "workbuddy_intl");
+        let items: Vec<&str> = group.items.iter().map(|i| i.task.as_str()).collect();
+        assert_eq!(
+            items,
+            vec!["credits", "status"],
+            "不支持的签到、重复项与未知任务要清掉；新能力按默认补齐"
+        );
+        assert!(!group.items[0].enabled, "用户已有的选择不能被迁移覆盖");
+    }
+
+    #[test]
+    fn new_capability_is_added_to_saved_board_on_read() {
+        let (_dir, db) = db();
+        // 老布局只存了签到；新增能力后读取时应补齐，而不是等用户点「恢复默认」
+        let raw = serde_json::json!({
+            "version": 0,
+            "groups": [
+                {"platform": "workbuddy", "items": [{"task": "checkin", "enabled": false}]}
+            ]
+        });
+        db.kv_set(KV_KEY, &raw.to_string()).unwrap();
+
+        let board = view(&db).unwrap();
+        let items: Vec<&str> = group(&board, "workbuddy")
             .items
             .iter()
-            .map(|i| i.task.as_str())
+            .map(|item| item.task.as_str())
             .collect();
-        assert_eq!(items, vec!["credits"], "不支持的签到与重复项都要清掉");
-        assert!(!board.groups[0].items[0].enabled);
+
+        assert_eq!(items, vec!["checkin", "credits", "travel", "status"]);
+        assert!(
+            !group(&board, "workbuddy").items[0].enabled,
+            "补齐新开关不能改掉用户已有的选择"
+        );
     }
 
     #[test]

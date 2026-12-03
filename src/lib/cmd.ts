@@ -84,6 +84,7 @@ import type {
   CatalogFollowRow,
   StoredBoard,
   TaskBoard,
+  EffectiveTask,
   UpdateTokenOutcome,
 } from './types';
 
@@ -116,6 +117,7 @@ export interface CmdArgs {
   account_token_expiry: { iid: string };
   account_task_flags: { iid: string };
   account_task_flags_set: { iid: string; flags: Record<string, boolean> };
+  account_task_effective: void;
   account_task_board: void;
   account_task_board_set: { board: StoredBoard };
   account_task_board_reset: void;
@@ -303,6 +305,7 @@ export interface CmdReturn {
   account_token_expiry: number | null;
   account_task_flags: Record<string, boolean>;
   account_task_flags_set: void;
+  account_task_effective: Record<string, Record<string, EffectiveTask>>;
   account_task_board: TaskBoard;
   account_task_board_set: TaskBoard;
   account_task_board_reset: TaskBoard;
@@ -521,6 +524,7 @@ const CMD_LABELS: Record<string, string> = {
   account_token_expiry: '读取 Token 有效期',
   account_task_flags: '读取账号任务开关',
   account_task_flags_set: '保存账号任务开关',
+  account_task_effective: '读取账号任务生效状态',
   account_task_board: '读取平台任务开关',
   account_task_board_set: '保存平台任务开关',
   account_task_board_reset: '恢复默认任务开关',

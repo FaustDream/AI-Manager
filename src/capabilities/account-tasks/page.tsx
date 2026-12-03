@@ -1,27 +1,53 @@
-// 账号任务：平台级总闸（宏观）与账号级细调（微观）两层控制。
+// 账号任务：一张列表管完「平台总闸」与「按账号细调」，下面接定时任务与内置任务。
+// 账号运行参数（签到并发、超时、CodeBuddy 目录）已经搬到「账号配置」一级页。
 //
-// 平台级：按平台分组摆开关，拖动能换平台 / 调顺序；开关只对自动执行生效，
-// 用户当场点的手动操作始终可用（与账号总停用的语义一致）。
-// 账号级：沿用原来的逐账号开关，按平台分组，只显示这个平台真能跑的任务；
-// 平台总闸关掉时，账号级开关同步置灰并说明原因，避免「看着开、其实不跑」。
+// 旧版把同一件事拆成两块（平台开关板 + 按账号微调），用户得自己在脑子里把
+// 两处状态拼起来；「各平台功能」又是另一个维度（账号中心显示哪些入口），
+// 放在这里更像第三套开关。现在按「平台 → 账号」的层级摆成一列胶囊行：
 //
-// 两层都由后端判据驱动：能力表说平台做不到的任务不生成开关，所有平台都不支持的
-// 任务在默认布局里根本不存在——界面不会出现点了必然失败的开关。
+//   平台行   = 这个平台的整组总闸（对下面所有账号生效，是否决权），可折叠
+//   账号行   = 这个号自己的开关（只能在上面的总闸之内收窄），可勾选批量处理
+//   同一列   = 同一个任务，扫一列就知道「谁会跑、谁被谁拦住」
+//
+// 判据仍全部来自后端：能力表决定平台有哪些任务（不支持的列给置灰占位），
+// 生效解析器决定每个账号每个任务到底跑不跑（被谁拦下就置灰并说明原因）。
+// 页面不再自己算「平台 AND 账号」，也不缓存第二份布局。
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ChevronDown, ChevronRight, ExternalLink, Plus, RefreshCw, Search } from 'lucide-react';
 import { queryCmd, runCmd, useBusy } from '@/lib/cmd';
-import { Section } from '@/components/ui/card';
-import { Button, Hint, Switch } from '@/components/ui';
+import { Button, Checkbox, Switch } from '@/components/ui';
 import { cn } from '@/components/ui/button';
 import { confirmAction } from '@/components/ui/confirm';
 import { toast } from '@/components/ui/toast';
-import { featurePlatform } from '@/lib/features';
-import type { AccountView, StoredBoard, TaskBoard } from '@/lib/types';
-import { PlatformFeaturesPane } from './features-pane';
-import { moveGroup, moveGroupTo, moveTask, sameBoard, toStored, toggleTask } from './board';
-import { useBoardDrag, type BoardDrop } from './use-board-drag';
+import { navigate } from '@/lib/nav';
+import { groupAccounts } from '@/capabilities/account-center/platform-presentation';
+import type { AccountView, BoardTask, EffectiveTask, StoredBoard, TaskBoard } from '@/lib/types';
+import { ScheduleCard } from '@/capabilities/settings/page';
+import { PlatformFeaturesList } from './features-list';
+import { sameBoard, toggleTask, toStored } from './board';
 
 type Flags = Record<string, boolean>;
+type Filter = 'all' | 'disabled' | 'checkin-off';
+
+/**
+ * 列表里的一行：平台总闸行或账号行。
+ *
+ * 两者共用同一组列，平台行的任务格就是总闸——这样「总闸」和「账号开关」
+ * 天然对齐在同一列上，不必再用两块界面表达同一件事。
+ */
+type ListRow =
+  | {
+      kind: 'platform';
+      key: string;
+      platform: string;
+      label: string;
+      count: number;
+      dot: string;
+      tasks: number;
+      collapsed: boolean;
+    }
+  | { kind: 'account'; key: string; platform: string; row: AccountView; index: number };
 
 export default function AccountTasksPage() {
   const qc = useQueryClient();
@@ -34,53 +60,41 @@ export default function AccountTasksPage() {
     queryKey: ['account-task-board'],
     queryFn: () => queryCmd('account_task_board'),
   });
+  const effective = useQuery<Record<string, Record<string, EffectiveTask>>>({
+    queryKey: ['account-task-effective'],
+    queryFn: () => queryCmd('account_task_effective'),
+    staleTime: 30_000,
+  });
   const rows = accounts.data ?? [];
+  const tasks = board.data?.tasks ?? [];
 
-  // 拖拽期间的本地布局：松手即写盘，失败回退到后端已落盘的那一份，
-  // 界面不会停在一个「看起来保存成功、其实没写进去」的顺序上。
+  // 搜索 / 筛选 / 勾选 / 折叠都只是这一页的视图状态，不落盘。
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState<Filter>('all');
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+
+  // 写盘期间的本地布局：拨一下立刻变，写失败回退到后端已落盘的那一份，
+  // 界面不会停在一个「看起来保存成功、其实没写进去」的状态上。
   const [draft, setDraft] = useState<StoredBoard | null>(null);
   useEffect(() => {
     if (board.data) setDraft(toStored(board.data));
   }, [board.data]);
 
-  const taskOf = useMemo(() => {
-    const map = new Map<string, { label: string; hint: string }>();
-    for (const task of board.data?.tasks ?? []) {
-      map.set(task.key, { label: task.label, hint: task.hint });
-    }
-    return map;
-  }, [board.data]);
-
+  /** 平台实际能跑的任务：不支持的格子给置灰占位，不给可用开关。 */
   const support = useMemo(() => {
     const map: Record<string, readonly string[]> = {};
     for (const entry of board.data?.support ?? []) map[entry.task] = entry.platforms;
     return map;
   }, [board.data]);
 
-  const platformLabels = useMemo(() => {
-    const map: Record<string, string> = {};
-    for (const group of board.data?.groups ?? []) map[group.platform] = group.label;
-    for (const row of rows) map[featurePlatform(row.platform, row.iid)] ??= row.platform_label;
-    return map;
-  }, [board.data, rows]);
-
-  const taskLabels = useMemo(() => {
-    const map: Record<string, string> = {};
-    for (const [key, task] of taskOf) map[key] = task.label;
-    return map;
-  }, [taskOf]);
-
-  /** 平台总闸是否开着：布局里没有这个开关时按开处理（缺省不拦）。 */
+  /** 平台总闸是否开着：布局里没有这一格时按开处理（缺省不拦）。 */
   const gateOn = (platform: string, task: string) =>
     draft?.groups
       .find((group) => group.platform === platform)
       ?.items.find((item) => item.task === task)?.enabled ?? true;
 
-  /** 平台实际能跑的任务：账号级开关只画这些，避免出现点了必然失败的开关。 */
-  const tasksFor = (platform: string) =>
-    (board.data?.tasks ?? []).filter((task) => (support[task.key] ?? []).includes(platform));
-
-  // 连续点开关时不能靠 useBusy 排队：它在忙时会直接丢掉后来的动作，
+  // 连续拨开关时不能靠 useBusy 排队：它在忙时会直接丢掉后来的动作，
   // 界面已经拨过去了、盘上却没写。这里只保留「最新一份」，一次写盘完成后再补写。
   const savingRef = useRef(false);
   const pendingRef = useRef<StoredBoard | null>(null);
@@ -93,13 +107,12 @@ export default function AccountTasksPage() {
         pendingRef.current = null;
         const saved = await runCmd('account_task_board_set', { board: next });
         if (saved === undefined) {
-          // 写盘失败：回到后端已落盘的那一份，界面不停在一个没保存成功的顺序上
           pendingRef.current = null;
           setDraft(board.data ? toStored(board.data) : null);
           break;
         }
-        // 期间又改过就别覆盖查询缓存：那会把界面拉回上一份布局
         if (pendingRef.current === null) qc.setQueryData(['account-task-board'], saved);
+        await qc.invalidateQueries({ queryKey: ['account-task-effective'] });
       }
     } finally {
       savingRef.current = false;
@@ -113,61 +126,16 @@ export default function AccountTasksPage() {
     void flushBoard();
   };
 
-  const onToggleBoard = (platform: string, task: string, enabled: boolean) => {
+  const onToggleGate = (platform: string, task: string, enabled: boolean) => {
     if (!draft) return;
     persist(toggleTask(draft, platform, task, enabled), draft);
-  };
-
-  const onMoveTask = (platform: string, task: string, target: BoardDrop) => {
-    if (!draft) return;
-    const outcome = moveTask(draft, platform, task, target, { support, platformLabels, taskLabels });
-    if (!outcome.ok) {
-      toast(outcome.reason);
-      return;
-    }
-    if (outcome.removedGroups.length > 0) {
-      const names = outcome.removedGroups.map((key) => platformLabels[key] ?? key);
-      toast(`「${names.join('、')}」已没有开关，分组已隐藏`);
-    }
-    persist(outcome.board, draft);
-  };
-
-  const onMoveGroup = (platform: string, target: string, before: boolean) => {
-    if (!draft) return;
-    const next = moveGroupTo(draft, platform, target, before);
-    if (next) persist(next, draft);
-  };
-
-  const drag = useBoardDrag({ disabled: !!busy, onMoveTask, onMoveGroup });
-
-  const moveGroupBy = (platform: string, delta: number) => {
-    if (!draft) return;
-    const next = moveGroup(draft, platform, delta);
-    if (next) persist(next, draft);
-  };
-
-  /** 键盘微调：Alt+↑/↓ 在组内挪一个位置（拖拽的等价物）。 */
-  const moveTaskBy = (platform: string, task: string, delta: number) => {
-    if (!draft) return;
-    const group = draft.groups.find((entry) => entry.platform === platform);
-    if (!group) return;
-    const at = group.items.findIndex((item) => item.task === task);
-    const to = at + delta;
-    if (at < 0 || to < 0 || to >= group.items.length) return;
-    const target: BoardDrop = {
-      kind: 'item',
-      platform,
-      task: group.items[to].task,
-      before: delta < 0,
-    };
-    onMoveTask(platform, task, target);
   };
 
   const resetBoard = async () => {
     if (
       !(await confirmAction({
         title: '恢复默认任务开关',
-        message: '会按平台能力重新生成开关布局：你拖动过的分组顺序、开关归属与开关状态都会被重置。',
+        message: '会按平台能力重新生成开关：所有平台总闸与账号开关都回到「默认全开」。',
       }))
     )
       return;
@@ -176,7 +144,8 @@ export default function AccountTasksPage() {
       if (saved === undefined) return;
       qc.setQueryData(['account-task-board'], saved);
       setDraft(toStored(saved));
-      toast('已恢复默认任务开关布局');
+      await qc.invalidateQueries({ queryKey: ['account-task-effective'] });
+      toast('已恢复默认任务开关');
     });
   };
 
@@ -200,276 +169,383 @@ export default function AccountTasksPage() {
       const flags = flagsOf(row.iid);
       flags[task] = next;
       if ((await runCmd('account_task_flags_set', { iid: row.iid, flags })) === undefined) return;
-      await qc.invalidateQueries({ queryKey: ['account-task-flags', row.iid] });
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['account-task-flags', row.iid] }),
+        qc.invalidateQueries({ queryKey: ['account-task-effective'] }),
+      ]);
     });
 
   const toggleAll = (row: AccountView, next: boolean) =>
     runBusy(`enabled:${row.iid}`, async () => {
       if ((await runCmd('account_set_enabled', { iid: row.iid, enabled: next })) === undefined) return;
       toast(next ? `已启用「${row.name}」` : `已停用「${row.name}」`);
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: ['accounts'] }),
-        qc.invalidateQueries({ queryKey: ['detail'] }),
-      ]);
+      await invalidateAccountData();
     });
 
-  // 账号按平台分组：顺序跟平台开关板一致，板外的平台（如 CodeBuddy 系）排在最后
-  const accountGroups = useMemo(() => {
-    const order = new Map<string, number>();
-    (board.data?.groups ?? []).forEach((group, index) => order.set(group.platform, index));
-    const grouped = new Map<string, AccountView[]>();
-    for (const row of rows) {
-      const key = featurePlatform(row.platform, row.iid);
-      const list = grouped.get(key) ?? [];
-      list.push(row);
-      grouped.set(key, list);
-    }
-    return [...grouped.entries()]
-      .sort((a, b) => (order.get(a[0]) ?? 99) - (order.get(b[0]) ?? 99))
-      .map(([key, list]) => ({
-        key,
-        label: platformLabels[key] ?? list[0]?.platform_label ?? key,
-        rows: list,
-      }));
-  }, [rows, board.data, platformLabels]);
+  const invalidateAccountData = () =>
+    Promise.all([
+      qc.invalidateQueries({ queryKey: ['accounts'] }),
+      qc.invalidateQueries({ queryKey: ['detail'] }),
+      qc.invalidateQueries({ queryKey: ['account-task-effective'] }),
+    ]);
 
-  const groups = draft?.groups ?? [];
+  // ---- 账号级批量操作 ----
+  const batch = (action: 'enable' | 'disable' | 'checkin-on') => {
+    const iids = rows.filter((row) => selected.has(row.iid)).map((row) => row.iid);
+    if (iids.length === 0) return;
+    void runBusy(`batch:${action}`, async () => {
+      const results = await Promise.all(
+        iids.map((iid) =>
+          action === 'checkin-on'
+            ? runCmd('account_task_flags_set', { iid, flags: { ...flagsOf(iid), checkin: true } })
+            : runCmd('account_set_enabled', { iid, enabled: action === 'enable' }),
+        ),
+      );
+      if (results.some((result) => result === undefined)) return;
+      await invalidateAccountData();
+      setSelected(new Set());
+      const label = action === 'checkin-on' ? '已打开签到' : action === 'enable' ? '已启用' : '已停用';
+      toast(`${label} ${iids.length} 个账号`);
+    });
+  };
+
+  const refreshStatus = () =>
+    void runBusy('account-refresh', async () => {
+      const report = await runCmd('account_refresh_all');
+      if (report === undefined) return;
+      toast('账号状态已刷新');
+      await invalidateAccountData();
+    });
+
+  const openAccountCenter = (focus?: 'add' | string) => {
+    if (focus === 'add') sessionStorage.setItem('aim.accountAdd', '1');
+    else if (focus) sessionStorage.setItem('aim.focusAccount', focus);
+    navigate('account-center');
+  };
+
+  // ---- 视图：搜索 / 筛选 ----
+  const visible = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return groupAccounts(rows)
+      .map((group) => ({
+        ...group,
+        rows: group.rows.filter((row) => {
+          if (needle && !`${row.name} ${row.platform_label} ${row.iid}`.toLowerCase().includes(needle))
+            return false;
+          if (filter === 'disabled') return !row.enabled;
+          if (filter === 'checkin-off') return effective.data?.[row.iid]?.checkin?.enabled !== true;
+          return true;
+        }),
+      }))
+      .filter((group) => group.rows.length > 0);
+  }, [rows, query, filter, effective.data]);
+
+  const visibleIids = visible.flatMap((group) => group.rows.map((row) => row.iid));
+  const allChecked = visibleIids.length > 0 && visibleIids.every((iid) => selected.has(iid));
+  const toggleCheck = (iid: string, on: boolean) =>
+    setSelected((current) => {
+      const next = new Set(current);
+      if (on) next.add(iid);
+      else next.delete(iid);
+      return next;
+    });
+
+  const listRows = useMemo<ListRow[]>(
+    () =>
+      visible.flatMap((platform) => [
+        {
+          kind: 'platform' as const,
+          key: `g:${platform.key}`,
+          platform: platform.key,
+          label: platform.label,
+          count: platform.rows.length,
+          dot: platform.presentation.dot,
+          tasks: tasks.filter((task) => (support[task.key] ?? []).includes(platform.key)).length,
+          collapsed: collapsed.has(platform.key),
+        },
+        ...(collapsed.has(platform.key)
+          ? []
+          : platform.rows.map((row, index) => ({
+              kind: 'account' as const,
+              key: `a:${row.iid}`,
+              platform: platform.key,
+              row,
+              index: index + 1,
+            }))),
+      ]),
+    [visible, tasks, support, collapsed],
+  );
+
+  /**
+   * 一格开关：平台行画总闸，账号行画账号自己的开关。
+   *
+   * 平台还没有这项能力时画一个置灰的关而不是「—」：列始终是齐的，
+   * 用户能看到「这里将来会有签到」，能力表一放开，默认布局就把这一格补成真开关。
+   */
+  const switchCell = (task: BoardTask, item: ListRow) => {
+    const capable = (support[task.key] ?? []).includes(item.platform);
+    const label = item.kind === 'platform' ? item.label : item.row.name;
+    if (!capable) {
+      return (
+        <Switch
+          checked={false}
+          disabled
+          label={`${label}：${task.label}（平台暂不支持）`}
+          hint={`「${label}」还没有「${task.label}」这项能力；平台支持后这一格会自动变成可用的开关`}
+          size="sm"
+          onCheckedChange={() => {}}
+        />
+      );
+    }
+    if (item.kind === 'platform') {
+      return (
+        <Switch
+          checked={gateOn(item.platform, task.key)}
+          disabled={!!busy || !draft}
+          label={`${item.label}：${task.label}（整组总闸）`}
+          hint="整组总闸：关掉后这个平台的这项任务全部不跑"
+          size="sm"
+          onCheckedChange={(next) => onToggleGate(item.platform, task.key, next)}
+        />
+      );
+    }
+    const verdict = effective.data?.[item.row.iid]?.[task.key];
+    const flags = flagsOf(item.row.iid);
+    const gate = gateOn(item.platform, task.key);
+    // 账号自己的意图 = 这一格存的值，没存过就看任务注册表的默认值（签到默认不参与）。
+    const own = (flags[task.key] ?? task.default_enabled) && gate;
+    const blockedBy = verdict?.blocked_by ?? null;
+    const frozen = blockedBy === 'platform' || blockedBy === 'account';
+    // 任务前提（猫猫旅行还要在详情里打开自动旅行）不该把开关锁死：
+    // 锁死等于用户没法表达「我想跑」，开关还会显示成关，点了也没反应。
+    const checked = blockedBy === 'task_condition' ? own : (verdict?.enabled ?? own);
+    return (
+      <Switch
+        checked={checked}
+        disabled={!!busy || frozen}
+        label={`${item.row.name}：${task.label}`}
+        hint={blockedBy ? verdict?.reason : undefined}
+        size="sm"
+        onCheckedChange={(next) => void toggleTaskForAccount(item.row, task.key, next)}
+      />
+    );
+  };
+
+  // 列宽放在样式里而不是拼 Tailwind 类名：任务数量变化时不用改静态类。
+  const gridStyle = {
+    gridTemplateColumns: `32px 40px minmax(180px, 1fr) 84px repeat(${tasks.length}, 104px) 36px`,
+  };
+  const rowClass = 'grid items-center gap-2 px-3 py-2';
+  const loading = board.isLoading || accounts.isLoading;
+  const failed = board.isError;
 
   return (
-    <div className="flex flex-col gap-5">
-      <Section
-        title="平台任务开关"
-        note="按平台分组；拖动开关可换平台或调顺序，拖动组头调整平台顺序"
-        actions={
-          <Button
-            variant="ghost"
-            loading={busy === 'board-reset'}
-            disabled={!!busy}
-            onClick={() => void resetBoard()}
-            title="按平台能力重新生成默认开关布局"
-          >
-            恢复默认
-          </Button>
-        }
-      >
-        {board.isLoading ? (
-          <p className="py-6 text-center text-xs text-muted">正在读取任务开关…</p>
-        ) : board.isError ? (
-          <p className="py-6 text-center text-xs text-bad">
-            读取任务开关失败：重启后端后再试（新增命令需要后端同步更新）
-          </p>
-        ) : groups.length === 0 ? (
-          <div className="flex flex-col items-center gap-3 py-8 text-center">
-            <p className="text-sm text-fg2">所有平台都没有可配置的任务开关</p>
-            <p className="max-w-md text-xs text-muted">
-              开关由平台能力表生成：平台做不了的任务不会给开关。如果你刚把开关都移走了，
-              点「恢复默认」可以按能力表重新生成。
-            </p>
-            <Button variant="soft" onClick={() => void resetBoard()}>
-              恢复默认
-            </Button>
-          </div>
-        ) : (
-          <div className="flex flex-col gap-3">
-            {groups.map((group) => {
-              const isGroupDrop = drag.drop?.kind === 'group' && drag.drop.platform === group.platform;
-              return (
-                <div
-                  key={group.platform}
-                  data-board-group={group.platform}
-                  className={cn(
-                    'rounded-xl border border-line bg-bg/60 p-3 transition-colors duration-[var(--dur-1)]',
-                    isGroupDrop && 'border-accent/40 bg-accent-soft/40',
-                    drag.draggingGroup === group.platform && 'opacity-50',
-                  )}
-                >
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-1 pb-2">
+    <div className="flex flex-col gap-3">
+    <div className="rounded-[20px] border border-line bg-card p-4 shadow-card">
+      {/* 顶部工具条：账号相关操作收敛在这里，不铺解释文字 */}
+      <div className="flex flex-wrap items-center gap-2 pb-3">
+        <h2 className="mr-1 text-md font-semibold tracking-tight text-fg">账号任务</h2>
+        <label className="flex h-8 min-w-[190px] items-center gap-2 rounded-full border border-line bg-bg px-3">
+          <Search size={13} className="shrink-0 text-muted" aria-hidden />
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="搜索账号 / 平台"
+            aria-label="搜索账号或平台"
+            className="h-full min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-muted/70"
+          />
+        </label>
+        <div className="flex items-center gap-0.5 rounded-full bg-hover/60 p-0.5">
+          {([
+            ['all', '全部'],
+            ['disabled', '已停用'],
+            ['checkin-off', '签到未开'],
+          ] as const).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setFilter(key)}
+              aria-pressed={filter === key}
+              className={cn(
+                'rounded-full px-2.5 py-1 text-[11px] transition-colors duration-[var(--dur-1)]',
+                filter === key ? 'bg-card text-fg shadow-card' : 'text-muted hover:text-fg',
+              )}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <span className="flex-1" />
+        <Button variant="soft" size="sm" disabled={!!busy} onClick={() => openAccountCenter('add')}>
+          <Plus size={13} aria-hidden /> 添加账号
+        </Button>
+        <Button variant="ghost" size="sm" loading={busy === 'account-refresh'} disabled={!!busy} onClick={refreshStatus}>
+          <RefreshCw size={13} aria-hidden /> 刷新状态
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={!!busy}
+          onClick={() =>
+            document.getElementById('account-task-schedule')?.scrollIntoView({ behavior: 'smooth' })
+          }
+        >
+          定时任务
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          loading={busy === 'board-reset'}
+          disabled={!!busy}
+          onClick={() => void resetBoard()}
+        >
+          恢复默认
+        </Button>
+      </div>
+
+      {/* 勾选后出现批量动作，避免常驻一排用不到的按钮 */}
+      {selected.size > 0 && (
+        <div className="mb-2 flex flex-wrap items-center gap-2 rounded-xl bg-accent-soft/40 px-3 py-2 text-xs">
+          <span className="font-medium text-fg">已选 {selected.size} 个账号</span>
+          <span className="flex-1" />
+          <Button variant="soft" size="sm" disabled={!!busy} onClick={() => batch('enable')}>批量启用</Button>
+          <Button variant="soft" size="sm" disabled={!!busy} onClick={() => batch('disable')}>批量停用</Button>
+          <Button variant="soft" size="sm" disabled={!!busy} onClick={() => batch('checkin-on')}>批量打开签到</Button>
+          <Button variant="ghost" size="sm" disabled={!!busy} onClick={() => setSelected(new Set())}>取消选择</Button>
+        </div>
+      )}
+
+      {failed ? (
+        <p className="py-8 text-center text-xs text-bad">
+          读取账号配置失败：重启后端后再试（新增命令需要后端同步更新）
+        </p>
+      ) : loading ? (
+        <p className="py-8 text-center text-xs text-muted">正在读取账号配置…</p>
+      ) : rows.length === 0 ? (
+        <p className="py-8 text-center text-xs text-muted">还没有账号，先到账号中心添加</p>
+      ) : visible.length === 0 ? (
+        <p className="py-8 text-center text-xs text-muted">没有符合条件的账号</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <div className="min-w-[860px]">
+            {/* 表头：小字、宽字距，只给列定位，不重复说明 */}
+            <div className={cn(rowClass, 'pb-2 text-[10px] font-medium tracking-wider text-muted')} style={gridStyle}>
+              <Checkbox
+                checked={allChecked}
+                aria-label="全选当前列表的账号"
+                onChange={(event) =>
+                  setSelected(
+                    event.target.checked
+                      ? new Set(visibleIids)
+                      : new Set([...selected].filter((iid) => !visibleIids.includes(iid))),
+                  )
+                }
+              />
+              <span>#</span>
+              <span>平台 / 账号</span>
+              <span>启停</span>
+              {tasks.map((task) => <span key={task.key}>{task.label}</span>)}
+              <span />
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              {listRows.map((item) =>
+                item.kind === 'platform' ? (
+                  <div
+                    key={item.key}
+                    className={cn(rowClass, 'mt-2 rounded-xl bg-accent-soft/30 first:mt-0')}
+                    style={gridStyle}
+                  >
+                    <span />
                     <button
                       type="button"
-                      className="cursor-grab select-none rounded-sm px-0.5 text-xs text-muted/50 transition-colors duration-[var(--dur-1)] hover:text-muted"
-                      style={{ touchAction: 'none' }}
-                      onPointerDown={(e) =>
-                        drag.startGroupDrag(e, group.platform, platformLabels[group.platform] ?? '')
+                      aria-label={`${item.collapsed ? '展开' : '收起'}「${item.label}」的账号`}
+                      aria-expanded={!item.collapsed}
+                      onClick={() =>
+                        setCollapsed((current) => {
+                          const next = new Set(current);
+                          if (next.has(item.platform)) next.delete(item.platform);
+                          else next.add(item.platform);
+                          return next;
+                        })
                       }
-                      onKeyDown={(e) => {
-                        if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
-                        e.preventDefault();
-                        moveGroupBy(group.platform, e.key === 'ArrowUp' ? -1 : 1);
-                      }}
-                      title="拖动调整平台顺序；键盘：Alt+↑ 上移 / Alt+↓ 下移"
-                      aria-label={`调整「${platformLabels[group.platform] ?? group.platform}」分组的位置`}
+                      className="rounded-sm text-muted transition-colors duration-[var(--dur-1)] hover:text-fg"
                     >
-                      ⠿
+                      {item.collapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
                     </button>
-                    <h3 className="text-md font-semibold tracking-tight text-fg">
-                      {platformLabels[group.platform] ?? group.platform}
-                    </h3>
-                    <span className="text-xs tabular-nums text-muted">{group.items.length} 个开关</span>
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className={cn('h-2 w-2 shrink-0 rounded-full', item.dot)} aria-hidden />
+                      <span className="truncate text-sm font-semibold text-fg">{item.label}</span>
+                      <span className="shrink-0 text-xs tabular-nums text-muted">{item.count} 个账号</span>
+                      <span className="shrink-0 rounded-full bg-hover px-1.5 py-0.5 text-[10px] leading-none text-muted">
+                        {item.tasks > 0 ? '总闸' : '无自动任务'}
+                      </span>
+                    </div>
+                    <span />
+                    {tasks.map((task) => (
+                      <div key={task.key}>{switchCell(task, item)}</div>
+                    ))}
+                    <span />
                   </div>
-                  <div className="flex flex-wrap gap-2">
-                    {group.items.map((item) => {
-                      const task = taskOf.get(item.task);
-                      const isDropHere =
-                        drag.drop?.kind === 'item' &&
-                        drag.drop.platform === group.platform &&
-                        drag.drop.task === item.task;
-                      const before = isDropHere && drag.drop?.kind === 'item' && drag.drop.before;
-                      return (
-                        <div
-                          key={item.task}
-                          data-task={item.task}
-                          data-board-platform={group.platform}
-                          className={cn(
-                            'flex min-w-[200px] max-w-[260px] flex-1 items-center gap-2 rounded-xl border border-line bg-card px-3 py-2 shadow-card transition-opacity duration-[var(--dur-1)]',
-                            drag.draggingTask === item.task && 'opacity-40',
-                          )}
-                          style={
-                            isDropHere
-                              ? {
-                                  boxShadow: before
-                                    ? 'inset 3px 0 0 var(--color-accent)'
-                                    : 'inset -3px 0 0 var(--color-accent)',
-                                }
-                              : undefined
-                          }
-                        >
-                          <button
-                            type="button"
-                            className="cursor-grab select-none rounded-sm px-0.5 text-xs text-muted/40 transition-colors duration-[var(--dur-1)] hover:text-muted"
-                            style={{ touchAction: 'none' }}
-                            onPointerDown={(e) =>
-                              drag.startTaskDrag(e, group.platform, item.task, task?.label ?? item.task)
-                            }
-                            onKeyDown={(e) => {
-                              if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
-                              e.preventDefault();
-                              moveTaskBy(group.platform, item.task, e.key === 'ArrowUp' ? -1 : 1);
-                            }}
-                            title="拖动换平台 / 调顺序；键盘：Alt+↑ 上移 / Alt+↓ 下移"
-                            aria-label={`调整「${task?.label ?? item.task}」开关：拖动，或按 Alt+↑ / Alt+↓`}
-                          >
-                            ⠿
-                          </button>
-                          <div className="min-w-0 flex-1">
-                            <div className="truncate text-sm font-medium">{task?.label ?? item.task}</div>
-                            <Hint content={task?.hint} focusable={false}>
-                              <span className="block truncate text-[11px] leading-tight text-muted">
-                                {item.enabled ? '自动执行中' : '已停用自动执行'}
-                              </span>
-                            </Hint>
-                          </div>
-                          <Switch
-                            checked={item.enabled}
-                            disabled={!!busy}
-                            label={`${platformLabels[group.platform] ?? group.platform}：${task?.label ?? item.task}`}
-                            hint={task?.hint}
-                            size="sm"
-                            onCheckedChange={(next) => onToggleBoard(group.platform, item.task, next)}
-                          />
-                        </div>
-                      );
-                    })}
+                ) : (
+                  <div
+                    key={item.key}
+                    className={cn(
+                      rowClass,
+                      'rounded-xl bg-bg transition-colors duration-[var(--dur-1)] hover:bg-hover/50',
+                    )}
+                    style={gridStyle}
+                  >
+                    <Checkbox
+                      checked={selected.has(item.row.iid)}
+                      aria-label={`选择「${item.row.name}」`}
+                      onChange={(event) => toggleCheck(item.row.iid, event.target.checked)}
+                    />
+                    <span className="text-xs tabular-nums text-muted/70">
+                      {String(item.index).padStart(2, '0')}
+                    </span>
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="truncate text-sm font-medium">{item.row.name}</span>
+                      {!item.row.enabled && (
+                        <span className="shrink-0 rounded-full bg-hover px-1.5 py-0.5 text-[10px] leading-none text-muted">
+                          已停用
+                        </span>
+                      )}
+                    </div>
+                    <Switch
+                      checked={item.row.enabled}
+                      disabled={!!busy}
+                      label={`${item.row.name}：总开关`}
+                      hint="关掉后这个账号的全部自动任务都不跑；手动操作不受影响"
+                      size="sm"
+                      onCheckedChange={(next) => void toggleAll(item.row, next)}
+                    />
+                    {tasks.map((task) => (
+                      <div key={task.key}>{switchCell(task, item)}</div>
+                    ))}
+                    <button
+                      type="button"
+                      aria-label={`查看「${item.row.name}」的账号详情`}
+                      title="查看账号详情"
+                      onClick={() => openAccountCenter(item.row.iid)}
+                      className="rounded-sm text-muted/60 transition-colors duration-[var(--dur-1)] hover:text-accent"
+                    >
+                      <ExternalLink size={13} />
+                    </button>
                   </div>
-                </div>
-              );
-            })}
-            <p className="px-1 text-xs text-muted">
-              只影响自动执行；平台做不了的任务不会出现在分组里，拖到不支持的平台会被拒绝并说明原因。
-            </p>
+                ),
+              )}
+            </div>
           </div>
-        )}
-      </Section>
-
-      <Section
-        title="按账号微调"
-        note="总停用管这个号的全部自动任务；逐项开关只停对应任务，手动操作不受影响"
-        flush
-      >
-        {accounts.isLoading ? (
-          <p className="px-4 py-6 text-center text-xs text-muted">正在读取账号…</p>
-        ) : rows.length === 0 ? (
-          <p className="px-4 py-6 text-center text-xs text-muted">还没有账号，先到账号中心添加</p>
-        ) : (
-          <div className="flex flex-col">
-            {accountGroups.map((group) => {
-              const platformTasks = tasksFor(group.key);
-              return (
-                <div key={group.key} data-account-group={group.key}>
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-line bg-hover/40 px-4 py-2">
-                    <h3 className="text-sm font-semibold text-fg">{group.label}</h3>
-                    <span className="text-xs tabular-nums text-muted">{group.rows.length} 个账号</span>
-                  </div>
-                  {group.rows.map((row) => {
-                    const flags = flagsOf(row.iid);
-                    return (
-                      <div
-                        key={row.iid}
-                        className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-line/60 px-4 py-2.5 text-sm last:border-b-0"
-                      >
-                        <div className="min-w-[160px] flex-1">
-                          <div className="truncate font-medium">{row.name}</div>
-                          <div className="truncate text-[11px] text-muted">{row.platform_label}</div>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-                          <div className="flex flex-col items-center gap-1">
-                            <Hint content="宏观开关：一次停掉这个账号的全部自动任务" focusable={false}>
-                              <span className="text-[11px] text-muted">总停用</span>
-                            </Hint>
-                            <Switch
-                              checked={row.enabled}
-                              disabled={!!busy}
-                              label={`${row.name}：总启用`}
-                              hint="关掉后这个账号的所有自动任务都停"
-                              size="sm"
-                              onCheckedChange={(next) => void toggleAll(row, next)}
-                            />
-                          </div>
-                          {platformTasks.map((task) => {
-                            const gate = gateOn(group.key, task.key);
-                            return (
-                              <div key={task.key} className="flex flex-col items-center gap-1">
-                                <Hint content={task.hint} focusable={false}>
-                                  <span
-                                    className={cn(
-                                      'whitespace-nowrap text-[11px]',
-                                      gate ? 'text-muted' : 'text-muted/60',
-                                    )}
-                                  >
-                                    {task.label}
-                                  </span>
-                                </Hint>
-                                <Switch
-                                  checked={flags[task.key] !== false && gate}
-                                  disabled={!!busy || !row.enabled || !gate}
-                                  label={`${row.name}：${task.label}`}
-                                  hint={
-                                    !gate
-                                      ? `「${group.label}」的平台任务开关已关闭，这个任务不会自动跑`
-                                      : task.hint
-                                  }
-                                  size="sm"
-                                  onCheckedChange={(next) =>
-                                    void toggleTaskForAccount(row, task.key, next)
-                                  }
-                                />
-                              </div>
-                            );
-                          })}
-                          {platformTasks.length === 0 && (
-                            <span className="text-[11px] text-muted">这个平台没有可自动执行的任务</span>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </Section>
-
-      <PlatformFeaturesPane />
+        </div>
+      )}
+    </div>
+    {/* 定时任务与内置任务：从设置里搬来，和上面的任务开关同属「账号任务」 */}
+    <div id="account-task-schedule" className="flex flex-col gap-3 scroll-mt-6">
+      <ScheduleCard />
+    </div>
+    {/* 平台功能入口：6 项显示开关，与自动任务不是一回事，但同属账号任务的配置面 */}
+    <PlatformFeaturesList />
     </div>
   );
 }

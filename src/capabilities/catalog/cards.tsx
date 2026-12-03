@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { ImageOff } from 'lucide-react';
 import { Card, Hint, Tag, cn } from '@/components/ui';
 import type { CatalogMedia, CatalogRelease } from '@/lib/types';
+import { trackSheen } from '@/lib/sheen';
 import { audienceRating, kindLabel, listOrUnknown, regionsLabel, sourceLabel, statusLabel, statusTone } from './helpers';
 
 export function Poster({ src, title, className }: { src: string | null; title: string; className?: string }) {
@@ -56,10 +57,11 @@ export function MediaCard({ media, release, onOpen }: { media: CatalogMedia; rel
   return (
     <Card
       hover
-      className="flex min-w-0 cursor-pointer flex-col gap-3 p-3"
+      className="relative flex min-w-0 cursor-pointer flex-col gap-3 p-3 sheen-glow"
       role="button"
       tabIndex={0}
       aria-label={`查看 ${media.title} 元数据`}
+      onPointerMove={(event) => trackSheen(event.currentTarget, event)}
       onClick={() => onOpen(media.key)}
       onKeyDown={(event) => {
         if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onOpen(media.key); }

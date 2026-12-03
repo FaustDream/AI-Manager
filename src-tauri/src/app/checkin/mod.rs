@@ -443,12 +443,9 @@ impl Service {
                     }
                 };
 
-                // ② 签到：只在「有玩法 + 开关开 + 今天没签 + 这一发凭据是好的」时提交
-                let feature_on = crate::app::features::enabled(
-                    crate::app::features::platform_of_iid(&iid),
-                    crate::app::features::CHECKIN,
-                );
-                let verdict = if !requires || !feature_on {
+                // ② 签到：只在「有玩法 + 今天没签 + 这一发凭据是好的」时提交。
+                // 「显示签到」是入口可见性，不拦手动动作；自动任务的开关由 task_resolver 裁决。
+                let verdict = if !requires {
                     CheckinSlot::NotApplicable
                 } else if snapshot.error.is_some() {
                     CheckinSlot::Deferred
@@ -724,7 +721,8 @@ impl Service {
             Err(_) => return (0, 0),
         };
         let now = self.clock.now().timestamp_millis();
-        let task_flags = crate::app::accounts::taskflags::effective_all(&self.db).unwrap_or_default();
+        let task_flags =
+            crate::app::accounts::task_resolver::effective_all(&self.db).unwrap_or_default();
         let mut iids = Vec::new();
         for account in accounts.into_iter().filter(|a| {
             a.has_secret
@@ -1271,7 +1269,11 @@ impl Service {
             }
         };
         round.scanned = accounts.len();
-        let task_flags = crate::app::accounts::taskflags::effective_all(&self.db).unwrap_or_default();
+        let task_flags =
+            crate::app::accounts::task_resolver::effective_all(&self.db).unwrap_or_default();
+        // 签到按需参与：只跑「账号级打开了签到」的号。解析不到结论时按缺省（关）处理——
+        // 宁可这一轮少签一个，也不要把整个账号库都送进平台接口。
+        let checkin_default = crate::app::task_registry::default_enabled("checkin");
         let targets: Vec<AccountView> = accounts
             .into_iter()
             .filter(|a| {
@@ -1282,7 +1284,7 @@ impl Service {
                         .get(&a.iid)
                         .and_then(|row| row.get("checkin"))
                         .copied()
-                        .unwrap_or(true)
+                        .unwrap_or(checkin_default)
             })
             .collect();
 

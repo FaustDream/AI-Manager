@@ -56,13 +56,18 @@ pub enum ScheduleAction {
 }
 
 impl ScheduleAction {
+    /// 四个账号任务从注册表取文案，只有资料库采集是本模块独有的动作。
     pub fn label(self) -> &'static str {
+        crate::app::task_registry::action_label(self.as_str()).unwrap_or("未知任务")
+    }
+
+    pub fn as_str(self) -> &'static str {
         match self {
-            Self::CheckinRound => "签到轮询",
-            Self::CreditsRound => "积分刷新",
-            Self::TravelRound => "猫猫旅行",
-            Self::StatusRound => "账号状态刷新",
-            Self::CatalogSync => "资料库采集",
+            Self::CheckinRound => "checkin_round",
+            Self::CreditsRound => "credits_round",
+            Self::TravelRound => "travel_round",
+            Self::StatusRound => "status_round",
+            Self::CatalogSync => "catalog_sync",
         }
     }
 }
@@ -399,15 +404,21 @@ fn is_seeded_credits_task(task: &Schedule) -> bool {
 
 /// 每天刷新一次账号状态：云端校验凭据 + 校正到期时间。
 ///
-/// 与签到错开（08:30 vs 09:00）：两者都要读账号库，挤在同一分钟只是白排一次队列。
+/// 时刻来自 `config.toml [schedule] status_at`（缺省与签到错开：08:30 vs 09:00）：
+/// 两者都要读账号库，挤在同一分钟只是白排一次队列。
 fn status_task() -> Schedule {
+    let at = config_at(
+        &crate::app::config::get().schedule.status_at,
+        "09:00",
+        "status_at",
+    );
     Schedule {
         id: "status-daily".into(),
         name: "每日状态刷新".into(),
         action: ScheduleAction::StatusRound,
         account_iid: None,
         kind: RuleKind::Daily,
-        at: Some("09:00".into()),
+        at: Some(at),
         hours: None,
         minutes: None,
         enabled: true,
@@ -418,6 +429,7 @@ fn status_task() -> Schedule {
 }
 
 /// 资料库采集：间隔沿用配置里的初始值，之后由用户在这条任务上改。
+/// 唯一配置源仍是 `catalog.sync_interval_min`，不在 schedule 段再抄一份。
 fn catalog_task() -> Schedule {
     let minutes = crate::app::config::get()
         .catalog
@@ -436,13 +448,12 @@ fn catalog_task() -> Schedule {
         last_run: None,
         next_at: None,
         // 锚点回拨一个间隔：首次读取就到期，保留原先「启动后先跑一轮」的行为。
-        created_at: Some(
-            (Local::now() - Duration::minutes(i64::from(minutes))).to_rfc3339(),
-        ),
+        created_at: Some((Local::now() - Duration::minutes(i64::from(minutes))).to_rfc3339()),
     }
 }
 
-fn travel_task(iid: &str, name: &str, now: DateTime<Local>) -> Schedule {    Schedule {
+fn travel_task(iid: &str, name: &str, now: DateTime<Local>) -> Schedule {
+    Schedule {
         id: format!("travel-account:{iid}"),
         name: format!("猫猫旅行 · {name}"),
         action: ScheduleAction::TravelRound,
@@ -482,32 +493,50 @@ pub fn sync_travel_prefs(
     Ok(saved)
 }
 
-/// 默认两条：每天 08:30 签到、每天 09:00 刷新账号状态。
+/// 配置里的时刻必须是 `HH:mm`：写错了回落并留一条日志，
+/// 不让一个笔误把整份默认任务弄坏（缺一条任务比整个调度停摆好排查）。
+fn config_at(value: &str, fallback: &str, field: &str) -> String {
+    let text = value.trim();
+    if NaiveTime::parse_from_str(text, "%H:%M").is_ok() {
+        return text.to_string();
+    }
+    crate::app::log::log(
+        crate::app::log::Level::Warn,
+        "schedule",
+        format!("配置 schedule.{field} 不是 HH:mm（{text}），已回落为 {fallback}"),
+    );
+    fallback.to_string()
+}
+
+/// 默认种子：时刻与开关全部来自 `config.toml [schedule]`，代码里不再写死 08:30。
+///
+/// 「每日签到」的默认值沿用升级前写死在 `desktop/mod.rs` 的行为——用户不该因为一次
+/// 升级就「签到突然不跑了」；「每天」带补跑语义，升级后首次启动仍会补跑一轮。
 ///
 /// 积分不设默认任务：只有在进入账号中心时查一次余额，避免后台每隔几分钟
 /// 对所有账号重复打平台接口；想自动刷的用户可以在设置里自己加「积分刷新」。
-///
-/// 签到的默认值沿用升级前写死在 `desktop/mod.rs` 的行为——用户不该因为一次
-/// 升级就「签到突然不跑了」；「每天」带补跑语义，升级后首次启动仍会补跑一轮。
 fn seed() -> Vec<Schedule> {
-    vec![
-        Schedule {
+    let config = crate::app::config::get().schedule;
+    let mut list = Vec::new();
+    if config.checkin_enabled {
+        list.push(Schedule {
             id: "checkin-daily".into(),
             name: "每日签到".into(),
             action: ScheduleAction::CheckinRound,
             account_iid: None,
             created_at: None,
             kind: RuleKind::Daily,
-            at: Some("08:30".into()),
+            at: Some(config_at(&config.checkin_at, "08:30", "checkin_at")),
             hours: None,
             minutes: None,
             enabled: true,
             last_run: None,
             next_at: None,
-        },
-        status_task(),
-        catalog_task(),
-    ]
+        });
+    }
+    list.push(status_task());
+    list.push(catalog_task());
+    list
 }
 
 fn save_all(db: &Db, list: &[Schedule]) -> Result<()> {
@@ -1328,9 +1357,17 @@ mod tests {
         assert!(again.iter().any(|s| s.id == "credits-hourly"));
     }
 
+    /// 配置写错不该把默认任务整体弄坏：非法时刻回落到内置值。
     #[test]
-    fn store_roundtrip_and_seed() {
-        let dir = tempfile::TempDir::new().unwrap();
+    fn invalid_configured_time_falls_back() {
+        assert_eq!(config_at("07:05", "08:30", "checkin_at"), "07:05");
+        assert_eq!(config_at(" 07:05 ", "08:30", "checkin_at"), "07:05");
+        assert_eq!(config_at("25:99", "08:30", "checkin_at"), "08:30");
+        assert_eq!(config_at("", "09:00", "status_at"), "09:00");
+    }
+
+    #[test]
+    fn store_roundtrip_and_seed() {        let dir = tempfile::TempDir::new().unwrap();
         let db = Db::open_at(&dir.path().join("app.db")).unwrap();
         // 第一次读：写入默认种子（每日签到 + 每日状态刷新 + 资料库采集），不再默认刷积分
         let seeded = list(&db).unwrap();

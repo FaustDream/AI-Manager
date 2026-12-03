@@ -12,7 +12,7 @@ import { Dialog } from '@/components/ui/dialog';
 import { Drawer } from '@/components/ui/drawer';
 import { Field, Input, Textarea } from '@/components/ui/form';
 import { Checkbox } from '@/components/ui/form';
-import { Hint, Picker, Switch } from '@/components/ui';
+import { Picker, Switch } from '@/components/ui';
 import { toast } from '@/components/ui/toast';
 import { queryCmd, runCmd } from '@/lib/cmd';
 import type { DidaItem, DidaProject, DidaTask, DidaTaskInput } from '@/lib/types';
@@ -312,7 +312,6 @@ export function TaskEditor({
             checked={allDay}
             onCheckedChange={setAllDay}
             label="全天任务"
-            hint="开启后只保存日期，时刻归零"
           />
         </div>
 
@@ -362,9 +361,7 @@ export function TaskEditor({
                   key={item.key}
                   className="flex items-center gap-2 border-b border-line px-2.5 py-1.5 last:border-b-0"
                 >
-                  <Hint content="顺序即保存后的排序" focusable={false}>
-                    <GripVertical size={13} aria-hidden className="shrink-0 text-muted" />
-                  </Hint>
+                  <GripVertical size={13} aria-hidden className="shrink-0 text-muted" />
                   <Checkbox
                     checked={item.status === 1}
                     aria-label={`标记「${item.title || `第 ${index + 1} 项`}」完成`}

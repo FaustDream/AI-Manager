@@ -37,5 +37,6 @@ pub mod schedule;
 pub mod secret;
 pub mod selfcheck;
 pub mod sessions;
+pub mod task_registry;
 pub mod timeutil;
 pub mod update;

@@ -495,8 +495,8 @@ tr.switch-flash > td {
   );
   background-size: 300% 100%;
   filter: blur(11px);
-  opacity: 0.62;
-  animation: dock-aurora 9s linear infinite;
+  opacity: 0.34;
+  animation: dock-aurora 16s linear infinite;
 }
 @keyframes dock-aurora {
   0% { background-position: 0% 50%; }
@@ -506,18 +506,26 @@ tr.switch-flash > td {
 .module-dock-item {
   width: 38px;
   height: 38px;
+  position: relative;
   border-radius: 50%;
   border: 1px solid rgb(16 24 40 / 0.055);
   background: rgb(255 255 255 / 0.42);
   color: #888f9a;
   display: grid;
   place-items: center;
-  cursor: pointer;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+  /* 让位 / 放大 / 回落都走同一条 transform 过渡，拖完松手不会有跳帧 */
   transition:
     background-color var(--dur-1) var(--ease-out),
     border-color var(--dur-1) var(--ease-out),
     color var(--dur-1) var(--ease-out),
-    transform var(--dur-1) var(--ease-out);
+    opacity var(--dur-1) var(--ease-out),
+    transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.module-dock-item:active {
+  cursor: grabbing;
 }
 .module-dock-item:hover {
   background: rgb(255 255 255 / 0.86);
@@ -526,10 +534,27 @@ tr.switch-flash > td {
 .module-dock-item[aria-current="page"] {
   background: rgb(255 255 255 / 0.98);
   color: var(--color-accent);
-  transform: scale(1.05);
   box-shadow:
     0 2px 9px rgb(16 24 40 / 0.07),
     0 0 14px color-mix(in oklab, var(--color-accent) 35%, transparent);
+}
+/* 原位留一个淡影：拖影跟着指针走，界面仍看得见「它原本在哪个位置」 */
+.module-dock-item-dragging {
+  opacity: 0.28;
+  background: rgb(255 255 255 / 0.2);
+}
+/* 拖影：固定在视口坐标，由 JS 写 transform；不接收指针事件才不会遮住落点判定 */
+.module-dock-ghost {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 60;
+  margin: -19px 0 0 -19px;
+  pointer-events: none;
+  background: rgb(255 255 255 / 0.98);
+  color: var(--color-accent);
+  box-shadow: 0 10px 26px rgb(16 24 40 / 0.22);
+  transition: none;
 }
 .module-dock-sep {
   width: 1px;
@@ -543,25 +568,18 @@ tr.switch-flash > td {
     gap: 3px;
     padding: 6px 8px;
   }
-  .module-dock > div {
-    gap: 3px;
-  }
   .module-dock-item {
     width: 32px;
     height: 32px;
-  }
-  .module-dock-sep {
-    height: 18px;
-    margin: 0 1px;
   }
 }
 
 /* 极光加强：更大范围、更高透明度、双相流动，肉眼能看出在走。 */
 .module-dock::before {
   background-size: 420% 100%;
-  filter: blur(13px);
-  opacity: 0.82;
-  animation: dock-aurora 4.5s linear infinite;
+  filter: blur(15px);
+  opacity: 0.42;
+  animation: dock-aurora 16s linear infinite;
 }
 .module-dock::after {
   content: "";
@@ -578,140 +596,119 @@ tr.switch-flash > td {
     color-mix(in oklab, var(--color-iris) 22%, transparent) 100%
   );
   background-size: 320% 100%;
-  filter: blur(7px);
-  animation: dock-aurora 7s linear infinite reverse;
+  filter: blur(9px);
+  opacity: 0.5;
   pointer-events: none;
 }
 
-/* 全站按钮流光：一道克制的高光从右上扫到左下，背景层绘制，不盖文字。
-   颜色由主色与白色派生；主按钮/危险按钮换成更明确的白光，禁用态不扫。 */
-button {
-  --button-sheen: color-mix(in oklab, white 80%, var(--color-accent));
+/* 悬停流光：三种形状各管一类元素，全部**只在指针进入时**出现，静置界面没有常驻动画。
+   1) sheen-sweep  主按钮：斜向扫光，一次完成；
+   2) sheen-glow   次级按钮 / 媒体卡 / Dock 图标：跟随指针的柔和光晕；
+   3) sheen-rise   账号卡：自下而上的一层淡光，和扫光、光晕都不重样。
+   坐标由 JS 写入 --sheen-x / --sheen-y（相对元素左上角），缺省居中。 */
+.sheen-sweep {
   background-image: linear-gradient(
     110deg,
-    transparent 32%,
-    var(--button-sheen) 48%,
-    transparent 64%
+    transparent 34%,
+    color-mix(in oklab, white 70%, var(--color-accent)) 48%,
+    transparent 62%
   );
   background-repeat: no-repeat;
   background-size: 240% 100%;
   background-position: 180% 0;
-  animation: button-shimmer 3.8s var(--ease-std) infinite;
 }
-button[data-variant="primary"],
-button[data-variant="danger"],
-button[data-variant="soft"] {
-  --button-sheen: rgb(255 255 255 / 0.5);
+.sheen-sweep:enabled:hover {
+  animation: sheen-sweep 900ms var(--ease-out) 1;
 }
-button:disabled {
-  animation: none;
-  background-image: none;
-}
-@keyframes button-shimmer {
-  0%,
-  46% {
-    background-position: 180% 0;
-  }
-  100% {
-    background-position: -80% 0;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  button {
-    animation: none;
-    background-image: none;
-  }
+@keyframes sheen-sweep {
+  0% { background-position: 180% 0; }
+  100% { background-position: -80% 0; }
 }
 
-/* 账号卡片 hover 流光：静置时完全没有装饰，鼠标进来才有一道光扫过并提亮边框。
-   用 ::after 画高光，不占布局、不挡点击（pointer-events:none）；颜色全部从令牌派生，
-   跟随主题自动变。重复触发靠重新挂 animation：hover 结束即停，不做常驻动画耗电。 */
-.account-card {
-  overflow: hidden;
-}
-.account-card::after {
+.sheen-glow::before {
   content: "";
   position: absolute;
   inset: 0;
-  z-index: 1;
-  pointer-events: none;
   border-radius: inherit;
+  pointer-events: none;
   opacity: 0;
-  background: linear-gradient(
-    105deg,
-    transparent 32%,
-    color-mix(in oklab, var(--color-accent) 10%, transparent) 45%,
-    color-mix(in oklab, var(--color-info) 14%, transparent) 50%,
-    color-mix(in oklab, var(--color-accent) 10%, transparent) 55%,
-    transparent 68%
+  background: radial-gradient(
+    150px circle at var(--sheen-x, 50%) var(--sheen-y, 50%),
+    color-mix(in oklab, var(--color-accent) 24%, transparent),
+    transparent 72%
   );
-  background-size: 240% 100%;
-  background-position: 170% 0;
+  transition: opacity 180ms var(--ease-out);
+}
+.sheen-glow:hover::before,
+.sheen-glow:focus-visible::before {
+  opacity: 1;
+}
+button[data-variant="danger"].sheen-glow::before {
+  background: radial-gradient(
+    150px circle at var(--sheen-x, 50%) var(--sheen-y, 50%),
+    color-mix(in oklab, var(--color-bad) 26%, transparent),
+    transparent 72%
+  );
+}
+
+.sheen-rise::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(14%);
+  background: linear-gradient(
+    to top,
+    color-mix(in oklab, var(--color-accent) 16%, transparent),
+    color-mix(in oklab, var(--color-info) 8%, transparent) 45%,
+    transparent 78%
+  );
+  transition: opacity 260ms var(--ease-out), transform 520ms var(--ease-out);
+}
+.sheen-rise:hover::after {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sheen-sweep,
+  .sheen-sweep:enabled:hover {
+    animation: none;
+    background-image: none;
+  }
+  .sheen-glow::before,
+  .sheen-rise::after {
+    transition: none;
+  }
+}
+
+/* 账号卡片不再扫光：列表是扫读区，移动的高光会抢走对数字与状态的注意力。
+   悬停只给边框与阴影的静态反馈，表达「这张卡可以点」。 */
+.account-card {
+  overflow: hidden;
 }
 .account-card:hover {
   border-color: var(--color-line-strong);
   box-shadow: var(--shadow-card-hover);
 }
-.account-card:hover::after {
-  opacity: 1;
-  animation: account-card-sheen 1100ms var(--ease-out) 1;
-}
-@keyframes account-card-sheen {
-  0% { background-position: 170% 0; opacity: 0; }
-  12% { opacity: 1; }
-  88% { opacity: 1; }
-  100% { background-position: -70% 0; opacity: 0; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .account-card:hover::after {
-    animation: none;
-    opacity: 0;
-  }
-}
 
-/* 额度进度条：渐变底色缓慢流动 + 一道斜纹高光持续扫过。
-   动的是「正在消耗」的存在感，数值本身仍由旁边文字承担。
-   宽度用 inline style 给，动画只碰背景，不触发布局。 */
+/* 额度进度条：静态渐变 + 宽度过渡。数值由旁边文字承担，
+   进度条本身只表达「剩多少」——常驻流动会把列表变成动效背景板。 */
 .quota-bar {
   position: relative;
   background-image: linear-gradient(
     90deg,
-    var(--color-accent),
-    var(--color-info),
-    var(--color-accent)
+    color-mix(in oklab, var(--color-accent) 88%, white),
+    var(--color-accent) 55%,
+    var(--color-info)
   );
-  background-size: 200% 100%;
-  animation: quota-bar-flow 2.6s linear infinite;
   transition: width var(--dur-3) var(--ease-out);
 }
-.quota-bar::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: repeating-linear-gradient(
-    115deg,
-    transparent 0 6px,
-    rgb(255 255 255 / 0.34) 6px 10px
-  );
-  animation: quota-bar-sheen 1.2s linear infinite;
-}
 .quota-bar-warn {
-  background-image: linear-gradient(90deg, var(--color-warn), #e9a23b, var(--color-warn));
+  background-image: linear-gradient(90deg, var(--color-warn), #e9a23b);
 }
 .quota-bar-bad {
-  background-image: linear-gradient(90deg, var(--color-bad), #e5484d, var(--color-bad));
-}
-@keyframes quota-bar-flow {
-  0% { background-position: 0% 50%; }
-  100% { background-position: 200% 50%; }
-}
-@keyframes quota-bar-sheen {
-  0% { transform: translateX(-12px); }
-  100% { transform: translateX(12px); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .quota-bar,
-  .quota-bar::after {
-    animation: none;
-  }
+  background-image: linear-gradient(90deg, var(--color-bad), #e5484d);
 }

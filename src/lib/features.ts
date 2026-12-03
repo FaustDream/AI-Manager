@@ -9,7 +9,11 @@ import { useQuery } from '@tanstack/react-query';
 import { queryCmd } from './cmd';
 import type { FeatureMatrix } from './types';
 
-/** 功能键：与后端 `app::features` 的常量同名。 */
+/**
+ * 功能键：前六个与后端 `app::features` 的显示开关一一对应。
+ * credits / renew 只是能力矩阵的列名，不是显示开关——查不到时 `on()` 按开处理，
+ * 账号中心的工具条据此保持可用，不再为此多摆两列勾选项。
+ */
 export const FEATURE_CHECKIN = 'checkin';
 export const FEATURE_CREDITS = 'credits';
 export const FEATURE_RENEW = 'renew';

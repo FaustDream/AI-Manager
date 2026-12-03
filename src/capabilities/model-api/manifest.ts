@@ -10,4 +10,6 @@ export const manifest: Manifest = {
   group: '账号',
   note: '豆包模型接口反代：端口、鉴权与客户端接入',
   fluid: true,
+  // 不占一级导航格子：入口在「设置 → 维护」，避免把账号组挤成六个图标
+  hidden: true,
 };
