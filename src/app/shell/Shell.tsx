@@ -1,9 +1,9 @@
-// 应用外壳：侧边栏 / 顶部标签 / 图标轨道三种导航布局 + 内容区 + 全局浮层。
+// 应用外壳：底部主导航（MainDock）+ 内容区 + 全局浮层。
 //
 // 切标签「不许白屏」的四条约定（每一条都对应一次实测踩坑）：
 //   1. 页面 chunk 空闲预热 —— 点导航时模块多半已在内存里；
 //   2. 切页前先 `await cap.load()`：**chunk 到位了才换页面**，没到位就继续显示
-//      旧页面（顶栏只多一条细进度线）。这样根本用不到「加载中骨架」这一幕；
+//      旧页面（不出现加载中骨架）。这样根本用不到「加载中骨架」这一幕；
 //   3. 真正的切换放进 `startTransition`：React 可以被打断，也不会因为一帧没准备好
 //      就把整块内容退回 fallback；
 //   4. 只做入场动画（0.16s 淡入 + 上移），不做退出动画：带退场的
@@ -18,12 +18,10 @@ import { ToastHost, toast } from '@/components/ui/toast';
 import { ConfirmHost } from '@/components/ui/confirm';
 import { BackToTop } from './BackToTop';
 import { cn } from '@/components/ui/button';
-import { Tooltip } from '@/components/ui/tooltip';
 import { queryCmd, runCmd } from '@/lib/cmd';
 import { onIdle } from '@/lib/idle';
 import { CommandPalette, type PaletteItem } from './CommandPalette';
-import { Navbar } from './Navbar';
-import { navIcon } from './nav-icons';
+import { MainDock } from './MainDock';
 import { useDesktopNotifications } from '@/lib/notify';
 import { focusSession, focusSettingsTab } from '@/lib/nav';
 import type { Filter, Page, SessionRow } from '@/lib/types';
@@ -51,22 +49,13 @@ const PAGE_MOTION = {
 } as const;
 const PAGE_Y = 6;
 
-/**
- * 收进账号中心的模块（能力 id）：导航里不再出现，跨页跳转要改道到宿主页。
- *
- * 为什么在这里集中映射：跳转入口散在命令面板、会话快搜、日志页与归档页，
- * 让每个调用方都知道「sessions 现在住在 account-center 里」会把宿主关系抄得到处都是。
- * 壳层是唯一知道导航结构的地方，改道就只写这一份。
- */
-const HOSTED_MODULE = new Set(['hub', 'sessions', 'model-api']);
-const FOCUS_MODULE_KEY = 'aim.focusModule';
-/** 收进设置二级标签的页面：日志不再占一级导航，跨页跳转发给设置页切标签。 */
+/** 收进设置二级标签的页面：日志不占底部导航格子，跨页跳转发给设置页切标签。 */
 const SETTINGS_TAB_MODULE = new Set(['logs']);
 
 export function Shell() {
   const caps = useMemo(() => capabilities(), []);
-  // 菜单顺序由侧边栏拖拽决定，落 localStorage；存档里没有的能力（新上线）补在末尾。
-  // 排序后的清单同时供侧栏、顶部标签、快捷键编号与命令面板使用，避免四处各排一套。
+  // 菜单顺序是显示偏好，落 localStorage；存档里没有的能力（新上线）补在末尾。
+  // 排序后的清单同时供底部 dock、快捷键编号与命令面板使用，避免四处各排一套。
   const [navOrder] = usePersistedOrder(NAV_ORDER_KEY);
   // 页面开关：用户在设置里关掉的页面不占导航位置；alwaysOn（设置页）永不隐藏。
   const [hiddenPages] = usePageToggles();
@@ -88,22 +77,11 @@ export function Shell() {
   // 内容区跟随 `view`：它在 chunk 到位之后才更新，所以等待期间屏幕上一直是旧页面。
   // `active` 留在同步更新里，点哪个哪个立刻高亮——点完没反应比白屏还慌。
   const [view, setView] = useState(active);
-  // chunk 还没到位：顶栏画一条进度线，其余什么都不变
-  const [switching, setSwitching] = useState(false);
-  const [pending, startTransition] = useTransition();
+  const [, startTransition] = useTransition();
   // 连点保护：只认最后一次点击，先到的回包不许把页面切回去
   const latest = useRef(active);
-  // 导航栈：跨页跳转之后能原路返回。
-  // 用 ref 存栈 + 一个布尔驱动按钮显隐：栈本身不参与渲染，没必要每次进栈都重渲染整壳。
-  const history = useRef<string[]>([]);
-  const [backTo, setBackTo] = useState<string | null>(null);
-  // 切页方向：1 = 前进（从下方进），-1 = 后退（从上方进）
+  // 切页方向：按 dock 中的位置判断，从下方进或从上方进
   const dir = useRef(1);
-
-  // 导航固定为顶部标签：侧栏与图标轨道已移除，整块宽度都留给内容。
-  const layout = 'topbar' as const;
-
-  // 手动轮询的忙碌态：按钮自己转圈，不用户猜「点了没反应」
 
   useEffect(() => {
     void loadTheme();
@@ -136,64 +114,33 @@ export function Shell() {
 
   /**
    * 切页统一入口：**先等到 chunk，再换页面**。
-   * 模块没到位时旧页面原地不动，用户只会看到顶栏多了一条细线。
+   * 模块没到位时旧页面原地不动，不闪「加载中骨架」。
    */
   const go = useCallback(
-    (rawId: string, opts?: { back?: boolean }) => {
-      // 被收编的模块：改道到宿主页，并让它切到对应模块。已经停在该页时
-      // `setView` 不会触发重挂，所以模块切换走事件而不是路由。
-      let id = rawId;
-      if (SETTINGS_TAB_MODULE.has(rawId)) {
-        focusSettingsTab('logs');
-        id = 'settings';
-      }
-      if (HOSTED_MODULE.has(rawId)) {
-        sessionStorage.setItem(FOCUS_MODULE_KEY, rawId);
-        window.dispatchEvent(new CustomEvent('aim:module', { detail: rawId }));
-        id = 'account-center';
-      }
-      latest.current = id;
-      setActive(id);
-      if (id === view) {
-        // 点回了当前页：把还在等的那次切页取消掉，别让进度线一直亮着
-        setSwitching(false);
-        return;
-      }
-      const cap = caps.find((c) => c.manifest.id === id);
+    (id: string) => {
+      const target = SETTINGS_TAB_MODULE.has(id) ? 'settings' : id;
+      if (SETTINGS_TAB_MODULE.has(id)) focusSettingsTab('logs');
+      latest.current = target;
+      setActive(target);
+      if (target === view) return;
+      const cap = caps.find((c) => c.manifest.id === target);
       if (!cap) return;
-      // 前进才入栈；返回自己未消费掉的栈，否则「返回」会在两页之间来回弹
-      if (!opts?.back) {
-        history.current = [...history.current.slice(-19), view];
-        setBackTo(view);
-      } else {
-        setBackTo(history.current[history.current.length - 1] ?? null);
-      }
-      setSwitching(true);
       const fromIdx = navCaps.findIndex((c) => c.manifest.id === view);
-      const toIdx = navCaps.findIndex((c) => c.manifest.id === id);
-      dir.current = opts?.back || (fromIdx >= 0 && toIdx >= 0 && toIdx < fromIdx) ? -1 : 1;
+      const toIdx = navCaps.findIndex((c) => c.manifest.id === target);
+      dir.current = fromIdx >= 0 && toIdx >= 0 && toIdx < fromIdx ? -1 : 1;
       void cap
         .load()
         .then(() => {
-          if (latest.current !== id) return; // 期间又点了别的导航项
-          setSwitching(false);
-          startTransition(() => setView(id));
+          if (latest.current !== target) return; // 期间又点了别的导航项
+          startTransition(() => setView(target));
         })
         .catch(() => {
-          if (latest.current !== id) return;
-          setSwitching(false);
+          if (latest.current !== target) return;
           toast('页面加载失败，请刷新后重试');
         });
     },
     [caps, navCaps, view],
   );
-
-  /** 返回上一页：只弹栈，不再入栈。*/
-  const back = useCallback(() => {
-    const prev = history.current.pop();
-    if (prev) go(prev, { back: true });
-    else setBackTo(null);
-  }, [go]);
 
   // 能力页之间的轻量跳转：页面只发事件，不必知道导航是怎么实现的。
   // 只在能力清单里存在的 id 生效，避免页面写错 id 时整页空白。
@@ -217,31 +164,8 @@ export function Shell() {
 
   const current = caps.find((c) => c.manifest.id === view) ?? caps[0];
 
-  /*
-   * 切页进度线的最短显示时长（200ms）：本地 chunk 常在 30~60ms 内到位，
-   * 只按布尔显隐的话，线会闪一下就没——比不显示更像「坏了一下」。
-   */
-  const busy = switching || pending;
-  const [lineVisible, setLineVisible] = useState(false);
-  const lineShownAt = useRef(0);
-  useEffect(() => {
-    if (busy) {
-      lineShownAt.current = Date.now();
-      setLineVisible(true);
-      return;
-    }
-    const remain = 200 - (Date.now() - lineShownAt.current);
-    if (remain <= 0) {
-      setLineVisible(false);
-      return;
-    }
-    const timer = window.setTimeout(() => setLineVisible(false), remain);
-    return () => window.clearTimeout(timer);
-  }, [busy]);
-
   // 数字键 1…N 直达对应能力页。**只在没有输入焦点、且不带修饰键时生效**：
-  // 否则在搜索框里打「2」会跳页。不用 Alt+← 做返回——那是浏览器自己的后退，
-  // 抢过来会把整个应用退出去（浏览器形态的硬约束）。
+  // 否则在搜索框里打「2」会跳页。
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
@@ -278,7 +202,7 @@ export function Shell() {
       group: '页面',
       run: () => go(cap.manifest.id),
     }));
-    // 日志没了一级标签，但仍是常用排障入口：搜索里保留一条，落点是设置 → 日志。
+    // 日志不占 dock 格子，但仍是常用排障入口：搜索里保留一条，落点是设置 → 日志。
     pages.push({
       id: 'nav:logs',
       title: '日志',
@@ -328,51 +252,16 @@ export function Shell() {
 
   const openPalette = useCallback(() => window.dispatchEvent(new CustomEvent('aim:palette')), []);
 
-  // 顶部标签布局的标签条：窗口收窄时整体横向滚动，按钮自身不压缩、文字不折行
-  const tabs = (
-    <nav
-      className="top-nav-flow flex min-w-0 gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-      aria-label="主导航"
-    >
-      {navCaps.map((cap, at) => {
-        const Icon = navIcon(cap.manifest.id);
-        const on = active === cap.manifest.id;
-        return (
-          <Tooltip
-            key={cap.manifest.id}
-            content={`${cap.manifest.note ?? cap.manifest.title}（快捷键 ${at + 1}）`}
-          >
-            <button
-              type="button"
-              className={cn(
-                'flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1.5 text-sm whitespace-nowrap',
-                'transition-colors duration-[var(--dur-1)]',
-                on
-                  ? 'top-nav-tab-active bg-accent-soft font-medium text-fg'
-                  : 'text-fg2 hover:bg-hover hover:text-fg',
-              )}
-              aria-current={on ? 'page' : undefined}
-              onClick={() => go(cap.manifest.id)}
-            >
-              <Icon size={15} className={on ? 'text-accent' : 'text-muted'} />
-              {cap.manifest.title}
-            </button>
-          </Tooltip>
-        );
-      })}
-    </nav>
-  );
-
   const fluid = current?.manifest.fluid ?? false;
 
   const content = (
     <main className="min-h-0 flex-1 overflow-auto">
-      {/* 侧栏移除后内容吃满宽度；叙事页保留 1760px 上限，避免超宽屏上文字行过长。
-          分流开关仍是 manifest.fluid —— 页面自己声明，壳层不猜。 */}
+      {/* 内容吃满宽度；叙事页保留 1760px 上限，避免超宽屏上文字行过长。
+          pb-24 给固定底部 dock 留位置，最后一排内容不会被胶囊盖住。 */}
       <div
         className={cn(
           'w-full',
-          fluid ? 'h-full px-5 py-4' : 'mx-auto max-w-[1760px] px-7 pt-6 pb-10',
+          fluid ? 'h-full px-5 pt-4 pb-24' : 'mx-auto max-w-[1760px] px-7 pt-6 pb-24',
         )}
       >
         {/* 兜底边界：只有「首屏第一页」会真的用到它——之后的切页都在 go() 里等到
@@ -400,21 +289,13 @@ export function Shell() {
   return (
     <MotionConfig reducedMotion="user">
       <div className="flex h-screen overflow-hidden">
-        <div className="flex min-w-0 flex-1 flex-col">
-          <Navbar
-            layout={layout}
-            activeId={current?.manifest.id ?? ''}
-            activeTitle={current?.manifest.title ?? ''}
-            collapsed={false}
-            onToggleNav={() => {}}
-            tabs={tabs}
-            backTitle={backTo ? caps.find((c) => c.manifest.id === backTo)?.manifest.title ?? '上一页' : null}
-            onBack={back}
-            onPalette={openPalette}
-            progress={lineVisible}
-          />
-          {content}
-        </div>
+        <div className="flex min-w-0 flex-1 flex-col">{content}</div>
+        <MainDock
+          caps={navCaps}
+          activeId={current?.manifest.id ?? ''}
+          onNavigate={go}
+          onPalette={openPalette}
+        />
 
         <CommandPalette items={paletteItems} placeholder="搜索页面 / 动作 / 会话…（Esc 关闭）" />
         <BackToTop viewKey={current?.manifest.id ?? ''} />

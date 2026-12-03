@@ -91,7 +91,9 @@ export const STATE_TONES: Record<string, 'ok' | 'warn' | 'bad' | 'muted'> = {
   orphan: 'warn',
 };
 
-/** 主列表的列定义（C6）：加一列 = 加一行。置顶/本地命名标识画在标题格内。 */
+/** 主列表的列定义：标题 / 项目 / 平台 / 时间胶囊 / 规模 / 状态胶囊。
+ *  「消息」和「大小」合并成「规模」一列，避免一屏七列小灰字堆成噪音；
+ *  数字仍可等宽阅读，完整信息走单元格悬停。 */
 export const SESSION_COLUMNS: Column<SessionRow>[] = [
   {
     key: 'title',
@@ -100,7 +102,7 @@ export const SESSION_COLUMNS: Column<SessionRow>[] = [
     // 正文搜索命中时把摘要带进悬浮：列表不加列，想要的人悬浮看
     title: (row) => row.snippet ?? undefined,
     cell: (row) => (
-      <span className="flex min-w-0 items-center gap-1.5">
+      <span className="ss-cell-title">
         <TitleMarks row={row} />
         <span className="truncate">{row.title || '（无标题）'}</span>
       </span>
@@ -111,11 +113,11 @@ export const SESSION_COLUMNS: Column<SessionRow>[] = [
     header: '项目',
     width: 144,
     truncate: true,
-    className: 'text-muted',
+    className: 'ss-cell-muted',
     title: (row) => row.cwd || undefined,
     cell: (row) => row.project || '—',
   },
-  { key: 'source', header: '平台', width: 144, truncate: true, className: 'text-muted', cell: (row) => row.source_label },
+  { key: 'source', header: '平台', width: 144, truncate: true, className: 'ss-cell-muted', cell: (row) => row.source_label },
   // truncate 不只是省略号：它还带着 whitespace-nowrap。少了它，窗口一窄这列会把
   // 「11-13 09:20」折成两行，整张表的行高被这一列撑起来（其他列都是单行）。
   // 宽度给 128 而不是 112：125% 缩放下 112 刚好差几像素，会先省略再换行。
@@ -124,36 +126,38 @@ export const SESSION_COLUMNS: Column<SessionRow>[] = [
     header: '时间',
     width: 128,
     truncate: true,
-    className: 'tabular-nums text-muted',
     title: (row) => fmtTime(row.last_at),
-    cell: (row) => fmtTime(row.last_at),
+    cell: (row) => <span className="ss-time">{fmtTime(row.last_at)}</span>,
   },
-  { key: 'msgs', header: '消息', width: 80, truncate: true, className: 'tabular-nums text-muted', cell: (row) => row.msgs ?? '—' },
-  { key: 'size', header: '大小', width: 96, truncate: true, className: 'tabular-nums text-muted', cell: (row) => fmtSize(row.size) },
+  {
+    key: 'scale',
+    header: '规模',
+    width: 128,
+    truncate: true,
+    className: 'ss-cell-muted',
+    title: (row) => `${row.msgs ?? 0} 条消息 · ${fmtSize(row.size)}`,
+    cell: (row) => (
+      <span className="ss-scale">
+        <strong>{row.msgs ?? '—'}</strong> 条
+        <span aria-hidden>·</span>
+        <span>{fmtSize(row.size)}</span>
+      </span>
+    ),
+  },
   {
     key: 'state',
     header: '状态',
-    width: 80,
+    width: 88,
     truncate: true,
     cell: (row) => (
-      <Tag tone={STATE_TONES[row.state] ?? 'muted'}>{STATE_LABELS[row.state] ?? row.state}</Tag>
+      <Tag className="ss-state" tone={STATE_TONES[row.state] ?? 'muted'} dot>
+        {STATE_LABELS[row.state] ?? row.state}
+      </Tag>
     ),
   },
 ];
 
-/** 归档列表的列：整表都是已归档，所以去掉「状态」列，把标识收进标题——
- *  一眼看出哪些是归档件。 */
-export const ARCHIVED_COLUMNS: Column<SessionRow>[] = SESSION_COLUMNS.map(
-  (column): Column<SessionRow> =>
-    column.key === 'title'
-      ? {
-          ...column,
-          cell: (row: SessionRow) => (
-            <span className="flex min-w-0 items-center gap-1.5">
-              <Tag tone="warn">已归档</Tag>
-              <span className="truncate">{row.title || '（无标题）'}</span>
-            </span>
-          ),
-        }
-      : column,
-).filter((column) => column.key !== 'state');
+/** 归档列表：整表都是已归档，页头已经写明，去掉「状态」列，也不在每行重复「已归档」标签。 */
+export const ARCHIVED_COLUMNS: Column<SessionRow>[] = SESSION_COLUMNS.filter(
+  (column) => column.key !== 'state',
+);

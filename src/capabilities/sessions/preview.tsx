@@ -1,7 +1,7 @@
 // 会话正文渲染：超长单条折叠 + 渐进挂载 + 复制 + role 筛选 + 命中高亮。
 // 活跃页与「已归档会话」页共用，避免两套预览慢慢不一致。
 import { useEffect, useMemo, useState } from 'react';
-import { Button, cn } from '@/components/ui/button';
+import { Button } from '@/components/ui/button';
 import { Tooltip } from '@/components/ui';
 import { toast } from '@/components/ui/toast';
 import { fmtTime } from '@/lib/format';
@@ -25,7 +25,7 @@ export function Foldable({ text, highlight }: { text: string; highlight?: string
   return (
     <div className="whitespace-pre-wrap break-words">
       <Highlight text={shown} term={highlight} />
-      <button className="ml-2 text-xs text-accent hover:underline" onClick={() => setOpen(!open)}>
+      <button className="ml-2 cursor-pointer text-xs font-medium text-accent hover:underline" onClick={() => setOpen(!open)}>
         {open ? '收起' : '展开'}
       </button>
     </div>
@@ -77,11 +77,11 @@ export function PreviewBody({
   );
 
   if (messages.length === 0) {
-    return <p className="text-sm text-muted">没有可读的消息。</p>;
+    return <p className="ss-subtle py-3">没有可读的消息。</p>;
   }
   return (
     <>
-      <div className="mb-2 flex items-center gap-1">
+      <div className="ss-segment mb-3" role="group" aria-label="消息角色筛选">
         {(
           [
             ['all', '全部'],
@@ -91,30 +91,20 @@ export function PreviewBody({
         ).map(([value, label]) => (
           <button
             key={value}
-            className={cn(
-              'cursor-pointer rounded px-1.5 py-0.5 text-xs',
-              role === value ? 'bg-hover text-fg' : 'text-muted hover:text-fg',
-            )}
+            aria-pressed={role === value}
             onClick={() => setRole(value)}
           >
             {label}
           </button>
         ))}
-        {role !== 'all' && (
-          <span className="text-xs text-muted">{filtered.length} 条</span>
-        )}
+        {role !== 'all' && <span className="ss-subtle px-2">{filtered.length} 条</span>}
       </div>
       {filtered.length === 0 && (
-        <p className="text-sm text-muted">这个视图下没有消息。</p>
+        <p className="ss-subtle py-3">这个视图下没有消息。</p>
       )}
       {filtered.slice(0, shown).map((msg, i) => (
-        <div
-          key={i}
-          className={`mb-2 border-l-2 pl-2 text-sm ${
-            msg.role === 'user' ? 'border-l-accent' : 'border-l-ok'
-          }`}
-        >
-          <div className="flex items-baseline gap-2 text-xs tracking-wide text-muted">
+        <div key={i} className="ss-msg" data-role={msg.role}>
+          <div className="ss-msg-meta">
             <span>{msg.role === 'user' ? '用户' : msg.role === 'gap' ? '' : 'AI'}</span>
             {msg.time > 0 && <span className="tabular-nums">{fmtTime(msg.time)}</span>}
           </div>
@@ -122,12 +112,14 @@ export function PreviewBody({
         </div>
       ))}
       {shown < filtered.length && (
-        <button
-          className="mt-1 rounded-md border border-line px-3 py-1 text-xs hover:bg-hover"
+        <Button
+          size="sm"
+          variant="soft"
+          className="mt-2"
           onClick={() => setShown((n) => n + PREVIEW_CHUNK)}
         >
           展开剩余 {filtered.length - shown} 条
-        </button>
+        </Button>
       )}
     </>
   );

@@ -176,8 +176,8 @@ export function TaskEditor({
   const subtitle = task ? task.title : '写入滴答清单指定清单';
 
   const body = (
-      <div className="flex flex-col gap-3">
-        <div className="grid gap-3 sm:grid-cols-2">
+      <div className="flex flex-col gap-4">
+        <div className="grid gap-4 sm:grid-cols-2">
           <Field label="清单" htmlFor="dida-editor-project">
             <Picker
               id="dida-editor-project"
@@ -232,7 +232,7 @@ export function TaskEditor({
           />
         </Field>
 
-        <div className="grid gap-3 sm:grid-cols-2">
+        <div className="grid gap-4 sm:grid-cols-2">
           <Field label="开始时间" htmlFor="dida-editor-start" hint="留空则只设截止">
             <Input
               id="dida-editor-start"
@@ -255,7 +255,7 @@ export function TaskEditor({
           </Field>
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-2">
+        <div className="grid gap-4 sm:grid-cols-2">
           <Field label="时区" htmlFor="dida-editor-zone" hint="上面的时间按这个时区解释">
             <Picker
               id="dida-editor-zone"
@@ -276,7 +276,7 @@ export function TaskEditor({
           </Field>
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-2">
+        <div className="grid gap-4 sm:grid-cols-2">
           <Field label="提醒" htmlFor="dida-editor-reminder" hint="相对截止时间的提前量">
             <Picker
               id="dida-editor-reminder"
@@ -306,7 +306,7 @@ export function TaskEditor({
           />
         </Field>
 
-        <div className="flex items-center justify-between rounded-md border border-line bg-bg px-2.5 py-2">
+        <div className="flex items-center justify-between rounded-lg border border-line bg-bg px-2.5 py-2">
           <span className="text-sm text-fg2">全天任务（只记日期）</span>
           <Switch
             checked={allDay}
@@ -317,7 +317,7 @@ export function TaskEditor({
         </div>
 
         {/* 清单子项：与真父子任务分开，标题写清避免混淆 */}
-        <div className="rounded-md border border-line">
+        <div className="rounded-lg border border-line">
           <div className="flex items-center justify-between border-b border-line bg-sunken px-2.5 py-1.5">
             <span className="text-xs font-semibold text-muted">
               清单子项

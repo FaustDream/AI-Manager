@@ -58,6 +58,17 @@ export function jobTone(status: string): 'ok' | 'warn' | 'bad' | 'muted' | 'info
   if (['partial', 'unconfigured'].includes(status)) return 'warn';
   return status === 'running' ? 'info' : 'muted';
 }
+
+/** 作品发行状态的语义语气：状态胶囊复用同一套色板，不让每个视图各写一份映射。 */
+export function statusTone(status: string): 'ok' | 'warn' | 'bad' | 'muted' | 'info' | 'accent' {
+  if (status === 'completed') return 'ok';
+  if (status === 'airing') return 'info';
+  if (status === 'upcoming') return 'accent';
+  if (status === 'hiatus') return 'warn';
+  if (status === 'cancelled') return 'bad';
+  return 'muted';
+}
+
 export function canRetry(status: string): boolean { return status === 'failed' || status === 'partial'; }
 
 type SourceSuccess = Pick<CatalogSourceStatus, 'status' | 'last_success'>;

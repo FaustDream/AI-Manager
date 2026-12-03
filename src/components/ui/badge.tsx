@@ -55,7 +55,7 @@ export function Tag({
     <Hint content={title} focusable={false}>
       <span
         className={cn(
-          'inline-flex max-w-full items-center gap-1 truncate rounded-sm border px-1.5 py-px text-xs leading-5',
+          'inline-flex max-w-full items-center gap-1 truncate rounded-full border px-2 py-1 text-xs font-medium leading-none',
           (variant === 'outline' ? outline : soft)[key],
           className,
         )}
@@ -81,7 +81,7 @@ export function Notice({
   return (
     <div
       className={cn(
-        'flex gap-2 rounded-md border border-line border-l-[3px] bg-card p-2.5 text-sm shadow-card',
+        'flex gap-2 rounded-xl border border-line border-l-[3px] bg-card p-3 text-md shadow-card',
         tone === 'info' && 'border-l-accent',
         tone === 'warn' && 'border-l-warn',
         tone === 'bad' && 'border-l-bad',

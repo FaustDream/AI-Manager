@@ -41,7 +41,11 @@ export function Tabs({
     <TabsPrimitive.Root value={value} onValueChange={onValueChange}>
       <TabsPrimitive.List
         aria-label={label}
-        className={cn('flex flex-wrap items-center gap-1', className)}
+        className={cn(
+          'flex flex-wrap items-center gap-1',
+          variant === 'solid' && 'inline-flex rounded-full bg-bg/70 p-0.5',
+          className,
+        )}
       >
         {items.map((item) => {
           const trigger = (
@@ -50,16 +54,16 @@ export function Tabs({
               value={item.value}
               disabled={item.disabled}
               className={cn(
-                'inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-sm border border-transparent text-fg2',
+                'inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-transparent text-fg2',
                 'transition-colors duration-[var(--dur-1)]',
                 'hover:bg-hover hover:text-fg',
                 variant === 'solid'
-                  ? 'data-[state=active]:bg-accent data-[state=active]:font-medium data-[state=active]:text-on-accent'
+                  ? 'data-[state=active]:bg-card data-[state=active]:font-medium data-[state=active]:text-fg data-[state=active]:shadow-card'
                   : variant === 'underline'
                     ? '-mb-px rounded-none border-x-0 border-t-0 border-b-2 data-[state=active]:border-accent data-[state=active]:font-medium data-[state=active]:text-accent'
                     : 'data-[state=active]:border-accent/25 data-[state=active]:bg-accent-soft data-[state=active]:font-medium data-[state=active]:text-accent-strong',
                 'disabled:cursor-default disabled:opacity-55',
-                size === 'sm' ? 'px-2 py-0.5 text-xs' : 'px-2.5 py-1 text-sm',
+                size === 'sm' ? 'h-7 px-3 text-xs' : 'h-8 px-3.5 text-sm',
               )}
             >
               {item.icon}

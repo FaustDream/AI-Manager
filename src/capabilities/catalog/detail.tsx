@@ -98,13 +98,13 @@ export function CatalogDetailDrawer({ mediaKey, onClose }: { mediaKey: string | 
               <Info label="英文名">{textOrUnknown(media.english_title)}</Info>
               <Info label="别名">{listOrUnknown(media.aliases)}</Info>
               <Info label="类型 / 子类型">{kindLabel(media.kind)} / {textOrUnknown(media.subkind)}</Info>
-              <Info label="发行状态"><Tag>{statusLabel(media.status)}</Tag></Info>
+              <Info label="发行状态"><Tag className="rounded-full px-2.5">{statusLabel(media.status)}</Tag></Info>
             </dl>
           </div>
-          <Section title="追剧状态" bodyClassName="p-3">
+          <Section title="追剧状态" bodyClassName="p-4">
             <div className="flex flex-wrap items-center gap-2">
               {follow ? <>
-                <Tag>{followLabel(follow.state)}</Tag>
+                <Tag tone="accent" className="rounded-full px-2.5">{followLabel(follow.state)}</Tag>
                 <Picker label="追剧状态" value={follow.state} size="sm" onValueChange={(next) => void setFollow(next)} options={[
                   { value: 'watching', label: '在追' },
                   { value: 'want', label: '想看' },
@@ -125,8 +125,8 @@ export function CatalogDetailDrawer({ mediaKey, onClose }: { mediaKey: string | 
               </>}
             </div>
           </Section>
-          <Section title="简介" bodyClassName="p-3"><p className="whitespace-pre-wrap text-sm leading-6 text-fg2">{textOrUnknown(media.summary)}</p></Section>
-          <Section title="作品元数据" bodyClassName="p-3">
+          <Section title="简介" bodyClassName="p-4"><p className="whitespace-pre-wrap text-sm leading-6 text-fg2">{textOrUnknown(media.summary)}</p></Section>
+          <Section title="作品元数据" bodyClassName="p-4">
             <dl className="grid grid-cols-2 gap-3">
               <Info label="制作国家 / 地区">{media.regions.length ? regionsLabel(media.regions) : '暂无资料（地区未知）'}</Info>
               <Info label="题材">{listOrUnknown(media.genres)}</Info>
@@ -204,7 +204,7 @@ export function CatalogDetailDrawer({ mediaKey, onClose }: { mediaKey: string | 
             </div>
           </Section>}
           {detail.seasons.length > 0 && <Section title="季度资料" flush><div className="overflow-x-auto"><DataTable columns={seasonColumns} rows={detail.seasons} rowKey={(row) => `${row.source}:${row.external_id}`} dense /></div></Section>}
-          <Section title="资料溯源" bodyClassName="p-3">
+          <Section title="资料溯源" bodyClassName="p-4">
             <dl className="grid grid-cols-2 gap-3">
               <Info label="主资料来源">{sourceLabel(media.source)}</Info>
               <Info label="资料库 ID">{media.key}</Info>

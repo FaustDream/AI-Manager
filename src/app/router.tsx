@@ -13,8 +13,8 @@ export interface Manifest {
   title: string;
   icon: string;
   order: number;
-  /// 侧边栏分组名。按 order 首次出现的顺序排列，同名归一组。
-  /// 顶部标签布局不用它（一排标签没有分组的位置）。
+  /// 底部导航的分组名。同名归一组，组序取组内最小 order。
+  /// 搜索 / 日志 / 退出不是能力页，挂在「设置」组里。
   group: string;
   /// 一句话说明「这页管什么」，进页面标题下方与侧栏 tooltip。
   note?: string;

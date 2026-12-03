@@ -42,7 +42,7 @@ export function DropdownMenu({
           collisionPadding={8}
           aria-label={label}
           className={cn(
-            'z-[65] min-w-[168px] overflow-hidden rounded-md border border-line bg-card p-1 shadow-pop',
+            'z-[65] min-w-[168px] overflow-hidden rounded-xl border border-line/60 bg-card p-1 shadow-pop',
             'data-[state=open]:animate-[fade-in_var(--dur-2)_ease-out]',
           )}
         >
@@ -100,7 +100,7 @@ export function ContextMenu({
           collisionPadding={8}
           aria-label={label}
           className={cn(
-            'z-[65] min-w-[168px] overflow-hidden rounded-md border border-line bg-card p-1 shadow-pop',
+            'z-[65] min-w-[168px] overflow-hidden rounded-xl border border-line/60 bg-card p-1 shadow-pop',
             'data-[state=open]:animate-[fade-in_var(--dur-2)_ease-out]',
           )}
         >

@@ -68,9 +68,10 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
         if (w > 0 && !el.style.minWidth) el.style.minWidth = `${w}px`;
       }}
       aria-busy={loading || undefined}
+      data-variant={variant}
       disabled={busy}
       className={cn(
-        'relative inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full border border-line px-3 py-1 text-sm',
+        'relative inline-flex h-8 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full border border-line px-3 text-xs font-medium',
         // transform 一并进过渡：按下时 80ms 内下沉 1px，释放时回弹到 0（不加过冲）
         // transform 与 translate 一并进过渡：Tailwind v4 的位移类走的是 `translate`
         // 属性而不是 `transform`，只写 transform 的话悬停抬升会「啪」地跳过去
@@ -97,8 +98,8 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
         // 实底 + 白字才是「这一下删掉就没了」的视觉重量。
         variant === 'danger' &&
           'border-bad bg-bad text-on-accent enabled:hover:border-bad-strong enabled:hover:bg-bad-strong',
-        size === 'sm' && 'px-2.5 py-0.5 text-xs',
-        size === 'lg' && 'px-4 py-2 text-md',
+        size === 'sm' && 'h-6 px-2.5 text-xs',
+        size === 'lg' && 'h-9 px-4 text-sm',
         // 光标与透明度按状态显式给，不靠 disabled: 变体互相覆盖
         loading ? 'cursor-progress' : disabled ? 'cursor-default opacity-55' : 'cursor-pointer',
         className,

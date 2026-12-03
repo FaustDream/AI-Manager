@@ -724,8 +724,17 @@ impl Service {
             Err(_) => return (0, 0),
         };
         let now = self.clock.now().timestamp_millis();
+        let task_flags = crate::app::accounts::taskflags::effective_all(&self.db).unwrap_or_default();
         let mut iids = Vec::new();
-        for account in accounts.into_iter().filter(|a| a.has_secret && a.enabled) {
+        for account in accounts.into_iter().filter(|a| {
+            a.has_secret
+                && a.enabled
+                && task_flags
+                    .get(&a.iid)
+                    .and_then(|row| row.get("credits"))
+                    .copied()
+                    .unwrap_or(true)
+        }) {
             let min = Self::provider_of(&account.iid)
                 .map(|provider| provider.credits_min_interval_minutes())
                 .unwrap_or(0);
@@ -1262,9 +1271,19 @@ impl Service {
             }
         };
         round.scanned = accounts.len();
+        let task_flags = crate::app::accounts::taskflags::effective_all(&self.db).unwrap_or_default();
         let targets: Vec<AccountView> = accounts
             .into_iter()
-            .filter(|a| a.requires_checkin && a.has_secret && a.enabled)
+            .filter(|a| {
+                a.requires_checkin
+                    && a.has_secret
+                    && a.enabled
+                    && task_flags
+                        .get(&a.iid)
+                        .and_then(|row| row.get("checkin"))
+                        .copied()
+                        .unwrap_or(true)
+            })
             .collect();
 
         // 第二步：只查本机记录，不再为每个账号调一次状态接口。

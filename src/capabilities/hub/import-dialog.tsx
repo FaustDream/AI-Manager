@@ -94,12 +94,13 @@ export function ImportDialog({
         </>
       }
     >
-      <div className="flex flex-col gap-3 text-sm">
-        <label className="flex items-center gap-2">
-          来源软件
+      <div className="flex flex-col gap-4 text-md">
+        <div className="flex flex-col gap-2">
+          <span className="text-xs text-muted">来源软件</span>
           <Picker
             value={source}
             label="来源软件"
+            className="w-full max-w-none rounded-full"
             onValueChange={switchTarget}
             options={targets.map((t) => {
               const count = t.installed.filter((s) => !s.in_library).length;
@@ -109,7 +110,7 @@ export function ImportDialog({
               };
             })}
           />
-        </label>
+        </div>
 
         {skills.length === 0 ? (
           <StateBlock
@@ -134,12 +135,12 @@ export function ImportDialog({
                 {allPicked ? '全不选' : '全选'}
               </button>
             </div>
-            <div className="max-h-64 overflow-auto rounded-md border border-line">
+            <div className="max-h-64 overflow-auto rounded-2xl border border-line bg-bg/40">
               {skills.map((skill) => (
                 <label
                   key={skill.name}
-                  className={`flex items-center gap-2 border-b border-line px-2.5 py-1.5 last:border-b-0 ${
-                    skill.in_library ? 'opacity-55' : 'cursor-pointer hover:bg-hover'
+                  className={`flex items-center gap-2 border-b border-line px-3 py-2.5 last:border-b-0 ${
+                    skill.in_library ? 'opacity-55' : 'cursor-pointer hover:bg-hover/60'
                   }`}
                 >
                   <Checkbox
@@ -148,7 +149,7 @@ export function ImportDialog({
                     onChange={() => toggle(skill.name)}
                   />
                   <span className="min-w-0 flex-1 truncate">{skill.name}</span>
-                  {skill.in_library && <Tag tone="muted">已在库</Tag>}
+                  {skill.in_library && <Tag tone="muted" className="rounded-full px-2">已在库</Tag>}
                 </label>
               ))}
             </div>

@@ -28,6 +28,8 @@ windows = { version = "0.62", features = [
     "Win32_System_SystemInformation",   # GetLocalTime：控制台时间戳（不引 chrono）
     "Win32_System_Threading",           # CreateMutexW / CloseHandle：启动器单实例锁
     "Win32_UI_Controls",                # EM_*：EDIT 控件消息（追加日志行）
+    "Win32_UI_HiDpi",                   # SetProcessDpiAwarenessContext：高 DPI 不位图拉伸
+    "Win32_UI_Input_KeyboardAndMouse",  # EnableWindow：按钮可用性随状态机走
     "Win32_UI_Shell",                   # ShellExecuteW：打开界面 / 日志目录
     "Win32_UI_WindowsAndMessaging",     # 状态窗口、消息泵、SetForegroundWindow
 ] }

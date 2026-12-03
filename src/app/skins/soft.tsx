@@ -1,13 +1,12 @@
-// 柔和现代版式：页头（仅操作区） → 列表/模块 → 底部模块胶囊。
+// 柔和现代版式：页头（仅操作区） → 账号列表。
 // 它同时是未注册主题的回落骨架：新主题落地前先保证页面结构完整。
 import type { AccountCenterSlots } from './types';
 
 export function SoftAccountLayout({ slots }: { slots: AccountCenterSlots }) {
   return (
-    <div data-skin="soft" className="mx-auto flex w-full max-w-[1760px] flex-col gap-4 pb-20">
+    <div data-skin="soft" className="mx-auto flex w-full max-w-[1760px] flex-col gap-4">
       {slots.header}
       <div className="flex min-w-0 flex-col gap-4">{slots.content}</div>
-      {slots.moduleNav}
     </div>
   );
 }

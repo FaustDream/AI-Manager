@@ -53,6 +53,7 @@ const CODE: Record<string, string> = {
   workbuddy_intl: 'WIN',
   codebuddy: 'CB',
   zcode: 'ZC',
+  doubao: 'DB',
 };
 
 const STATE_LABEL: Record<string, string> = { synced: '最新', stale: '待更新', missing: '未部署' };
@@ -70,14 +71,14 @@ function PaneCard({
   children: ReactNode;
 }) {
   return (
-    // 表格页：分区头保持紧凑（px-3 py-2），表体自带边界所以不再套内边距
-    <div className="overflow-hidden rounded-md border border-line bg-card shadow-card">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-sunken px-3 py-2">
-        <h2 className="text-md font-semibold">
-          {title}
-          {hint && <span className="ml-2 text-xs font-normal text-muted">{hint}</span>}
-        </h2>
-        {actions && <span className="flex flex-wrap items-center gap-2">{actions}</span>}
+    // 表格页：分区头保持紧凑但留足呼吸；表体自带边界所以不再套内边距
+    <div className="overflow-hidden rounded-[20px] border border-line bg-card shadow-card">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-bg/60 px-4 py-3">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
+          <h2 className="text-md font-semibold text-fg">{title}</h2>
+          {hint && <span className="text-xs text-muted">{hint}</span>}
+        </div>
+        {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
       </div>
       <div className="overflow-x-auto">{children}</div>
     </div>
@@ -227,17 +228,13 @@ export default function HubPage() {
     });
 
   // 首次读取要扫各软件的技能目录（~0.8s），这段时间把页面骨架先撑起来：
-  // 顶部标签条 + 一张卡片的形状，比孤零零几行骨架更容易让人知道「正在读哪一页」。
+  // 卡片的形状比孤零零几行骨架更容易让人知道「正在读哪一页」。
   if (hub.isLoading) {
     return (
-      <div className="flex flex-col gap-3" aria-busy="true">
-        <div className="flex flex-wrap gap-1 self-start rounded-lg border border-line bg-card p-1 shadow-card">
-          {Array.from({ length: 4 }).map((_, index) => (
-            <div key={index} className="skeleton-in h-7 w-24 rounded-md bg-hover" />
-          ))}
-        </div>
+      <div className="flex flex-col gap-4" aria-busy="true">
+        <div className="skeleton-in h-9 w-48 rounded-full bg-hover" />
         <p className="skeleton-in text-xs text-muted">正在读取各软件的技能目录…</p>
-        <div className="overflow-hidden rounded-md border border-line bg-card p-3 shadow-card">
+        <div className="overflow-hidden rounded-[20px] border border-line bg-card p-4 shadow-card">
           <div className="mb-2 h-4 w-28 skeleton-block rounded bg-hover" />
           <table className="w-full border-collapse">
             <tbody>
@@ -275,17 +272,13 @@ export default function HubPage() {
   const myMcp = platformMcp.filter((m) => m.targets.includes(tab));
   const builtinMcp = platformMcp.filter((m) => !m.targets.includes(tab));
 
-  const importButtons = (key?: string) => (
+  // 一个分区只保留一个主操作：手动导入是主路径，从软件导入是次路径
+  const importButtons = () => (
     <>
-      <Button variant="primary" size="sm" onClick={() => setManualOpen(true)}>
+      <Button variant="primary" onClick={() => setManualOpen(true)}>
         手动导入技能
       </Button>
-      <Button size="sm" onClick={() => setImportPick(true)}>
-        从软件导入
-      </Button>
-      {key && (
-        <span className="text-xs text-muted">导入后即可部署到任意软件</span>
-      )}
+      <Button onClick={() => setImportPick(true)}>从软件导入</Button>
     </>
   );
 
@@ -297,7 +290,7 @@ export default function HubPage() {
         size="md"
         variant="solid"
         value={tab}
-        className="self-start rounded-lg border border-line bg-card p-1 shadow-card"
+        className="self-start"
         onValueChange={setTab}
         items={[
           {
@@ -310,7 +303,7 @@ export default function HubPage() {
             label: (
               <>
                 {t.label}
-                <span className="ml-0.5 tabular-nums opacity-70">（{t.skills}）</span>
+                <span className="ml-1 tabular-nums opacity-70">· {t.skills}</span>
               </>
             ),
           })),
@@ -320,8 +313,8 @@ export default function HubPage() {
       {tab === 'distribute' && (
         <>
           {conflicts.length > 0 && (
-            <Notice tone="warn">
-              {conflicts.length} 个技能的平台副本与库不一致（启动自动同步会在下次启动时刷新已部署的平台）。
+            <Notice tone="warn" className="rounded-2xl px-4 py-2.5 text-xs">
+              {conflicts.length} 个技能副本与库不一致，下次启动时会自动同步已部署的平台。
             </Notice>
           )}
 
@@ -330,41 +323,37 @@ export default function HubPage() {
               value={pane}
               onChange={(v) => setPane(v as 'skills' | 'mcp')}
               items={[
-                { key: 'skills', label: `技能分发库（${snap.skills.length}）` },
-                { key: 'mcp', label: `MCP 分发库（${mcpLibrary.length}）` },
+                { key: 'skills', label: `技能 ${snap.skills.length}` },
+                { key: 'mcp', label: `MCP ${mcpLibrary.length}` },
               ]}
             />
             <span className="flex flex-wrap items-center gap-2">
               {pane === 'skills' ? (
                 importButtons()
               ) : (
-                <>
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    onClick={() => {
-                      setMcpTargets(new Set());
-                      setMcpOpen(true);
-                    }}
-                  >
-                    手动导入 MCP
-                  </Button>
-                  <span className="text-xs text-muted">写入选中软件后即进入分发库</span>
-                </>
+                <Button
+                  variant="primary"
+                  onClick={() => {
+                    setMcpTargets(new Set());
+                    setMcpOpen(true);
+                  }}
+                >
+                  手动导入 MCP
+                </Button>
               )}
             </span>
           </div>
 
           {pane === 'skills' && (
             <PaneCard
-              title={`技能分发库（${snap.skills.length}）`}
-              hint="个人技能与收录来的官方技能 · 本工具维护并分发"
+              title="分发清单"
+              hint={`${snap.skills.length} 个技能 · 个人与收录统一维护`}
               actions={
-                <span className="flex items-center gap-3 text-xs text-muted">
+                <span className="flex flex-wrap items-center gap-2 text-xs text-muted">
                   {/* 形状 + 颜色双通道（P2-10）：色觉障碍与灰度打印下也能分清三种状态 */}
-                  <span className="flex items-center gap-1"><i className="h-2 w-2 rounded-full bg-ok" />最新</span>
-                  <span className="flex items-center gap-1"><i className="h-2 w-2 rotate-45 bg-warn" />待更新</span>
-                  <span className="flex items-center gap-1"><i className="h-2 w-2 rounded-full border border-line-strong" />未部署</span>
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-line bg-card px-2 py-0.5"><i className="h-2.5 w-2.5 rounded-full bg-ok" />最新</span>
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-line bg-card px-2 py-0.5"><i className="h-2.5 w-2.5 rotate-45 bg-warn" />待更新</span>
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-line bg-card px-2 py-0.5"><i className="h-2.5 w-2.5 rounded-full border border-line-strong" />未部署</span>
                 </span>
               }
             >
@@ -374,11 +363,10 @@ export default function HubPage() {
                   {
                     key: 'name',
                     header: '技能',
-                    className: 'text-sm',
                     cell: (skill) => (
                       <>
                         <Clip text={skill.name} max="max-w-[220px]" />
-                        {!skill.valid && <Tag tone="bad">{skill.reason}</Tag>}
+                        {!skill.valid && <Tag tone="bad" className="rounded-full px-2">{skill.reason}</Tag>}
                       </>
                     ),
                   },
@@ -410,24 +398,24 @@ export default function HubPage() {
                   {
                     key: 'states',
                     header: (
-                      <div className="grid w-56 grid-cols-8">
+                      <div className="grid w-64 grid-cols-8">
                         {snap.targets.map((t) => (
-                          <Hint key={t.key} content={t.label} focusable={false} className="cursor-help text-center text-xs leading-4 text-muted">
+                          <Hint key={t.key} content={t.label} focusable={false} className="cursor-help text-center text-[11px] leading-5 text-muted">
                             {CODE[t.key] ?? t.key}
                           </Hint>
                         ))}
                       </div>
                     ),
-                    width: 240,
+                    width: 272,
                     cell: (skill) => (
-                      <div className="grid w-56 grid-cols-8">
+                      <div className="grid w-64 grid-cols-8">
                         {snap.targets.map((t) => {
                           const state = skill.states.find(([k]) => k === t.key)?.[1] ?? 'missing';
                           return (
-                            <span key={t.key} className="flex justify-center">
+                            <span key={t.key} className="flex h-7 w-full items-center justify-center">
                               <Tooltip content={`${t.label}：${STATE_LABEL[state] ?? state}`}>
                                 <button
-                                  className={`h-2.5 w-2.5 cursor-pointer transition-transform duration-[var(--dur-1)] hover:scale-125 ${
+                                  className={`h-3 w-3 cursor-pointer transition-transform duration-[var(--dur-1)] hover:scale-125 ${
                                     state === 'synced'
                                       ? 'rounded-full bg-ok'
                                       : state === 'stale'
@@ -455,13 +443,14 @@ export default function HubPage() {
                     ),
                   },
                 ]}
+                className="text-md [&_th]:py-2 [&_td]:py-2"
                 rows={snap.skills}
                 rowKey={(skill) => skill.name}
                 empty={
                   <StateBlock
                     kind="empty"
-                    title="分发库是空的"
-                    detail="点「手动导入技能」把自己准备的技能放进来，或「从软件导入」从各软件里收。"
+                    title="分发库还是空的"
+                    detail="手动导入自己准备的技能，或从已安装的软件里收录。"
                   />
                 }
                 rowClassName={() => 'group hover:bg-hover'}
@@ -471,16 +460,16 @@ export default function HubPage() {
 
           {pane === 'mcp' && (
             <PaneCard
-              title={`MCP 分发库（${mcpLibrary.length}）`}
-              hint="本工具写入的条目 · 可分发到各软件"
+              title="条目清单"
+              hint={`${mcpLibrary.length} 条 · 本工具写入，可再次分发`}
             >
               <DataTable
                 dense
+                className="text-md [&_th]:py-2 [&_td]:py-2"
                 columns={[
                   {
                     key: 'name',
                     header: '名称',
-                    className: 'text-sm',
                     cell: (row) => <Clip text={row.name} max="max-w-[200px]" />,
                   },
                   {
@@ -493,7 +482,7 @@ export default function HubPage() {
                     key: 'state',
                     header: '状态',
                     width: 96,
-                    cell: (row) => <Tag tone={row.disabled ? 'warn' : 'ok'}>{row.disabled ? '停用' : '启用'}</Tag>,
+                    cell: (row) => <Tag tone={row.disabled ? 'warn' : 'ok'} className="rounded-full px-2">{row.disabled ? '停用' : '启用'}</Tag>,
                   },
                   {
                     key: 'targets',
@@ -543,58 +532,65 @@ export default function HubPage() {
 
       {activeTarget && (
         <>
-          <div className="p-3 text-sm">
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-              <span className="font-semibold">{activeTarget.label}</span>
-              <span className="text-xs text-muted">
-                技能目录 {activeTarget.skills} 个（个人 {mine.length} · 自带 {builtin.length}）· MCP{' '}
-                {activeTarget.mcp} 条
-              </span>
-            </div>
-            <Hint content={activeTarget.skill_dir} className="mt-1 block truncate text-xs text-muted">
-              技能目录：{activeTarget.skill_dir}
-            </Hint>
-            {activeTarget.mcp_file ? (
-              <Hint content={activeTarget.mcp_file} className="block truncate text-xs text-muted">
-                MCP 配置：{activeTarget.mcp_file}
-              </Hint>
-            ) : (
-              <div className="text-xs text-muted">
-                MCP：这个客户端只在应用内管理，本地没有可写的配置文件
+          {/* 平台概览：数字做成胶囊指标，路径收到底部，避免一长串小字堆在标题旁 */}
+          <div className="rounded-[20px] border border-line bg-bg/60 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="text-md font-semibold text-fg">{activeTarget.label}</h2>
+              <div className="flex flex-wrap gap-2">
+                {[
+                  { label: '技能', value: activeTarget.skills },
+                  { label: '个人', value: mine.length },
+                  { label: '自带', value: builtin.length },
+                  { label: 'MCP', value: activeTarget.mcp },
+                ].map((item) => (
+                  <span
+                    key={item.label}
+                    className="inline-flex items-baseline gap-1.5 rounded-full border border-line bg-card px-3 py-1.5"
+                  >
+                    <span className="text-xl font-semibold tabular-nums text-fg">{item.value}</span>
+                    <span className="text-xs text-muted">{item.label}</span>
+                  </span>
+                ))}
               </div>
-            )}
+            </div>
+            <div className="mt-3 flex flex-col gap-1 text-xs text-muted">
+              <Hint content={activeTarget.skill_dir} className="block truncate">
+                技能目录：{activeTarget.skill_dir}
+              </Hint>
+              {activeTarget.mcp_file ? (
+                <Hint content={activeTarget.mcp_file} className="block truncate">
+                  MCP 配置：{activeTarget.mcp_file}
+                </Hint>
+              ) : (
+                <span>MCP 仅在这个客户端内管理，没有可写的本地配置</span>
+              )}
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <SubTabs
               value={pane}
               onChange={(v) => setPane(v as 'skills' | 'mcp')}
               items={[
-                { key: 'skills', label: `技能（个人 ${mine.length} · 自带 ${builtin.length}）` },
-                { key: 'mcp', label: `MCP（个人 ${myMcp.length} · 自带 ${builtinMcp.length}）` },
+                { key: 'skills', label: `技能 ${mine.length}` },
+                { key: 'mcp', label: `MCP ${myMcp.length}` },
               ]}
             />
             <span className="flex flex-wrap items-center gap-2">
               {pane === 'skills' ? (
-                importButtons(tab)
+                importButtons()
               ) : activeTarget.mcp_file ? (
-                <>
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    onClick={() => {
-                      setMcpTargets(new Set([tab]));
-                      setMcpOpen(true);
-                    }}
-                  >
-                    手动导入 MCP
-                  </Button>
-                  <span className="text-xs text-muted">写进{activeTarget.label}后即进入分发库</span>
-                </>
+                <Button
+                  variant="primary"
+                  onClick={() => {
+                    setMcpTargets(new Set([tab]));
+                    setMcpOpen(true);
+                  }}
+                >
+                  手动导入 MCP
+                </Button>
               ) : (
-                <span className="text-xs text-muted">
-                  {activeTarget.label}没有可写的 MCP 配置，技能分发不受影响
-                </span>
+                <Tag tone="muted" className="rounded-full px-2">仅应用内管理</Tag>
               )}
             </span>
           </div>
@@ -602,22 +598,22 @@ export default function HubPage() {
           {pane === 'skills' && (
             <>
               <PaneCard
-                title={`${activeTarget.label} 的个人技能（${mine.length}）`}
-                hint="分发库里的技能在这个软件的副本"
+                title="分发来的技能"
+                hint={`${mine.length} 个 · 分发库在这个软件里的副本`}
               >
                 <DataTable
                   dense
+                  className="text-md [&_th]:py-2 [&_td]:py-2"
                   columns={[
                     {
                       key: 'name',
                       header: '技能',
-                      className: 'text-sm',
                       cell: (inst) => {
                         const info = libraryByName.get(inst.name);
                         return (
                           <>
                             <Clip text={inst.name} max="max-w-[360px]" />
-                            {info && !info.valid && <Tag tone="bad">{info.reason}</Tag>}
+                            {info && !info.valid && <Tag tone="bad" className="rounded-full px-2">{info.reason}</Tag>}
                             {inst.description && (
                               <Hint content={inst.description} focusable={false} className="block max-w-[420px] truncate text-xs text-muted">
                                 {inst.description}
@@ -647,7 +643,7 @@ export default function HubPage() {
                       header: '与库对账',
                       width: 96,
                       cell: (inst) => (
-                        <Tag tone={inst.state === 'synced' ? 'ok' : 'warn'}>
+                        <Tag tone={inst.state === 'synced' ? 'ok' : 'warn'} className="rounded-full px-2">
                           {STATE_LABEL[inst.state] ?? inst.state}
                         </Tag>
                       ),
@@ -699,8 +695,8 @@ export default function HubPage() {
               </PaneCard>
 
               <PaneCard
-                title={`${activeTarget.label} 自带技能（${builtin.length}）`}
-                hint="软件预置或你自己放进来的，不在分发库里"
+                title="软件自带技能"
+                hint={`${builtin.length} 个 · 不在分发库里，收录后才能跨软件分发`}
                 actions={
                   <Button
                     size="sm"
@@ -714,11 +710,11 @@ export default function HubPage() {
               >
                 <DataTable
                   dense
+                  className="text-md [&_th]:py-2 [&_td]:py-2"
                   columns={[
                     {
                       key: 'name',
                       header: '技能',
-                      className: 'text-sm',
                       cell: (inst) => (
                         <>
                           <Clip text={inst.name} max="max-w-[360px]" />
@@ -778,16 +774,16 @@ export default function HubPage() {
           {pane === 'mcp' && !!activeTarget.mcp_file && (
             <>
               <PaneCard
-                title={`${activeTarget.label} 的个人条目（${myMcp.length}）`}
-                hint="本工具写入，可在分发中心再分发"
+                title="分发来的条目"
+                hint={`${myMcp.length} 条 · 本工具写入，可在分发中心再分发`}
               >
                 <DataTable
                   dense
+                  className="text-md [&_th]:py-2 [&_td]:py-2"
                   columns={[
                     {
                       key: 'name',
                       header: '名称',
-                      className: 'text-sm',
                       cell: (row) => <Clip text={row.name} max="max-w-[200px]" />,
                     },
                     {
@@ -800,7 +796,7 @@ export default function HubPage() {
                       key: 'state',
                       header: '状态',
                       width: 80,
-                      cell: (row) => <Tag tone={row.disabled ? 'warn' : 'ok'}>{row.disabled ? '停用' : '启用'}</Tag>,
+                      cell: (row) => <Tag tone={row.disabled ? 'warn' : 'ok'} className="rounded-full px-2">{row.disabled ? '停用' : '启用'}</Tag>,
                     },
                     {
                       key: 'ops',
@@ -848,16 +844,16 @@ export default function HubPage() {
               </PaneCard>
 
               <PaneCard
-                title={`${activeTarget.label} 自带条目（${builtinMcp.length}）`}
-                hint="软件自己配置的，不在分发库里"
+                title="软件自带条目"
+                hint={`${builtinMcp.length} 条 · 软件自己配置的，不在分发库里`}
               >
                 <DataTable
                   dense
+                  className="text-md [&_th]:py-2 [&_td]:py-2"
                   columns={[
                     {
                       key: 'name',
                       header: '名称',
-                      className: 'text-sm',
                       cell: (row) => (
                         <>
                           <Clip text={row.name} max="max-w-[200px]" />
@@ -877,7 +873,7 @@ export default function HubPage() {
                       key: 'state',
                       header: '状态',
                       width: 80,
-                      cell: (row) => <Tag tone={row.disabled ? 'warn' : 'ok'}>{row.disabled ? '停用' : '启用'}</Tag>,
+                      cell: (row) => <Tag tone={row.disabled ? 'warn' : 'ok'} className="rounded-full px-2">{row.disabled ? '停用' : '启用'}</Tag>,
                     },
                     {
                       key: 'ops',
@@ -960,7 +956,7 @@ export default function HubPage() {
           )}
         />
         <p className="mt-3 text-xs text-muted">
-          已部署的软件已勾选且不可重复选择；部署会把分发库里的技能目录复制到其余软件，目标已有同名但内容不同的副本时报冲突。
+          已部署的平台不可重复选择；写入同名但内容不同的副本时会报冲突，不会静默覆盖。
         </p>
 
         {/* 覆盖是例外操作，收进分隔线下的次级区 */}
@@ -1004,15 +1000,15 @@ export default function HubPage() {
         }
       >
         <p className="mb-2 text-xs text-muted">
-          支持标准 mcpServers、ZCode 的 mcp.servers、单条目、数组、裸对象。写前会自动备份原配置。
+          支持常见配置格式，写入前会自动备份原文件。
         </p>
         <textarea
-          className="h-40 w-full rounded-md border border-line bg-sunken p-2 font-mono text-xs"
+          className="h-40 w-full rounded-2xl border border-line bg-bg/60 p-3 font-mono text-xs"
           value={mcpText}
           onChange={(e) => setMcpText(e.target.value)}
           placeholder='{"mcpServers": {"github": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"]}}}'
         />
-        <div className="mt-2">
+        <div className="mt-3">
           <TargetPicker
             targets={snap.targets}
             picked={mcpTargets}
@@ -1052,7 +1048,7 @@ export default function HubPage() {
           lockedLabel="已存在"
         />
         <p className="mt-3 text-xs text-muted">
-          已存在的软件已勾选且不可改；条目内容从它当前所在的软件读回，按各软件格式写入，目标已有同名但内容不同的条目时报冲突，不会静默覆盖。
+          已存在的平台不可重复写入；内容从来源平台读回，遇到同名冲突会提示，不会静默覆盖。
         </p>
       </Dialog>
 
@@ -1079,7 +1075,7 @@ export default function HubPage() {
         }
       >
         <p className="mb-2 text-xs text-muted">
-          来源软件：{claim ? labelOf(claim.source) : ''}（只补归属标记，配置内容原样保留）。勾选要同时写入的其他软件：
+          来源：{claim ? labelOf(claim.source) : ''}，配置原样保留。勾选要同时写入的其他平台：
         </p>
         <TargetPicker
           targets={snap.targets}

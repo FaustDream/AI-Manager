@@ -60,9 +60,9 @@ export function RenameDialog({
       }
       onClose={onClose}
     >
-      <div className="flex flex-col gap-2">
+      <div className="sessions-dialog-form">
         {!renamed && (
-          <p className="text-xs text-muted">客户端标题：{current || '（无标题）'}</p>
+          <p className="sessions-dialog-label">客户端标题：{current || '（无标题）'}</p>
         )}
         <Input
           autoFocus
@@ -152,15 +152,15 @@ export function TagsDialog({
       onClose={onClose}
     >
       {loadErr ? (
-        <p className="text-xs text-bad">
+        <p className="sessions-dialog-label text-bad-strong">
           读取这条会话的现有标签失败。为避免误清空，暂不能保存——请关闭后重试。
         </p>
       ) : draft === null ? (
-        <p className="text-xs text-muted">正在读取现有标签…</p>
+        <p className="sessions-dialog-label">正在读取现有标签…</p>
       ) : (
-        <div className="flex flex-col gap-3">
+        <div className="sessions-dialog-form">
           {(draft.length > 0 || allTags.length > 0) && (
-            <div className="flex flex-wrap gap-1.5">
+            <div className="sessions-chips">
               {draft
                 .filter((tag) => !allTags.includes(tag))
                 .map((tag) => (
@@ -197,14 +197,7 @@ export function TagsDialog({
 
 function Chip({ label, active, onClick }: { label: string; active: boolean; onClick: () => void }) {
   return (
-    <button
-      type="button"
-      className={`cursor-pointer rounded-full border px-2.5 py-0.5 text-xs ${
-        active ? 'border-accent bg-accent/10 text-fg' : 'border-line text-muted hover:bg-hover hover:text-fg'
-      }`}
-      onClick={onClick}
-      aria-pressed={active}
-    >
+    <button type="button" className="sessions-chip" onClick={onClick} aria-pressed={active}>
       {label}
     </button>
   );
@@ -276,12 +269,12 @@ export function SuggestTitlesDialog({
       }
       onClose={onClose}
     >
-      <div className="flex flex-col gap-1">
+      <div className="sessions-dialog-form">
         {items.length === 0 && (
-          <p className="py-4 text-center text-sm text-muted">这些会话没能解析出第一句提问，先去客户端里聊两句再来。</p>
+          <p className="ss-subtle py-4 text-center">这些会话没能解析出第一句提问，先去客户端里聊两句再来。</p>
         )}
         {items.map((item, index) => (
-          <div key={item.key} className="flex items-center gap-2 border-b border-line py-1.5 last:border-none">
+          <div key={item.key} className="sessions-suggest-row">
             <Checkbox
               checked={item.checked}
               onChange={() =>
@@ -291,7 +284,7 @@ export function SuggestTitlesDialog({
             <Hint
               content={item.current}
               focusable={false}
-              className="w-40 min-w-0 shrink-0 truncate text-xs text-muted"
+              className="sessions-suggest-current truncate"
             >
               {item.current || '（无标题）'}
             </Hint>

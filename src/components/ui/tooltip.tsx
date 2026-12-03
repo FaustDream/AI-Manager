@@ -72,7 +72,7 @@ export function Tooltip({
           sideOffset={6}
           collisionPadding={8}
           className={cn(
-            'z-[70] rounded-md border border-line bg-card px-2.5 py-2 text-xs leading-relaxed shadow-pop',
+            'z-[70] rounded-xl border border-line/60 bg-card px-3 py-2 text-xs leading-relaxed shadow-pop',
             'data-[state=open]:animate-[fade-in_var(--dur-2)_ease-out]',
             wide ? 'max-w-[360px]' : 'max-w-[260px]',
             className,

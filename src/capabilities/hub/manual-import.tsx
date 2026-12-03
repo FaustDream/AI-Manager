@@ -83,13 +83,13 @@ export function ManualSkillDialog({
         </>
       }
     >
-      <div className="flex flex-col gap-3 text-sm">
+      <div className="flex flex-col gap-4 text-md">
         <Tabs
           label="导入方式"
           size="sm"
           variant="solid"
           value={mode}
-          className="self-start rounded-md border border-line bg-sunken p-0.5"
+          className="self-start"
           onValueChange={(next) => setMode(next as 'folder' | 'paste')}
           items={[
             { value: 'folder', label: '本地技能目录' },
@@ -105,7 +105,7 @@ export function ManualSkillDialog({
                 value={path}
                 onChange={(e) => setPath(e.target.value)}
                 placeholder="D:\my-skills\pdf-reader"
-                className="font-mono"
+                className="rounded-full px-3 font-mono"
               />
             </label>
             <p className="text-xs text-muted">
@@ -121,7 +121,7 @@ export function ManualSkillDialog({
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="my-skill"
-                className="font-mono"
+                className="rounded-full px-3 font-mono"
               />
             </label>
             <label className="flex flex-col gap-1">

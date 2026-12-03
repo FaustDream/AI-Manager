@@ -1,7 +1,7 @@
-// 账号中心顶栏：添加账号 / 签到 · 积分 / 刷新凭据 + 添加账号对话框。
+// 账号中心顶栏：添加账号 / 签到 / 刷新积分 / 刷新凭据 + 添加账号对话框。
 //
-// 批量动作的进度由后端 `progress` 事件推进（见 lib/progress.ts），这里只负责把
-// 「正在跑第几项」画出来，不在前端猜完成时刻。
+// 三个批量动作各走各的后端命令，显示与禁用都由能力矩阵决定；
+// 本组件只渲染按钮，不在前端替平台判断「能不能做」。
 //
 // 「添加账号」三条路：
 //   1. 客户端登录（WorkBuddy 系）：启动客户端 → 登录 → 扫描入库；
@@ -18,9 +18,8 @@ import { Input, Textarea } from '@/components/ui/form';
 import { Hint, Picker, Tooltip } from '@/components/ui';
 import { toast } from '@/components/ui/toast';
 import { errText } from '@/lib/ipc';
-import { anyFeatureOn, featurePlatform, FEATURE_CHECKIN, usePlatformFeatures } from '@/lib/features';
-import { useProgress } from '@/lib/progress';
-import type { BatchProgress } from '@/lib/progress';
+import { featurePlatform, usePlatformFeatures } from '@/lib/features';
+import { resolveToolbarActions } from './action-state';
 import type { AccountView, AddOutcome, BrowserLoginStatus, LoginOutcome } from '@/lib/types';
 import { webLoginUsable } from './columns';
 
@@ -55,23 +54,30 @@ const platformOf = (key: string) => PLATFORMS.find((p) => p.key === key) ?? PLAT
 
 export function AccountToolbar({
   busy,
+  platforms,
   onAdd,
-  onRefreshAndCheckin,
+  onCheckin,
+  onRefreshCredits,
   onRefreshCredentials,
 }: {
   busy: string | null;
+  /** 当前列表涉及的能力平台键（WorkBuddy 国内 / 国际已拆开） */
+  platforms: readonly string[];
   onAdd: () => void;
-  /** 签到 · 积分：先刷平台余额，再对今天还没签的账号签到；已签的只刷积分 */
-  onRefreshAndCheckin: () => void;
+  /** 只提交签到，不查余额 */
+  onCheckin: () => void;
+  /** 只查余额与批次，不提交签到 */
+  onRefreshCredits: () => void;
   /** 重扫客户端并写回最新凭据、到期时间与当前登录标记 */
   onRefreshCredentials: () => void;
 }) {
-  // 批量动作的实时读数：后端 progress 事件 → 「3 / 12」。总数只有后端知道，
-  // 前端只累加完成数；拿不到（事件丢了）就退回默认省略号文案，不编数字。
-  const roundProgress = useProgress('checkin_refresh');
-  // 所有软件的签到入口都被关掉时，这个按钮只刷积分——文案要说实话，不承诺签到
+  // 三个动作各读各的格子：一个平台没有签到能力，不该连积分按钮也一起藏掉。
   const features = usePlatformFeatures();
-  const checkinAnywhere = anyFeatureOn(features.data, FEATURE_CHECKIN);
+  const actions = resolveToolbarActions(features.data, platforms);
+  const checkin = actions.checkin;
+  const credits = actions.credits;
+  const refresh = actions['refresh-credentials'];
+
   return (
     /* 图标 + 一个词：纯图标在几个刷新类动作之间分不出来，纯文字又太长。
        完整口径进 title 气泡。 */
@@ -80,60 +86,72 @@ export function AccountToolbar({
           账号同步已改为启动时后台自动扫描，这里不再放手动「扫描客户端」按钮。 */}
       <Tooltip content="客户端登录、网页登录或粘贴 Cookie，登录后保存账号">
         <Button variant="primary" onClick={onAdd} disabled={!!busy}>
-          <IconAdd size={14} />
+          <IconAdd size={16} />
           添加账号
         </Button>
       </Tooltip>
-      {/* 签到与积分合并成一个入口：同一批账号、同一份凭据、同一个并发预算，
-          分两个按钮用户得记住先点哪个，还会把同一批凭据读两遍。 */}
-      <Tooltip
-        content={
-          busy === 'round'
-            ? batchText('签到与积分刷新中', roundProgress)
-            : checkinAnywhere
-              ? '签到 · 积分：先调平台接口重查余额与配额，再对今天还没签的账号执行签到；今日已签的只刷积分，不重复提交（会联网）'
-              : '签到 · 积分：所有软件的签到入口都已在设置里关掉，本次只重查余额与配额（会联网）'
-        }
-      >
-        <Button
-          onClick={onRefreshAndCheckin}
-          loading={busy === 'round'}
-          disabled={!!busy}
+      {checkin.state !== 'hidden' && (
+        <Tooltip
+          content={
+            busy === 'checkin'
+              ? '签到中…'
+              : checkin.state === 'disabled'
+                ? `签到：${checkin.reason}`
+                : '对所有可签到账号提交一次签到；今天已签的自动跳过（会联网）'
+          }
         >
-          <IconMoney size={14} />
-          签到 · 积分
-        </Button>
-      </Tooltip>
-      {/* 与上一个的区别：这个重扫本机客户端，把最新凭据、到期时间与
-          「当前登录」标记写回本地库，不查平台余额 */}
-      <Tooltip
-        content={
-          busy === 'refresh-credentials'
-            ? '正在重扫客户端并刷新账号…'
-            : '刷新凭据：重扫客户端，更新每个账号的最新凭据、到期时间与登录态；没有可重扫客户端的账号改问平台只读接口（不查余额）'
-        }
-      >
-        <Button
-          onClick={onRefreshCredentials}
-          loading={busy === 'refresh-credentials'}
-          disabled={!!busy}
+          <Button
+            onClick={onCheckin}
+            loading={busy === 'checkin'}
+            disabled={!!busy || checkin.state === 'disabled'}
+          >
+            <Check size={16} />
+            签到
+          </Button>
+        </Tooltip>
+      )}
+      {credits.state !== 'hidden' && (
+        <Tooltip
+          content={
+            busy === 'credits'
+              ? '刷新积分中…'
+              : credits.state === 'disabled'
+                ? `刷新积分：${credits.reason}`
+                : '只查余额、发放批次与额度窗口，不提交签到（会联网）'
+          }
         >
-          <IconKey size={14} />
-          刷新凭据
-        </Button>
-      </Tooltip>
+          <Button
+            onClick={onRefreshCredits}
+            loading={busy === 'credits'}
+            disabled={!!busy || credits.state === 'disabled'}
+          >
+            <IconMoney size={16} />
+            刷新积分
+          </Button>
+        </Tooltip>
+      )}
+      {refresh.state !== 'hidden' && (
+        <Tooltip
+          content={
+            busy === 'refresh-credentials'
+              ? '正在重扫客户端并刷新账号…'
+              : refresh.state === 'disabled'
+                ? `刷新凭据：${refresh.reason}`
+                : '刷新凭据：重扫客户端，更新每个账号的最新凭据、到期时间与登录态；没有可重扫客户端的账号改问平台只读接口（不查余额）'
+          }
+        >
+          <Button
+            onClick={onRefreshCredentials}
+            loading={busy === 'refresh-credentials'}
+            disabled={!!busy || refresh.state === 'disabled'}
+          >
+            <IconKey size={16} />
+            刷新凭据
+          </Button>
+        </Tooltip>
+      )}
     </div>
   );
-}
-
-/**
- * 批量动作的读数文案：`刷新中 3/12`。
- *
- * 图标按钮没有文字位，进度只能进气泡——但它是「还在走」的实证，不能丢。
- * 没有读数（后端没发 start、或事件在途中丢了）就退回 `刷新中…`，不编数字。
- */
-function batchText(verb: string, p: BatchProgress | null): string {
-  return p && p.running && p.total > 0 ? `${verb} ${p.done}/${p.total}` : `${verb}…`;
 }
 
 /** 弹窗状态：正在取链接 → 等浏览器授权 / 启动客户端 → 已就绪 → 失败。
@@ -549,12 +567,42 @@ export function AddAccountDialog({
 
         {stage === 'client-choice' && (
           <div className="flex flex-col gap-3">
-            <p className="text-xs leading-relaxed text-muted">
-              客户端登录后可切换账号；网页登录仅用于{webLoginUsable({ requires_checkin: platform === 'workbuddy' })}，不切换客户端。
-            </p>
-            <Button variant="primary" onClick={() => void startViaClient()}>启动客户端重新登录</Button>
-            <p className="text-xs leading-relaxed text-muted">会关闭并重启对应客户端，先保存当前账号档案，再打开登录页。</p>
-            <Button onClick={() => void loadLink(true)}>网页登录（仅查询与活动）</Button>
+            <div className="rounded-xl border border-line/70 bg-bg/60 p-4">
+              <div className="flex items-start gap-3">
+                <div className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-accent-soft text-accent-strong">
+                  <IconAdd size={18} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <h4 className="text-md font-semibold text-fg">客户端登录</h4>
+                  <p className="mt-1 text-sm leading-5 text-muted">
+                    可切换账号。网页登录仅用于
+                    {webLoginUsable({ requires_checkin: platform === 'workbuddy' })}，不切换客户端。
+                  </p>
+                </div>
+              </div>
+              <Button variant="primary" className="mt-3 w-full" onClick={() => void startViaClient()}>
+                启动客户端重新登录
+              </Button>
+              <p className="mt-2 text-xs leading-4 text-muted">
+                会关闭并重启对应客户端，先保存当前账号档案，再打开登录页。
+              </p>
+            </div>
+            <div className="rounded-xl border border-line/70 bg-bg/60 p-4">
+              <div className="flex items-start gap-3">
+                <div className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-info-soft text-info">
+                  <Link size={18} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <h4 className="text-md font-semibold text-fg">网页登录</h4>
+                  <p className="mt-1 text-sm leading-5 text-muted">
+                    只查询与活动，不改客户端登录态；适合只读同步积分和签到。
+                  </p>
+                </div>
+              </div>
+              <Button className="mt-3 w-full" onClick={() => void loadLink(true)}>
+                打开网页登录
+              </Button>
+            </div>
           </div>
         )}
 
@@ -787,11 +835,11 @@ function LoginLink({
       {/* 两个快捷动作等宽同高：主次靠底色区分，不靠大小差 */}
       <div className="grid grid-cols-2 gap-2">
         <Button variant="primary" className="w-full py-2" onClick={() => void open()}>
-          <ExternalLink size={14} />
+          <ExternalLink size={16} />
           {opened ? '重新打开登录页' : '在无痕窗口打开'}
         </Button>
         <Button className="w-full py-2" onClick={copy}>
-          {copied ? <Check size={14} /> : <Copy size={14} />}
+          {copied ? <Check size={16} /> : <Copy size={16} />}
           {copied ? '已复制' : '复制链接'}
         </Button>
       </div>

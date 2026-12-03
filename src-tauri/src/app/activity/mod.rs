@@ -417,6 +417,7 @@ impl Service {
                 };
             }
         };
+        let task_flags = accounts::taskflags::effective_all(&self.db).unwrap_or_default();
         let db = self.db.clone();
         let prefs = blocking(move || store::all(&db)).await.unwrap_or_default();
         let targets: Vec<AccountView> = accounts
@@ -427,6 +428,11 @@ impl Service {
                     && !accounts::is_intl_account(&account.iid)
                     && account.has_secret
                     && account.enabled
+                    && task_flags
+                        .get(&account.iid)
+                        .and_then(|row| row.get("travel"))
+                        .copied()
+                        .unwrap_or(true)
                     && prefs.get(&account.iid).map(|p| p.enabled).unwrap_or(false)
             })
             .collect();

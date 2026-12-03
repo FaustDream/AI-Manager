@@ -2,29 +2,45 @@
  * 设计令牌表 —— 全站颜色 / 字号 / 间距 / 圆角 / 阴影 / 动效的唯一真源。
  *
  * 全站固定一套柔和风：近白画布、浅灰卡片、深灰胶囊主按钮、低饱和语义色。
- * 底部模块 dock 的极光流光也是这套风格的一部分（见下方 .module-dock）。
+ * 底部主导航 dock 的极光流光也是这套风格的一部分（见下方 .module-dock）。
  * 打磨只动这里；组件里不写死色值、不手写魔数。
  */
 @import "tailwindcss";
+
+/* 与 WorkBuddy Manager 对齐的自托管字体：Inter 负责拉丁/数字，Noto Sans SC 负责中文。 */
+@font-face {
+  font-family: "Inter";
+  src: url("/fonts/inter.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Noto Sans SC";
+  src: url("/fonts/noto-sans-sc.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 300 700;
+  font-display: swap;
+}
 
 @theme {
   /* ── 中性层：画布 / 表面 / 抬升面 / 沉底 / 悬停 ──────────────────────────
      canvas 是页面底，bg 是内容表面（卡片、输入框、弹窗面板），
      card 是再抬一层的浮面（toast、菜单、悬浮按钮），sunken 是内凹井
      （表头、代码块、进度轨道）。四层分开，深色主题下才有层次而不是一团黑。 */
-  /* 层次：中性色带一点冷蓝底，不是死灰；主色只给行动与选中，语义色用于状态 */
-  --color-canvas: oklch(99% 0.006 258);
-  --color-bg: oklch(98.5% 0.006 258);
-  --color-card: oklch(96.8% 0.008 258);
-  --color-sunken: oklch(94% 0.012 258);
-  --color-hover: oklch(91% 0.016 258);
-  --color-scrim: rgb(16 24 40 / 0.28);
+  /* 层次：向 WorkBuddy Manager 的近白/中性灰对齐；主色只给行动与选中，语义色用于状态 */
+  --color-canvas: oklch(100% 0 0);
+  --color-bg: oklch(96.7% 0.001 286.375);
+  --color-card: oklch(100% 0 0);
+  --color-sunken: oklch(94% 0.001 286.375);
+  --color-hover: oklch(92% 0.004 286.375);
+  --color-scrim: rgb(0 0 0 / 0.16);
 
-  --color-fg: oklch(22% 0.02 258);
-  --color-fg2: oklch(46% 0.02 258);
-  --color-muted: oklch(54% 0.018 258);
-  --color-line: oklch(90% 0.015 258);
-  --color-line-strong: oklch(83% 0.02 258);
+  --color-fg: oklch(14.1% 0.005 285.823);
+  --color-fg2: oklch(37% 0.01 285.823);
+  --color-muted: oklch(55.2% 0.016 285.938);
+  --color-line: oklch(92% 0.004 286.32);
+  --color-line-strong: oklch(83% 0.01 286.32);
 
   /* ── 主色：墨蓝，承担主按钮 / 选中 / 链接；对比度 6:1，亮面不刺眼 ── */
   --color-accent: oklch(50% 0.16 258);
@@ -45,11 +61,11 @@
   --color-bad-soft: oklch(95% 0.035 20);
   --color-info-soft: oklch(95% 0.04 190);
 
-  /* ── 页面底纹：冷蓝微光，只留一点空气感 ── */
+  /* ── 页面底纹：目标页是纯白底，这里保留色相键位但把透明度收到 0 ── */
   --mesh-1: oklch(92% 0.05 258);
   --mesh-2: oklch(94% 0.04 195);
   --mesh-3: oklch(94% 0.035 300);
-  --mesh-alpha: 0.035;
+  --mesh-alpha: 0;
 
   /* ── 间距体系（8px 为主，4px 为半档）。Tailwind 的 *-1/2/3/4/6/8 就是这套
      4px 网格，语义名供 CSS 与文档引用，不覆盖 Tailwind 默认刻度。 ── */
@@ -62,34 +78,36 @@
   --space-7: 48px;
   --space-8: 64px;
 
-  /* ── 圆角：卡片 14 / 浮层 18，延续柔和风的圆润感 ── */
+  /* ── 圆角：对齐目标页的 20px 卡片 / 8px 控件 / 全圆角胶囊 ── */
   --radius-sm: 8px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
-  --radius-xl: 18px;
+  --radius-md: 8px;
+  --radius-lg: 20px;
+  --radius-xl: 20px;
+  --radius-2xl: 20px;
+  --radius-3xl: 24px;
 
-  /* ── 字阶：标题 24~28，正文 14~16，辅助 12~13 ── */
-  --text-xs: 12px;
+  /* ── 字阶：按目标页实测 11/12/14/18/20px 对齐，行高同比例 ── */
+  --text-xs: 11px;
   --text-xs--line-height: 1.5;
-  --text-sm: 13px;
-  --text-sm--line-height: 1.55;
+  --text-sm: 12px;
+  --text-sm--line-height: 1.333;
   --text-md: 14px;
-  --text-md--line-height: 1.6;
-  --text-lg: 16px;
-  --text-lg--line-height: 1.55;
+  --text-md--line-height: 1.429;
+  --text-lg: 18px;
+  --text-lg--line-height: 1.556;
   --text-xl: 20px;
-  --text-xl--line-height: 1.4;
+  --text-xl--line-height: 1.2;
   --text-2xl: 24px;
-  --text-2xl--line-height: 1.3;
+  --text-2xl--line-height: 1.333;
   --text-3xl: 28px;
   --text-3xl--line-height: 1.25;
-  --font-sans: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
-  --font-mono: Consolas, "Cascadia Mono", monospace;
+  --font-sans: "Inter", "Noto Sans SC", system-ui, sans-serif;
+  --font-mono: "Inter", Consolas, "Cascadia Mono", monospace;
 
   /* ── 阴影：轻边框 + 低透明度阴影，静置一档、悬浮一档、浮层一档 ── */
   --shadow-card: 0 1px 2px rgb(16 24 40 / 0.02);
   --shadow-card-hover: 0 6px 18px -8px rgb(16 24 40 / 0.1);
-  --shadow-pop: 0 10px 30px -10px rgb(16 24 40 / 0.14);
+  --shadow-pop: 0 24px 60px rgb(15 23 42 / 0.1);
   /* 表头/操作列 sticky 在右侧时压出来的那道分界 */
   --shadow-sticky-edge: -10px 0 10px -8px rgb(16 24 40 / 0.12);
   /* 发光：只有暗色科技风给值，其余风格是 none（键位仍在，组件不用判断主题） */
@@ -107,18 +125,18 @@
 }
 
 /*
- * 字号档位：标准维持原值，「大」每档 +1px。只覆盖 --text-* 令牌，
+ * 字号档位：「大」在目标页梯度上整体升一档。只覆盖 --text-* 令牌，
  * 所有 text-xs/sm/md/lg/xl/2xl 自动跟随，不用逐组件改类名。
  * 纯显示偏好，由 localStorage（aim.ui.font）驱动 data-font，不进 config.toml。
  */
 [data-font="large"] {
-  --text-xs: 13px;
+  --text-xs: 12px;
   --text-sm: 14px;
-  --text-md: 15px;
-  --text-lg: 17px;
-  --text-xl: 21px;
-  --text-2xl: 25px;
-  --text-3xl: 29px;
+  --text-md: 16px;
+  --text-lg: 20px;
+  --text-xl: 24px;
+  --text-2xl: 28px;
+  --text-3xl: 32px;
 }
 
 /* ══ 画布与底纹 ═══════════════════════════════════════════════════════════
@@ -128,7 +146,7 @@ body {
   margin: 0;
   background-color: var(--color-canvas);
   color: var(--color-fg);
-  font: var(--text-md) / 1.6 var(--font-sans);
+  font: var(--text-md) / var(--text-md--line-height) var(--font-sans);
   /* 只过渡底色与文字：切风格时不整屏硬闪，边框/阴影保持即时 */
   transition: background-color var(--dur-2) linear, color var(--dur-1) linear;
 }
@@ -438,7 +456,7 @@ tr.switch-flash > td {
     animation-delay: 0ms !important;
   }
 }
-/* ══ 底部模块 dock · 极光流光 ═══════════════════════════════════════════
+/* ══ 底部主导航 dock · 极光流光 ═════════════════════════════════════════
    半透明白胶囊 + 背后缓慢流动的淡紫蓝极光；圆形按钮只描一圈发丝细边。
    这是全站唯一保留的「装饰性动效」：它不承载数据，只给底部导航一点空气感。 */
 .module-dock {
@@ -505,7 +523,7 @@ tr.switch-flash > td {
   background: rgb(255 255 255 / 0.86);
   border-color: rgb(16 24 40 / 0.085);
 }
-.module-dock-item[aria-selected="true"] {
+.module-dock-item[aria-current="page"] {
   background: rgb(255 255 255 / 0.98);
   color: var(--color-accent);
   transform: scale(1.05);
@@ -519,53 +537,23 @@ tr.switch-flash > td {
   background: rgb(16 24 40 / 0.07);
   margin: 0 3px;
 }
-
-/* 顶部导航的渐变流光：只在当前标签上亮，不抢正文注意力。 */
-.top-nav-flow {
-  position: relative;
-}
-.top-nav-tab-active {
-  position: relative;
-  isolation: isolate;
-  background-color: transparent !important;
-}
-.top-nav-tab-active::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: 6px;
-  background: linear-gradient(
-    100deg,
-    color-mix(in oklab, var(--color-accent-soft) 92%, transparent) 0%,
-    color-mix(in oklab, var(--color-info-soft) 86%, transparent) 30%,
-    color-mix(in oklab, var(--color-accent-soft) 96%, transparent) 60%,
-    color-mix(in oklab, var(--color-info-soft) 86%, transparent) 100%
-  );
-  background-size: 260% 100%;
-  animation: top-nav-flow 6s linear infinite;
-}
-.top-nav-tab-active::after {
-  content: "";
-  position: absolute;
-  inset: auto 10px 0;
-  height: 1.5px;
-  border-radius: 2px;
-  background: linear-gradient(
-    90deg,
-    transparent,
-    var(--color-accent),
-    var(--color-info),
-    var(--color-iris),
-    transparent
-  );
-  background-size: 220% 100%;
-  animation: top-nav-flow 4s linear infinite reverse;
-  opacity: 0.75;
-}
-@keyframes top-nav-flow {
-  0% { background-position: 0% 50%; }
-  100% { background-position: 220% 50%; }
+/* 窄窗口不砍入口：按钮和间距一起收一档，十个图标仍能排在一条胶囊里。 */
+@media (max-width: 640px) {
+  .module-dock {
+    gap: 3px;
+    padding: 6px 8px;
+  }
+  .module-dock > div {
+    gap: 3px;
+  }
+  .module-dock-item {
+    width: 32px;
+    height: 32px;
+  }
+  .module-dock-sep {
+    height: 18px;
+    margin: 0 1px;
+  }
 }
 
 /* 极光加强：更大范围、更高透明度、双相流动，肉眼能看出在走。 */
@@ -593,6 +581,46 @@ tr.switch-flash > td {
   filter: blur(7px);
   animation: dock-aurora 7s linear infinite reverse;
   pointer-events: none;
+}
+
+/* 全站按钮流光：一道克制的高光从右上扫到左下，背景层绘制，不盖文字。
+   颜色由主色与白色派生；主按钮/危险按钮换成更明确的白光，禁用态不扫。 */
+button {
+  --button-sheen: color-mix(in oklab, white 80%, var(--color-accent));
+  background-image: linear-gradient(
+    110deg,
+    transparent 32%,
+    var(--button-sheen) 48%,
+    transparent 64%
+  );
+  background-repeat: no-repeat;
+  background-size: 240% 100%;
+  background-position: 180% 0;
+  animation: button-shimmer 3.8s var(--ease-std) infinite;
+}
+button[data-variant="primary"],
+button[data-variant="danger"],
+button[data-variant="soft"] {
+  --button-sheen: rgb(255 255 255 / 0.5);
+}
+button:disabled {
+  animation: none;
+  background-image: none;
+}
+@keyframes button-shimmer {
+  0%,
+  46% {
+    background-position: 180% 0;
+  }
+  100% {
+    background-position: -80% 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  button {
+    animation: none;
+    background-image: none;
+  }
 }
 
 /* 账号卡片 hover 流光：静置时完全没有装饰，鼠标进来才有一道光扫过并提亮边框。

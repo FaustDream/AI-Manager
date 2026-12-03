@@ -12,13 +12,13 @@ import { type ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
 import { Tooltip } from '@/components/ui';
-import { IconDelete, IconHistory, IconPower, IconSwitch } from '@/components/ui/icons';
+import { IconDelete, IconHistory, IconPower, IconRefresh, IconSwitch } from '@/components/ui/icons';
 import type { AccountView } from '@/lib/types';
 import { webLoginUsable } from './columns';
 
-/** 四个槽位的固定宽度（px）：切换 / 恢复对话 / 启停 / 删除。
+/** 五个槽位的固定宽度（px）：切换 / 恢复对话 / 刷新 Token / 启停 / 删除。
  *  「当前登录」不占槽位——它由昵称旁的徽章表达；行底色只表示「正在看哪一行」。 */
-export const ACTION_SLOTS = [28, 28, 28, 28] as const;
+export const ACTION_SLOTS = [28, 28, 28, 28, 28] as const;
 /** 槽位间距（gap-1）与单元格左右内边距，算操作列总宽时要用。 */
 export const ACTION_GAPS = 4;
 export const ACTION_PAD = 16;
@@ -71,9 +71,11 @@ export function RowActions({
   switchable,
   canSwitch,
   canRestore,
+  canRefreshToken,
   busy,
   onSwitch,
   onRestore,
+  onRefreshTokenExpiry,
   onDelete,
   onToggleEnabled,
 }: {
@@ -85,9 +87,12 @@ export function RowActions({
   canSwitch: boolean;
   /** 这个软件有没有「恢复对话」入口（只有 WorkBuddy 有本机会话库） */
   canRestore: boolean;
+  /** 完整凭据 + 平台可写回：才有 token 有效期可刷新 */
+  canRefreshToken: boolean;
   busy: boolean;
   onSwitch: () => void;
   onRestore: () => void;
+  onRefreshTokenExpiry: () => void;
   onDelete: () => void;
   onToggleEnabled: () => void;
 }) {
@@ -133,6 +138,18 @@ export function RowActions({
             }
           >
             <IconHistory size={15} />
+          </RowAction>
+        ) : (
+          <span />
+        )}
+        {canRefreshToken ? (
+          <RowAction
+            label="刷新 Token 有效期"
+            onClick={onRefreshTokenExpiry}
+            disabled={busy}
+            title="刷新 Token 有效期：重扫客户端，把最新 token 与到期时间写回本机（不自行续期）"
+          >
+            <IconRefresh size={15} />
           </RowAction>
         ) : (
           <span />

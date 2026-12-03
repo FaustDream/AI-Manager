@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { KeyRound, Plus, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
-import { Button, Card, Dialog, Field, Input, Notice, Picker, Section, SkeletonBlock, StateBlock, Tag, Tooltip, confirmAction } from '@/components/ui';
+import { Button, Card, Dialog, Field, Input, Notice, Picker, Section, SkeletonBlock, StateBlock, Tag, Tooltip, cn, confirmAction } from '@/components/ui';
 import { DataTable, type Column } from '@/components/ui/table';
 import { errMsg, queryCmd, runCmd, useBusy } from '@/lib/cmd';
 import type { CatalogJob, CatalogRefreshReport, CatalogSourceStatus, CatalogSyncRequest } from '@/lib/types';
@@ -10,10 +10,40 @@ import { SYNC_MODES, canRetry, isSuccessfulSource, jobStatusLabel, jobTone, sour
 
 type Counters = Pick<CatalogJob, 'fetched' | 'added' | 'updated' | 'deduplicated' | 'releases' | 'failed' | 'pages' | 'pagination_complete' | 'cursor' | 'http_status'>;
 function Counts({ row }: { row: Counters }) {
-  return <div className="space-y-1 text-xs tabular-nums"><div>拉取 {row.fetched} · 新增 {row.added} · 更新 {row.updated}</div><div>去重 {row.deduplicated} · 发行 {row.releases} · 失败 {row.failed}</div></div>;
+  const items = [
+    ['拉取', row.fetched], ['新增', row.added], ['更新', row.updated],
+    ['去重', row.deduplicated], ['发行', row.releases], ['失败', row.failed],
+  ] as const;
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {items.map(([label, value]) => (
+        <span key={label} className="inline-flex items-center rounded-full bg-bg px-2 py-1 text-xs text-muted tabular-nums">
+          {label}
+          <span className="ml-1 font-semibold text-fg">{value}</span>
+        </span>
+      ))}
+    </div>
+  );
 }
 function Progress({ row, attempted = true }: { row: Counters; attempted?: boolean }) {
-  return <div className="space-y-1 text-xs"><div>{row.pages} 页 · {attempted ? row.pagination_complete ? '分页完成' : '分页未完成' : '尚未采集'}</div><div>HTTP {row.http_status ?? '暂无资料'}</div><div className="break-all">游标 {textOrUnknown(row.cursor)}</div></div>;
+  const complete = attempted && row.pagination_complete;
+  return (
+    <div className="min-w-[160px] space-y-1.5 text-xs">
+      <div className="flex items-center justify-between gap-3">
+        <span className="tabular-nums text-fg2">{row.pages} 页</span>
+        <span className={complete ? 'text-ok' : 'text-muted'}>
+          {attempted ? complete ? '分页完成' : '分页未完成' : '尚未采集'}
+        </span>
+      </div>
+      <div className="h-1.5 overflow-hidden rounded-full bg-hover" aria-hidden>
+        <div className={cn('h-full rounded-full', complete ? 'bg-ok' : 'bg-warn')} style={{ width: complete ? '100%' : '38%' }} />
+      </div>
+      <div className="flex flex-wrap items-center gap-2 text-muted">
+        <span className="rounded-full bg-bg px-2 py-0.5 tabular-nums">HTTP {row.http_status ?? '—'}</span>
+        {row.cursor && <span className="max-w-[180px] truncate" title={`游标 ${textOrUnknown(row.cursor)}`}>游标 {textOrUnknown(row.cursor)}</span>}
+      </div>
+    </div>
+  );
 }
 function Problems({ row }: { row: Pick<CatalogJob, 'error' | 'warning'> }) {
   return <div className="space-y-1 text-xs">{row.error && <Notice tone="bad">{row.error}</Notice>}{row.warning && <Notice tone="warn">{row.warning}</Notice>}{!row.error && !row.warning && <span className="text-muted">无已报告问题</span>}</div>;
@@ -116,7 +146,7 @@ export function CatalogSources() {
   });
 
   const columns: Column<CatalogSourceStatus>[] = [
-    { key: 'source', header: '来源 / 收录量', wrap: true, cell: (row) => <div className="space-y-1"><div className="font-medium">{row.label}</div><div className="text-xs text-muted">{row.source} · {row.item_count} 条</div><Tag tone={row.implemented ? 'info' : 'muted'}>{row.implemented ? '已接入' : '未接入'}</Tag></div> },
+    { key: 'source', header: '来源 / 收录量', wrap: true, cell: (row) => <div className="space-y-1"><div className="font-medium">{row.label}</div><div className="text-xs text-muted">{row.source} · {row.item_count} 条</div><Tag tone={row.implemented ? 'info' : 'muted'} className="rounded-full px-2.5">{row.implemented ? '已接入' : '未接入'}</Tag></div> },
     { key: 'config', header: '配置 / 启用', wrap: true, cell: (row) => <div className="space-y-1 text-xs"><div>{row.requires_key ? row.configured ? '密钥已配置' : '密钥未配置' : '无需密钥'}</div><div>{row.enabled ? '已启用' : '已停用'}</div><Tag tone={!row.implemented ? 'muted' : jobTone(row.status)}>{row.implemented ? jobStatusLabel(row.status) : '未连接'}</Tag></div> },
     { key: 'coverage', header: '覆盖范围 / 许可', wrap: true, cell: (row) => <div className="min-w-48 space-y-1 text-xs"><div>{textOrUnknown(row.coverage)}</div><div className="text-muted">{textOrUnknown(row.license_note)}</div></div> },
     { key: 'time', header: '最后尝试 / 成功', wrap: true, cell: (row) => <div className="space-y-1 text-xs"><div>尝试 {row.last_attempt ?? '尚未尝试'}</div><div>成功 {row.last_success ?? '尚未成功'}</div></div> },
@@ -125,36 +155,36 @@ export function CatalogSources() {
     { key: 'error', header: '错误 / 警告', wrap: true, cell: (row) => <Problems row={row} /> },
     { key: 'actions', header: '来源操作', wrap: true, cell: (row) => <div className="flex flex-wrap gap-1">
       <Tooltip content={dateError || unavailableReason(row) || '按上方采集模式与日期范围刷新此来源'}>
-        <Button type="button" size="sm" variant="soft" disabled={!!busy || !sourceReady(row) || !!dateError} loading={busy === `refresh:${row.source}`} onClick={() => void refresh(row.source)}><RefreshCw size={12} aria-hidden />采集</Button>
+        <Button type="button" size="sm" variant="soft" disabled={!!busy || !sourceReady(row) || !!dateError} loading={busy === `refresh:${row.source}`} onClick={() => void refresh(row.source)}><RefreshCw size={16} aria-hidden />采集</Button>
       </Tooltip>
       <Tooltip content={!row.implemented ? '该来源尚未接入' : row.status === 'running' ? '采集完成后可修改' : undefined}>
         <Button type="button" size="sm" variant="ghost" disabled={!!busy || !row.implemented || row.status === 'running'} loading={busy === `toggle:${row.source}`} aria-label={`${row.enabled ? '停用' : '启用'} ${row.label}`} aria-pressed={row.enabled} onClick={() => void toggle(row)}>{row.enabled ? '停用' : '启用'}</Button>
       </Tooltip>
       {row.requires_key && row.implemented && <Tooltip content={row.status === 'running' ? '采集完成后可修改密钥' : undefined}>
-        <Button type="button" size="sm" variant="ghost" disabled={!!busy || row.status === 'running'} aria-label={`配置 ${row.label} 密钥`} onClick={() => { setToken(''); setKeyError(null); setKeySource(row); }}><KeyRound size={12} aria-hidden />密钥</Button>
+        <Button type="button" size="sm" variant="ghost" disabled={!!busy || row.status === 'running'} aria-label={`配置 ${row.label} 密钥`} onClick={() => { setToken(''); setKeyError(null); setKeySource(row); }}><KeyRound size={16} aria-hidden />密钥</Button>
       </Tooltip>}
       <Tooltip content="停用并从采集管理移除；已采集数据保留，可再新增回来">
-        <Button type="button" size="sm" variant="ghost" disabled={!!busy} loading={busy === `source:remove:${row.source}`} aria-label={`移除 ${row.label}`} onClick={() => void removeSource(row)}><Trash2 size={12} aria-hidden />移除</Button>
+        <Button type="button" size="sm" variant="ghost" disabled={!!busy} loading={busy === `source:remove:${row.source}`} aria-label={`移除 ${row.label}`} onClick={() => void removeSource(row)}><Trash2 size={16} aria-hidden />移除</Button>
       </Tooltip>
     </div> },
   ];
   const jobColumns: Column<CatalogJob>[] = [
     { key: 'job', header: '任务 / 来源 / 模式', wrap: true, cell: (row) => <div className="space-y-1 text-xs"><div>{sourceLabel(row.source)} · {SYNC_MODES[row.mode as SyncMode] ?? row.mode}</div><div className="break-all text-muted">{row.id}</div></div> },
-    { key: 'status', header: '状态 / 时间', wrap: true, cell: (row) => <div className="space-y-1"><Tag tone={jobTone(row.status)}>{jobStatusLabel(row.status)}</Tag><div className="text-xs">开始 {textOrUnknown(row.started_at)}</div><div className="text-xs">结束 {row.finished_at ?? '尚未结束'}</div></div> },
+    { key: 'status', header: '状态 / 时间', wrap: true, cell: (row) => <div className="space-y-1"><Tag tone={jobTone(row.status)} className="rounded-full px-2.5">{jobStatusLabel(row.status)}</Tag><div className="text-xs">开始 {textOrUnknown(row.started_at)}</div><div className="text-xs">结束 {row.finished_at ?? '尚未结束'}</div></div> },
     { key: 'counts', header: '采集结果', wrap: true, cell: (row) => <Counts row={row} /> },
     { key: 'progress', header: '分页 / HTTP / 游标', wrap: true, cell: (row) => <Progress row={row} /> },
     { key: 'error', header: '错误 / 警告', wrap: true, cell: (row) => <Problems row={row} /> },
     { key: 'retry', header: '操作', cell: (row) => {
       const source = sources.find((item) => item.source === row.source);
       return canRetry(row.status) ? <Tooltip content={source ? unavailableReason(source) || '重试此失败/部分完成任务' : '来源状态尚未读取'}>
-        <Button type="button" size="sm" variant="soft" disabled={!!busy || !source || !sourceReady(source)} loading={busy === `retry:${row.id}`} onClick={() => void retry(row)}><RotateCcw size={12} aria-hidden />重试</Button>
+        <Button type="button" size="sm" variant="soft" disabled={!!busy || !source || !sourceReady(source)} loading={busy === `retry:${row.id}`} onClick={() => void retry(row)}><RotateCcw size={16} aria-hidden />重试</Button>
       </Tooltip> : <span className="text-xs text-muted">无重试操作</span>;
     } },
   ];
 
   return <div className="flex flex-col gap-3">
-    <Card className="flex flex-col gap-3 bg-sunken p-3">
-      <div className="flex flex-wrap items-end gap-3">
+    <Card className="flex flex-col gap-4 bg-sunken p-4">
+      <div className="flex flex-wrap items-end gap-4">
         <Field label="采集模式" htmlFor="catalog-sync-mode"><Picker id="catalog-sync-mode" value={mode} disabled={!!busy} onValueChange={(next) => setMode(next as SyncMode)} options={Object.entries(SYNC_MODES).map(([key, label]) => ({ value: key, label }))} /></Field>
         <Field label="来源" htmlFor="catalog-sync-target"><Picker id="catalog-sync-target" value={target} disabled={!!busy} onValueChange={setTarget} options={[
           { value: '', label: '全部已启用且已配置来源' },
@@ -171,12 +201,12 @@ export function CatalogSources() {
           <Input id="catalog-sync-end" type="date" value={end} disabled={!!busy} invalid={!!dateError && !!end} onChange={(event) => setEnd(event.target.value)} />
         </Tooltip></Field>
         <Tooltip content={dateError || (!available.length ? '没有可采集的已接入、已启用且已配置来源' : '手动采集；自动调度由后端负责')}>
-          <Button type="button" size="sm" variant="primary" disabled={!!busy || !!dateError || !available.length || statusQ.isError || statusQ.isLoading} loading={busy === 'refresh:all'} onClick={() => void refresh()}><RefreshCw size={13} aria-hidden />手动采集</Button>
+          <Button type="button" size="sm" variant="primary" disabled={!!busy || !!dateError || !available.length || statusQ.isError || statusQ.isLoading} loading={busy === 'refresh:all'} onClick={() => void refresh()}><RefreshCw size={16} aria-hidden />手动采集</Button>
         </Tooltip>
       </div>
       <div className="flex flex-wrap items-center gap-2 border-t border-line pt-2">
         <Button type="button" size="sm" variant={successfulOnly ? 'soft' : 'ghost'} aria-pressed={successfulOnly} onClick={() => setSuccessfulOnly(!successfulOnly)}>只看成功源</Button>
-        <Button type="button" size="sm" variant="ghost" disabled={!!busy || statusQ.isLoading} onClick={() => setAddOpen(true)}><Plus size={13} aria-hidden />新增来源</Button>
+        <Button type="button" size="sm" variant="ghost" disabled={!!busy || statusQ.isLoading} onClick={() => setAddOpen(true)}><Plus size={16} aria-hidden />新增来源</Button>
         <span className="text-xs text-muted">当前 {managed.length} / {sources.length} 个来源</span>
       </div>
       {dateError && <Notice tone="warn">{dateError}</Notice>}
@@ -201,7 +231,7 @@ export function CatalogSources() {
       {candidates.length === 0 ? <StateBlock kind="empty" title="没有可新增的来源" detail="所有已登记来源都在当前列表里。" /> : <div className="space-y-2">
         {candidates.map((row) => <div key={row.source} className="flex flex-wrap items-center gap-2 rounded-md border border-line px-3 py-2">
           <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2"><span className="font-medium">{row.label}</span><Tag tone={jobTone(row.status)}>{jobStatusLabel(row.status)}</Tag></div>
+            <div className="flex flex-wrap items-center gap-2"><span className="font-medium">{row.label}</span><Tag tone={jobTone(row.status)} className="rounded-full px-2.5">{jobStatusLabel(row.status)}</Tag></div>
             <div className="mt-1 text-xs text-muted">{row.source} · {row.item_count} 条 · {isSuccessfulSource(row) ? '已成功采集' : unavailableReason(row) || '尚未成功采集'}</div>
           </div>
           <Button type="button" size="sm" variant="soft" disabled={!!busy} loading={busy === `source:add:${row.source}`} onClick={() => void addSource(row)}>新增</Button>

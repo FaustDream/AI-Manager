@@ -61,7 +61,7 @@ export function ToastHost() {
             exit={{ opacity: 0, y: 4, transition: { duration: 0.12 } }}
             transition={{ duration: 0.16, ease: 'easeOut' }}
             // 窄窗口下不能横向溢出：max-w 用 min() 夹到「视口宽减两侧留白」
-            className="max-w-[min(520px,calc(100vw-2rem))] cursor-pointer rounded-lg border border-line bg-card px-4 py-2.5 shadow-card"
+            className="max-w-[min(520px,calc(100vw-2rem))] cursor-pointer rounded-xl border border-line/60 bg-card px-4 py-3 shadow-pop"
             onClick={() => useToasts.getState().dismiss(item.id)}
           >
             <div className="whitespace-pre-wrap">{item.text}</div>

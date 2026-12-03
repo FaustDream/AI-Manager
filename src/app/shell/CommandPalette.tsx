@@ -52,7 +52,7 @@ export function CommandPalette({ items, placeholder }: { items: PaletteItem[]; p
         setOpen(false);
       }
     };
-    // 顶栏「搜索 ⌘K」按钮走这个事件（P1-12）：面板自己管开合，
+    // 底部 dock 的搜索按钮与 Ctrl+K 都走这个事件：面板自己管开合，
     // 壳层不必把 open 提升成受控状态——与 aim:navigate 同一套约定。
     const onOpen = () => {
       setOpen(true);
@@ -94,18 +94,18 @@ export function CommandPalette({ items, placeholder }: { items: PaletteItem[]; p
 
   return (
     <div
-      className="overlay-in fixed inset-0 z-50 flex items-start justify-center bg-scrim pt-[12vh]"
+      className="overlay-in fixed inset-0 z-50 flex items-start justify-center bg-scrim pt-[12vh] backdrop-blur-[2px]"
       onClick={() => setOpen(false)}
     >
       <div
-        className="view-enter w-[min(560px,92vw)] overflow-hidden rounded-xl border border-line bg-bg shadow-pop"
+        className="view-enter w-[min(560px,92vw)] overflow-hidden rounded-[24px] border border-line/60 bg-card shadow-pop"
         onClick={(event) => event.stopPropagation()}
       >
         <input
           ref={inputRef}
           value={query}
           placeholder={placeholder ?? '搜索页面或动作…（Esc 关闭）'}
-          className="w-full border-b border-line bg-transparent px-3 py-2.5 text-sm outline-none focus-visible:outline-none"
+          className="h-12 w-full border-b border-line bg-transparent px-4 text-md outline-none placeholder:text-muted focus-visible:outline-none"
           // combobox 语义（P2-18）：读屏据此报「组合框，已展开，当前第 N 项」。
           role="combobox"
           aria-expanded="true"
@@ -147,8 +147,8 @@ export function CommandPalette({ items, placeholder }: { items: PaletteItem[]; p
               // 焦点始终留在输入框（combobox 模式），条目本身不进 Tab 序列
               tabIndex={-1}
               className={cn(
-                'flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-sm transition-colors duration-[var(--dur-1)]',
-                position === index ? 'bg-accent-soft text-fg' : 'hover:bg-hover',
+                'flex h-10 w-full cursor-pointer items-center gap-3 px-4 text-left text-md transition-colors duration-[var(--dur-1)]',
+                position === index ? 'bg-bg text-fg' : 'hover:bg-hover',
               )}
               onMouseEnter={() => setIndex(position)}
               onClick={() => runAt(position)}
@@ -161,7 +161,7 @@ export function CommandPalette({ items, placeholder }: { items: PaletteItem[]; p
             </button>
           ))}
         </div>
-        <div className="flex items-center gap-3 border-t border-line px-3 py-1.5 text-xs text-muted">
+        <div className="flex items-center gap-3 border-t border-line px-4 py-2 text-xs text-muted">
           <span>↑↓ 选择</span>
           <span>Enter 执行</span>
           <span>Esc 关闭</span>

@@ -7,10 +7,10 @@
     <!-- 启动画面：配色与唯一风格一致，见 src/index.css 的令牌表。 -->
     <style>
       :root {
-        --splash-bg: oklch(99% 0.006 258);
-        --splash-fg: oklch(22% 0.02 258);
-        --splash-muted: oklch(54% 0.018 258);
-        --splash-line: oklch(90% 0.015 258);
+        --splash-bg: oklch(100% 0 0);
+        --splash-fg: oklch(14.1% 0.005 285.823);
+        --splash-muted: oklch(55.2% 0.016 285.938);
+        --splash-line: oklch(92% 0.004 286.32);
         --splash-accent: oklch(50% 0.16 258);
       }
       html,
@@ -27,7 +27,7 @@
         justify-items: center;
         gap: 14px;
         background: var(--splash-bg);
-        font: 13px/1.5 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+        font: 14px/1.429 "Inter", "Noto Sans SC", system-ui, sans-serif;
         color: var(--splash-fg);
         transition: opacity 0.22s ease-out;
       }
@@ -35,20 +35,13 @@
         opacity: 0;
       }
       .splash-mark {
-        display: grid;
-        place-items: center;
-        width: 34px;
-        height: 34px;
-        border: 1px solid var(--splash-line);
-        border-radius: 9px;
-        font-size: 12px;
-        font-weight: 600;
-        letter-spacing: 0.04em;
-        color: var(--splash-muted);
+        width: 44px;
+        height: 44px;
+        object-fit: contain;
         animation: splash-breathe 2.4s ease-in-out infinite;
       }
       .splash-name {
-        font-size: 13px;
+        font-size: 14px;
         font-weight: 600;
         letter-spacing: 0.02em;
       }
@@ -98,7 +91,7 @@
   </head>
   <body>
     <div id="splash" aria-hidden="true">
-      <div class="splash-mark">AI</div>
+      <img class="splash-mark" src="/favicon.png" alt="" />
       <div class="splash-name">AI Manager</div>
       <div class="splash-track"><span></span></div>
     </div>

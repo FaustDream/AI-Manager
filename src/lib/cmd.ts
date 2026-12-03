@@ -82,6 +82,9 @@ import type {
   TravelPrefs,
   CatalogMergeRequest,
   CatalogFollowRow,
+  StoredBoard,
+  TaskBoard,
+  UpdateTokenOutcome,
 } from './types';
 
 /** 每个命令一行：JS 入参。省略 `State`/`AppHandle` 这类注入参数。 */
@@ -110,6 +113,13 @@ export interface CmdArgs {
   account_refresh_all: void;
   account_refresh_credential: { iid: string };
   account_refresh_credentials: { iids?: string[] | null };
+  account_token_expiry: { iid: string };
+  account_task_flags: { iid: string };
+  account_task_flags_set: { iid: string; flags: Record<string, boolean> };
+  account_task_board: void;
+  account_task_board_set: { board: StoredBoard };
+  account_task_board_reset: void;
+  account_update_token: { iid: string; token: string; expires_at?: number | null };
   account_switch: { iid: string };
   account_switch_codebuddy: { iid: string; target: 'software' | 'idea' };
   account_codebuddy_targets: void;
@@ -290,6 +300,13 @@ export interface CmdReturn {
   account_refresh_all: RefreshReport;
   account_refresh_credential: RefreshCredentialOutcome;
   account_refresh_credentials: RefreshCredentialsReport;
+  account_token_expiry: number | null;
+  account_task_flags: Record<string, boolean>;
+  account_task_flags_set: void;
+  account_task_board: TaskBoard;
+  account_task_board_set: TaskBoard;
+  account_task_board_reset: TaskBoard;
+  account_update_token: UpdateTokenOutcome;
   account_switch: SwitchResult;
   account_switch_codebuddy: SwitchResult;
   account_codebuddy_targets: CodebuddyTargetStatus[];
@@ -501,6 +518,13 @@ const CMD_LABELS: Record<string, string> = {
   account_refresh_all: '刷新账号状态',
   account_refresh_credential: '刷新凭据',
   account_refresh_credentials: '批量刷新凭据',
+  account_token_expiry: '读取 Token 有效期',
+  account_task_flags: '读取账号任务开关',
+  account_task_flags_set: '保存账号任务开关',
+  account_task_board: '读取平台任务开关',
+  account_task_board_set: '保存平台任务开关',
+  account_task_board_reset: '恢复默认任务开关',
+  account_update_token: '更新账号 Token',
   account_switch: '切换登录',
   account_switch_codebuddy: '切换 CodeBuddy 登录',
   account_codebuddy_targets: '读取 CodeBuddy 登录状态',

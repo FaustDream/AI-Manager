@@ -1,52 +1,50 @@
-//! 托盘状态图标：运行期按颜色画圆，不引入图片资产与解析器。
-//! 32×32 RGBA，1px 抗锯齿边；空心环用于「已停止」，实心圆用于其余三态。
+//! 托盘状态图标：内嵌产品 logo 的 32×32 RGBA，按状态做色调变换。
+//! 不再画抽象圆点——托盘里直接认得出是同一个产品。
+//! 四态同一轮廓：运行=原色、切换中=琥珀、失败=红、停止=去饱和灰。
 
 use tray_icon::Icon;
 
 const SIZE: u32 = 32;
+/// 由 assets/tray-32.rgba 生成（sharp 从透明底 logo 缩放导出），编译期内嵌
+const BASE: &[u8] = include_bytes!("../assets/tray-32.rgba");
 
-/// 画一个抗锯齿圆的 RGBA 缓冲（hollow = 空心环）。
-fn draw_circle(color: [u8; 3], hollow: bool) -> Vec<u8> {
-    let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
-    let center = (SIZE as f32 - 1.0) / 2.0;
-    let r_out = SIZE as f32 * 0.46;
-    let r_in = if hollow { SIZE as f32 * 0.34 } else { 0.0 };
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let dx = x as f32 - center;
-            let dy = y as f32 - center;
-            let d = (dx * dx + dy * dy).sqrt();
-            // 边缘 1px 线性过渡，托盘缩放后不毛糙
-            let edge = |r: f32| -> f32 {
-                if d <= r - 0.5 {
-                    1.0
-                } else if d >= r + 0.5 {
-                    0.0
-                } else {
-                    (r + 0.5 - d).clamp(0.0, 1.0)
-                }
-            };
-            let alpha = edge(r_out) - edge(r_in);
-            if alpha > 0.0 {
-                let i = ((y * SIZE + x) * 4) as usize;
-                rgba[i] = color[0];
-                rgba[i + 1] = color[1];
-                rgba[i + 2] = color[2];
-                rgba[i + 3] = (alpha * 255.0) as u8;
-            }
-        }
+/// 按通道系数变换 RGBA，alpha 原样保留。
+fn tint(rgba: &[u8], r: f32, g: f32, b: f32, desaturate: f32) -> Vec<u8> {
+    let mut out = Vec::with_capacity(rgba.len());
+    for ch in rgba.chunks_exact(4) {
+        let (cr, cg, cb) = (ch[0] as f32, ch[1] as f32, ch[2] as f32);
+        let gray = 0.299 * cr + 0.587 * cg + 0.114 * cb;
+        let mix = |v: f32, gray: f32| v * (1.0 - desaturate) + gray * desaturate;
+        out.push((mix(cr, gray) * r).clamp(0.0, 255.0) as u8);
+        out.push((mix(cg, gray) * g).clamp(0.0, 255.0) as u8);
+        out.push((mix(cb, gray) * b).clamp(0.0, 255.0) as u8);
+        out.push(ch[3]);
     }
-    rgba
+    out
 }
 
-/// 实心圆（运行=绿 / 切换中=黄 / 失败=红）
-pub fn filled(color: [u8; 3]) -> Icon {
-    Icon::from_rgba(draw_circle(color, false), SIZE, SIZE).expect("图标尺寸固定，构造不会失败")
+fn build(rgba: Vec<u8>) -> Icon {
+    Icon::from_rgba(rgba, SIZE, SIZE).expect("图标尺寸固定，构造不会失败")
 }
 
-/// 空心环（已停止=灰）
-pub fn ring(color: [u8; 3]) -> Icon {
-    Icon::from_rgba(draw_circle(color, true), SIZE, SIZE).expect("图标尺寸固定，构造不会失败")
+/// 原色 logo（运行中）。
+pub fn normal() -> Icon {
+    build(BASE.to_vec())
+}
+
+/// 琥珀色（启动中 / 停止中）。
+pub fn busy() -> Icon {
+    build(tint(BASE, 1.0, 0.72, 0.25, 0.25))
+}
+
+/// 红色（启动失败）。
+pub fn failed() -> Icon {
+    build(tint(BASE, 1.0, 0.35, 0.35, 0.30))
+}
+
+/// 去饱和（已停止）。
+pub fn stopped() -> Icon {
+    build(tint(BASE, 0.55, 0.58, 0.62, 0.85))
 }
 
 #[cfg(test)]
@@ -54,31 +52,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn filled_circle_has_opaque_center() {
-        let rgba = draw_circle([34, 197, 94], false);
-        let center = ((SIZE / 2) * SIZE + SIZE / 2) as usize * 4;
-        assert_eq!(rgba[center], 34);
-        assert_eq!(rgba[center + 1], 197);
-        assert_eq!(rgba[center + 3], 255);
-        // 角落在圆外
-        let corner = 0;
-        assert_eq!(rgba[corner + 3], 0);
+    fn embedded_rgba_has_expected_size() {
+        assert_eq!(BASE.len(), (SIZE * SIZE * 4) as usize);
     }
 
     #[test]
-    fn hollow_ring_is_transparent_in_the_middle() {
-        let rgba = draw_circle([113, 128, 150], true);
-        let center = ((SIZE / 2) * SIZE + SIZE / 2) as usize * 4;
-        assert_eq!(rgba[center + 3], 0, "环心应透明");
-        // 环身上有实色：y=4 在中轴上方 11.5px，落在内外半径（10.88 ~ 14.72）之间
-        let y = 4usize;
-        let top = (y * SIZE as usize + SIZE as usize / 2) * 4;
-        assert!(rgba[top + 3] > 200, "环身应接近不透明");
+    fn tint_keeps_alpha_and_shifts_color() {
+        let src = [200u8, 100, 50, 255];
+        let out = tint(&src, 1.0, 0.5, 0.5, 0.0);
+        assert_eq!(out[0], 200);
+        assert_eq!(out[1], 50);
+        assert_eq!(out[3], 255, "alpha 不能被色调变换吃掉");
     }
 
     #[test]
-    fn buffer_shape_is_valid() {
-        let rgba = draw_circle([0, 0, 0], false);
-        assert_eq!(rgba.len(), (SIZE * SIZE * 4) as usize);
+    fn stopped_is_desaturated() {
+        let out = tint(&[200, 100, 50, 255], 1.0, 1.0, 1.0, 1.0);
+        assert_eq!(out[0], out[1]);
+        assert_eq!(out[1], out[2]);
     }
 }

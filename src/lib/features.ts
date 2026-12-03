@@ -11,6 +11,8 @@ import type { FeatureMatrix } from './types';
 
 /** 功能键：与后端 `app::features` 的常量同名。 */
 export const FEATURE_CHECKIN = 'checkin';
+export const FEATURE_CREDITS = 'credits';
+export const FEATURE_RENEW = 'renew';
 export const FEATURE_SWITCH = 'switch';
 /** 切换 CodeBuddy IDE 的登录态（只有 WorkBuddy 国内版账号能写） */
 export const FEATURE_SWITCH_IDE = 'switch_ide';

@@ -137,10 +137,10 @@ export function parseChoice<T extends string>(
 }
 
 /**
- * 持久化的单选值（分组/排序/导航布局这类枚举）。
+ * 持久化的单选值（分组 / 字号这类枚举）。
  *
- * 同一个 key 在多处使用时**共享一份值**：导航布局既在顶栏切换、也在设置页切换，
- * 各自 useState 会让两处显示不同步。这里按 key 建模块级快照，所有调用方订阅同一份。
+ * 同一个 key 在多处使用时**共享一份值**：各自 useState 会让两处显示不同步。
+ * 这里按 key 建模块级快照，所有调用方订阅同一份。
  */
 const choiceSlots = new Map<string, { value: string; subs: Set<() => void> }>();
 
@@ -224,16 +224,7 @@ export function saveFontChoice(choice: FontChoice): void {
   }
 }
 
-/**
- * 导航布局。三种都是正式形态，设置页与顶栏都能切：
- *   sidebar 侧边栏 240px + 窄顶栏（后台管理经典结构）
- *   topbar  顶部标签导航（一屏全给内容，窗口矮时最省纵向空间）
- *   rail    56px 图标轨道，可展开成 240px（表格页要横向空间时用）
- */
-export type NavLayout = 'sidebar' | 'topbar' | 'rail';
-export const NAV_LAYOUTS: readonly NavLayout[] = ['sidebar', 'topbar', 'rail'];
-export const NAV_KEY = 'nav';
-/** 菜单顺序的存取键：存能力 id 序列，与布局偏好同属纯显示状态。 */
+/** 菜单顺序的存取键：存能力 id 序列，属纯显示偏好。 */
 export const NAV_ORDER_KEY = 'nav.order';
 /** 页面开关的存取键：存被关掉的能力 id（缺省 = 全开）。 */
 export const NAV_HIDDEN_KEY = 'nav.hidden';

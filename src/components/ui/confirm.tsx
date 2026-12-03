@@ -43,11 +43,10 @@ export function ConfirmHost() {
       onClose={() => answer(false)}
       footer={
         <>
-          <Button size="sm" variant="ghost" onClick={() => answer(false)}>
+          <Button variant="ghost" onClick={() => answer(false)}>
             取消
           </Button>
           <Button
-            size="sm"
             variant={spec?.danger ? 'danger' : 'primary'}
             onClick={() => answer(true)}
           >

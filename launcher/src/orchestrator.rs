@@ -1,7 +1,8 @@
 //! 后台编排线程：唯一持有后端子进程，启动/停止/重启串行执行。
 //! 所有耗时操作（端口探测、等进程退出）都在本线程完成——UI 线程绝不阻塞。
 
-use crate::backend::{self, WEB_PORT};
+use crate::backend;
+use crate::config::Config;
 use crate::state::Phase;
 use std::io::{BufRead, BufReader};
 use std::process::Child;
@@ -28,8 +29,12 @@ pub enum Cmd {
 }
 
 pub enum Event {
-    /// 状态迁移；detail 是给人看的一句话（含 PID / 原因）
-    Phase { phase: Phase, detail: String },
+    /// 状态迁移；detail 是给人看的一句话（含 PID / 原因），port 是本次运行实际用的端口
+    Phase {
+        phase: Phase,
+        detail: String,
+        port: u16,
+    },
     /// 运行控制台一行（后端输出或启动器动作）
     Console(String),
     /// 退出流程走完，UI 可以 PostQuitMessage
@@ -48,6 +53,7 @@ pub fn spawn(events: Sender<Event>) -> Sender<Cmd> {
                 phase: Phase::Stopped,
                 child: None,
                 since: None,
+                port: Config::load().port,
             }
             .run();
         });
@@ -61,6 +67,8 @@ struct Orch {
     child: Option<Child>,
     /// 本次 Running 的起点（owned 时才有意义）
     since: Option<Instant>,
+    /// 当前运行（或即将运行）的端口：停止与对账都认它，改配置不追溯已在跑的实例
+    port: u16,
 }
 
 impl Orch {
@@ -94,6 +102,7 @@ impl Orch {
         let _ = self.events.send(Event::Phase {
             phase,
             detail: detail.clone(),
+            port: self.port,
         });
         self.console(detail);
     }
@@ -108,6 +117,8 @@ impl Orch {
         if !self.phase.can_start() {
             return;
         }
+        // 每次启动都重读配置：面板上「保存配置」后重启项目即生效
+        self.port = Config::load().port;
         self.set(Phase::Starting, "解析后端落点…");
         let layout = match backend::resolve() {
             Ok(layout) => layout,
@@ -124,15 +135,18 @@ impl Orch {
             self.set(Phase::Failed, msg);
             return;
         }
-        if backend::port_open(WEB_PORT) {
+        if backend::port_open(self.port) {
             // 已有实例在跑：不重复启动（单实例锁本就拒绝双开），只接管状态显示
             self.set(
                 Phase::Running { owned: false },
-                "端口已有实例在运行（非本启动器拉起，不重复启动）",
+                format!(
+                    "端口 {} 已有实例在运行（非本启动器拉起，不重复启动）",
+                    self.port
+                ),
             );
             return;
         }
-        let mut child = match backend::spawn_backend(&layout) {
+        let mut child = match backend::spawn_backend(&layout, self.port) {
             Ok(child) => child,
             Err(e) => {
                 self.set(Phase::Failed, e);
@@ -144,7 +158,7 @@ impl Orch {
         self.set(Phase::Starting, format!("PID {pid} · 等待端口就绪…"));
         let started = Instant::now();
         loop {
-            if backend::port_open(WEB_PORT) {
+            if backend::port_open(self.port) {
                 self.child = Some(child);
                 self.since = Some(Instant::now());
                 self.set(
@@ -154,7 +168,7 @@ impl Orch {
                         fmt_ms(started.elapsed().as_millis() as u64)
                     ),
                 );
-                if let Err(e) = backend::open_ui() {
+                if let Err(e) = backend::open_ui(self.port) {
                     self.console(format!("自动打开界面失败：{e}"));
                 }
                 return;
@@ -201,7 +215,7 @@ impl Orch {
         let owned = self.child.is_some();
         self.set(Phase::Stopping, "正在通知后端退出…");
         // 优雅优先：HTTP app_quit（后端 flush 日志后自退，与页面电源按钮同一链路）
-        match backend::request_quit(WEB_PORT) {
+        match backend::request_quit(self.port) {
             Ok(()) => self.console("已发送退出指令，等待进程退出…"),
             Err(e) => {
                 self.console(format!("优雅退出失败：{e}"));
@@ -236,12 +250,15 @@ impl Orch {
         }
         // 确认端口释放：不残留、不占端口
         let close_deadline = Instant::now() + PORT_CLOSE_WAIT;
-        while backend::port_open(WEB_PORT) {
+        while backend::port_open(self.port) {
             if Instant::now() >= close_deadline {
                 if owned {
                     self.set(
                         Phase::Failed,
-                        "停止失败：进程已退出但端口未释放，可能有其他程序占用 5274",
+                        format!(
+                            "停止失败：进程已退出但端口未释放，可能有其他程序占用 {}",
+                            self.port
+                        ),
                     );
                 } else {
                     self.set(
@@ -283,10 +300,8 @@ impl Orch {
                     }
                 }
             }
-            Phase::Running { owned: false } => {
-                if !backend::port_open(WEB_PORT) {
-                    self.set(Phase::Stopped, "外部实例已退出");
-                }
+            Phase::Running { owned: false } if !backend::port_open(self.port) => {
+                self.set(Phase::Stopped, "外部实例已退出");
             }
             _ => {}
         }

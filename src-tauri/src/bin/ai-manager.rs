@@ -64,6 +64,8 @@ fn main() {
     background::spawn_catalog_hot_sync(catalog.clone());
     background::spawn_catalog_dedupe_backfill(catalog);
 
+    // 端口由启动器通过环境变量指定（保存配置后重启生效），默认 5274。
+    let port = web::web_port();
     log::action(
         "app.startup",
         "startup",
@@ -72,7 +74,7 @@ fn main() {
         "后端已启动（浏览器界面）",
     );
     println!("AI Manager 后端已启动：");
-    println!("  浏览器打开 http://127.0.0.1:{} 即可使用", web::WEB_PORT);
+    println!("  浏览器打开 http://127.0.0.1:{port} 即可使用");
     println!("  页面 + 命令通道 /cmd/<命令名> · 事件通道 /events（SSE）· Ctrl+C 退出");
 
     // 状态整体移交给壳；后台任务只持有 Arc 字段克隆，
@@ -85,18 +87,15 @@ fn main() {
         }
     };
     let bind = match runtime::runtime()
-        .block_on(tokio::net::TcpListener::bind(("127.0.0.1", web::WEB_PORT)))
+        .block_on(tokio::net::TcpListener::bind(("127.0.0.1", port)))
     {
         Ok(listener) => listener,
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-            eprintln!(
-                "端口 {} 被占用（多半是上一个实例还没退）。先结束它再启动。",
-                web::WEB_PORT
-            );
+            eprintln!("端口 {port} 被占用（多半是上一个实例还没退）。先结束它再启动。");
             std::process::exit(1);
         }
         Err(e) => {
-            eprintln!("绑定 127.0.0.1:{} 失败：{e}", web::WEB_PORT);
+            eprintln!("绑定 127.0.0.1:{port} 失败：{e}");
             std::process::exit(1);
         }
     };

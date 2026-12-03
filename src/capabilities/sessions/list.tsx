@@ -10,10 +10,20 @@ import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-quer
 import { confirmAction } from '@/components/ui/confirm';
 import { queryCmd, runCmd, useBusy } from '@/lib/cmd';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight } from 'lucide-react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  ChevronDown,
+  ChevronRight,
+  CircleAlert,
+  RefreshCw,
+  Search,
+} from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox, Input, SkeletonRows, StateBlock } from '@/components/ui/form';
-import { Hint, Notice, Picker, Tag, Tooltip } from '@/components/ui';
+import { Hint, Notice, Picker, Tooltip } from '@/components/ui';
+// 会话页专属样式（活跃 / 归档共用），作用域前缀 ss-，不影响其他页签
+import './sessions.css';
 import { DataTable, LoadMore, type RowActivateEvent } from '@/components/ui/table';
 import { toast } from '@/components/ui/toast';
 import { usePersistedChoice, usePersistedSet } from '@/lib/ui-state';
@@ -512,49 +522,45 @@ export function SessionListPage({ mode }: { mode: SessionsMode }) {
     (filter.tags?.length ?? 0) > 0;
 
   return (
-    <div className="stagger flex h-full flex-col gap-3 overflow-auto">
-      <div className={selected ? 'flex min-h-0 flex-1 flex-col gap-3 lg:flex-row' : 'flex flex-col gap-3'}>
+    <div className="ss-page stagger flex h-full flex-col overflow-auto">
+      <div className={selected ? 'flex min-h-0 flex-1 flex-col gap-4 lg:flex-row' : 'flex flex-col gap-4'}>
         {/* ---------------------------------------------------------- 列表区 */}
-        <section className={selected ? 'flex min-h-0 min-w-0 flex-1 flex-col gap-2' : 'flex min-h-0 flex-col gap-2'}>
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-lg font-semibold tracking-tight">
-              {archived ? '已归档会话' : '活跃会话'}
-            </h2>
-            {archived && <Tag tone="warn">已归档</Tag>}
-            <span className="text-xs text-muted">
-              共 {total} 条
-              {archived ? ' · 归档只写本地标记，取消归档即回到活跃列表' : ''}
+        <section className={selected ? 'flex min-h-0 min-w-0 flex-1 flex-col gap-4' : 'flex min-h-0 flex-col gap-4'}>
+          {/* 页头：标题 / 大数指标 / 一句定位 / 一个跨页动作 */}
+          <div className="ss-header">
+            <h2 className="ss-title">{archived ? '已归档会话' : '活跃会话'}</h2>
+            <span className="ss-stat">
+              <strong className="tabular-nums">{total}</strong> 条会话
             </span>
+            <span className="ss-subtle">
+              {archived ? '本地标记 · 取消归档即回到活跃列表' : '跨平台会话库 · 按最近活动排序'}
+            </span>
+            <span className="flex-1" />
             {!archived && facetsData && (
               <Tooltip content="归档只写本地标记，取消归档可恢复">
-                <button
-                  type="button"
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-sm text-xs text-accent transition-colors duration-[var(--dur-1)] hover:text-accent-strong"
-                  onClick={() => navigateArchive()}
-                >
-                  已归档（{archiveCount(facetsData)}）
-                  <ArrowRight size={12} />
-                </button>
+                <Button size="sm" variant="soft" onClick={() => navigateArchive()}>
+                  已归档 {archiveCount(facetsData)}
+                  <ArrowRight size={16} aria-hidden />
+                </Button>
               </Tooltip>
             )}
             {archived && (
-              <button
-                type="button"
-                className="inline-flex cursor-pointer items-center gap-1 rounded-sm text-xs text-accent transition-colors duration-[var(--dur-1)] hover:text-accent-strong"
+              <Button
+                size="sm"
+                variant="soft"
                 onClick={() => window.dispatchEvent(new CustomEvent('aim:navigate', { detail: 'sessions' }))}
               >
-                <ArrowLeft size={12} />
+                <ArrowLeft size={16} aria-hidden />
                 回活跃列表
-              </button>
+              </Button>
             )}
           </div>
 
-          {/* 筛选条：一份列表，维度全在下面两行里。
-              第一行挑子集（平台 / 状态 / 项目 / 标签 + 搜索 + 快筛），
-              第二行只改「怎么摆」和扫描入口。两行合成一张工具条，边界只有一圈。 */}
-          <div className="overflow-hidden rounded-md border border-line bg-card shadow-card">
-            <div className="flex flex-wrap items-center gap-3 border-b border-line bg-sunken px-2.5 py-2 text-sm">
-              <label className="flex items-center gap-1 text-muted">
+          {/* 工具条：第一行是搜索 / 快筛 / 重新扫描，第二行才是维度与视图设置。
+              一行只有一个主操作，避免把十个同重量控件摊在同一层。 */}
+          <div className="ss-toolbar ss-card">
+            <div className="ss-toolbar-main">
+              <label className="ss-field">
                 平台
                 <Picker
                   label="平台"
@@ -567,7 +573,7 @@ export function SessionListPage({ mode }: { mode: SessionsMode }) {
                 />
               </label>
               {!archived && (
-                <label className="flex items-center gap-1 text-muted">
+                <label className="ss-field">
                   状态
                   <Picker
                     label="状态"
@@ -580,7 +586,7 @@ export function SessionListPage({ mode }: { mode: SessionsMode }) {
                   />
                 </label>
               )}
-              <label className="flex items-center gap-1 text-muted">
+              <label className="ss-field">
                 项目
                 <Picker
                   label="项目"
@@ -593,7 +599,7 @@ export function SessionListPage({ mode }: { mode: SessionsMode }) {
                 />
               </label>
               {(facetsData?.tags.length ?? 0) > 0 && (
-                <label className="flex items-center gap-1 text-muted">
+                <label className="ss-field">
                   标签
                   <Picker
                     label="标签"
@@ -608,16 +614,18 @@ export function SessionListPage({ mode }: { mode: SessionsMode }) {
                   />
                 </label>
               )}
-              <label className="flex items-center gap-1 text-muted">
-                搜索
+              <label className="ss-search">
+                <Search size={16} aria-hidden />
                 <Input
                   ref={searchRef}
-                  className="w-44"
+                  className="ss-search-input"
                   value={searchDraft}
                   onChange={(e) => setSearchDraft(e.target.value)}
-                  placeholder={bodyMode ? '正文关键词（≥3 字更快）' : '标题 / 项目 / 平台'}
+                  placeholder={bodyMode ? '正文关键词（≥3 字更快）' : '搜索标题 / 项目 / 平台'}
+                  aria-label="搜索会话"
                 />
               </label>
+              <div className="ss-segment" role="group" aria-label="快捷筛选">
               <FilterChip
                 active={bodyMode}
                 label="正文"
@@ -649,9 +657,17 @@ export function SessionListPage({ mode }: { mode: SessionsMode }) {
                   />
                 </>
               )}
+              </div>
+              <span className="flex-1" />
+              {!archived && (
+                <Button size="sm" variant="soft" onClick={scan} loading={busy === 'scan'} disabled={!!busy}>
+                  <RefreshCw size={16} aria-hidden />
+                  重新扫描
+                </Button>
+              )}
             </div>
-            <div className="flex flex-wrap items-center gap-3 px-2.5 py-2 text-sm">
-              <label className="flex items-center gap-1 text-muted">
+            <div className="ss-toolbar-meta">
+              <label className="ss-field">
                 排序
                 <Picker
                   label="排序"
@@ -664,7 +680,7 @@ export function SessionListPage({ mode }: { mode: SessionsMode }) {
                   ]}
                 />
               </label>
-              <label className="flex items-center gap-1 text-muted">
+              <label className="ss-field">
                 分组
                 <Picker
                   label="分组"
@@ -679,7 +695,7 @@ export function SessionListPage({ mode }: { mode: SessionsMode }) {
                 />
               </label>
               {!archived && (
-                <label className="flex items-center gap-1 text-muted">
+                <label className="ss-field">
                   <Hint content="超过这个天数没活动的会话，扫描时自动归档" focusable={false}>
                     自动归档
                   </Hint>
@@ -703,54 +719,44 @@ export function SessionListPage({ mode }: { mode: SessionsMode }) {
                   />
                 </label>
               )}
-              <span className="flex-1" />
-              {!archived && (
-                <Button size="sm" variant="soft" onClick={scan} loading={busy === 'scan'} disabled={!!busy}>
-                  重新扫描
-                </Button>
-              )}
             </div>
           </div>
 
-          {/* 已隐藏视图的口径说明：取消隐藏=恢复显示（Trae 家族的删除就是隐藏墓碑） */}
+          {/* 已隐藏视图：取消隐藏 = 恢复显示 */}
           {filter.hidden && (
-            <Notice>
-              这些会话在本地被隐藏（Trae 家族的「删除」也是隐藏墓碑——远端删不掉）。取消隐藏 = 恢复显示。
-            </Notice>
+            <div className="ss-note">
+              <CircleAlert size={16} aria-hidden />
+              <span>本地隐藏的会话（Trae 家族的「删除」也是隐藏墓碑）；取消隐藏即恢复显示。</span>
+            </div>
           )}
 
           {/* 未命名治理：只在未命名快筛激活时出现 */}
           {!archived && filter.unnamed && (
-            <div className="flex items-center gap-2 text-sm">
+            <div className="ss-hint-row">
               <Tooltip content="取每条会话的第一句提问当标题建议，人工确认后写入本地命名">
                 <Button
                   size="sm"
-                  variant="ghost"
+                  variant="soft"
                   loading={busy === 'suggest'}
                   disabled={!!busy}
                   onClick={openSuggestTitles}
                 >
-                  为未命名会话生成标题建议
+                  生成标题建议
                 </Button>
               </Tooltip>
-              <span className="text-xs text-muted">建议写入的是本工具的显示名，客户端不受影响。</span>
+              <span className="ss-subtle">建议只写本工具的显示名，客户端不受影响。</span>
             </div>
           )}
 
-          {/* 选择操作单独一行：左边说清楚「选了几条」，右边才是动作 */}
-          <div className="flex flex-wrap items-center gap-2 text-sm">
-            {checked.size > 0 && <span className="text-xs text-muted">已选 {checked.size} 条</span>}
-            <Tooltip content="按当前筛选选中全部会话（不只是当前页）">
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => void selectAllMatching()}
-                disabled={total === 0 || !!busy}
-              >
-                全选{total > 0 ? `（${total}）` : ''}
-              </Button>
-            </Tooltip>
-            {checked.size > 0 && (
+          {/* 选择操作：有选中才展开动作，没选中只留全选与一行操作提示 */}
+          {hasSel ? (
+            <div className="ss-selection">
+              <span className="ss-selection-count">已选 {checked.size} 条</span>
+              <Tooltip content="按当前筛选选中全部会话（不只是当前页）">
+                <Button size="sm" variant="ghost" onClick={() => void selectAllMatching()} disabled={total === 0 || !!busy}>
+                  全选{total > 0 ? `（${total}）` : ''}
+                </Button>
+              </Tooltip>
               <Button
                 size="sm"
                 variant="ghost"
@@ -761,153 +767,129 @@ export function SessionListPage({ mode }: { mode: SessionsMode }) {
               >
                 取消选择
               </Button>
-            )}
-            <span className="text-xs text-muted">Ctrl / Cmd + 点击行可多选；右键行有更多动作</span>
-            <span className="flex-1" />
-            {archived ? (
-              <>
-                <Tooltip content="取消归档后回到活跃列表">
-                  <Button
-                    size="sm"
-                    disabled={!hasSel || !!busy}
-                    loading={busy === 'unarchive'}
-                    onClick={() => archiveSelected(false)}
-                  >
-                    取消归档
-                  </Button>
-                </Tooltip>
-                <Tooltip content="从客户端真正删除，不可恢复">
-                  <Button
-                    size="sm"
-                    variant="danger"
-                    disabled={!hasSel || !!busy}
-                    loading={busy === 'purge'}
-                    onClick={purgeSelected}
-                  >
-                    彻底删除
-                  </Button>
-                </Tooltip>
-              </>
-            ) : (
-              <>
-                {filter.hidden ? (
-                  <Tooltip content="取消隐藏后回到活跃列表">
-                    <Button
-                      size="sm"
-                      disabled={!hasSel || !!busy}
-                      loading={busy === 'hide'}
-                      onClick={() => hideSelected(false)}
-                    >
-                      取消隐藏
+              <span className="flex-1" />
+              {archived ? (
+                <>
+                  <Tooltip content="取消归档后回到活跃列表">
+                    <Button size="sm" disabled={!hasSel || !!busy} loading={busy === 'unarchive'} onClick={() => archiveSelected(false)}>
+                      取消归档
                     </Button>
                   </Tooltip>
-                ) : (
-                  <>
-                    <Tooltip content="归档后不再出现在活跃列表；可见会话必须先归档才能彻底删除">
-                      <Button
-                        size="sm"
-                        disabled={!hasSel || visibleChecked.length === 0 || !!busy}
-                        loading={busy === 'archive'}
-                        onClick={() => archiveSelected(true)}
-                      >
-                        归档{visibleChecked.length > 0 ? `（${visibleChecked.length}）` : ''}
-                      </Button>
-                    </Tooltip>
-                    <Tooltip content="置顶：排在列表最前，不随排序变化">
-                      <Button
-                        size="sm"
-                        disabled={!hasSel || !!busy}
-                        loading={busy === 'pin'}
-                        onClick={() => pinSelected(true)}
-                      >
-                        置顶
-                      </Button>
-                    </Tooltip>
-                    <Tooltip content="本地隐藏：列表不再出现，可从「已隐藏」chip 找回">
-                      <Button
-                        size="sm"
-                        disabled={!hasSel || !!busy}
-                        loading={busy === 'hide'}
-                        onClick={() => hideSelected(true)}
-                      >
-                        隐藏
-                      </Button>
-                    </Tooltip>
-                  </>
-                )}
-                <Tooltip content="导出选中会话的正文为 Markdown（输出到数据目录 exports/）">
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={!hasSel || !!busy}
-                    loading={busy === 'export'}
-                    onClick={() => exportSelected('markdown')}
-                  >
-                    导出
-                  </Button>
-                </Tooltip>
-                {specialChecked.length > 0 && (
-                  <Tooltip content="特殊状态（已删除 / 云端 / 旧账号 / 孤立）可直接彻底删除">
-                    <Button
-                      size="sm"
-                      variant="danger"
-                      disabled={!hasSel || !!busy}
-                      loading={busy === 'purge'}
-                      onClick={purgeSelected}
-                    >
-                      彻底删除（{specialChecked.length}）
+                  <Tooltip content="从客户端真正删除，不可恢复">
+                    <Button size="sm" variant="danger" disabled={!hasSel || !!busy} loading={busy === 'purge'} onClick={purgeSelected}>
+                      彻底删除
                     </Button>
                   </Tooltip>
-                )}
-              </>
-            )}
-          </div>
-
-          {/* 删除门槛与回收站边界（P1-4）：以前只写在按钮 title 里，不悬停看不到，
-              用户会以为「彻底删除」也能像账号那样从回收站找回。 */}
-          {!filter.hidden && (
-            <p className="text-xs leading-relaxed text-muted">
-              {archived
-                ? '已归档会话可直接彻底删除；想让它回到活跃列表，用「取消归档」。'
-                : '「可见」会话要先归档才能彻底删除——这道门槛是防误删。'}
-              彻底删除会从对应客户端真正删掉数据，
-              <span className="text-bad">不进回收站、无法恢复</span>
-              （回收站只管账号）；只想让它从列表消失，用「隐藏」。
-            </p>
+                </>
+              ) : (
+                <>
+                  {filter.hidden ? (
+                    <Tooltip content="取消隐藏后回到活跃列表">
+                      <Button size="sm" disabled={!hasSel || !!busy} loading={busy === 'hide'} onClick={() => hideSelected(false)}>
+                        取消隐藏
+                      </Button>
+                    </Tooltip>
+                  ) : (
+                    <>
+                      <Tooltip content="归档后不再出现在活跃列表；可见会话必须先归档才能彻底删除">
+                        <Button
+                          size="sm"
+                          disabled={!hasSel || visibleChecked.length === 0 || !!busy}
+                          loading={busy === 'archive'}
+                          onClick={() => archiveSelected(true)}
+                        >
+                          归档{visibleChecked.length > 0 ? `（${visibleChecked.length}）` : ''}
+                        </Button>
+                      </Tooltip>
+                      <Tooltip content="置顶：排在列表最前，不随排序变化">
+                        <Button size="sm" disabled={!hasSel || !!busy} loading={busy === 'pin'} onClick={() => pinSelected(true)}>
+                          置顶
+                        </Button>
+                      </Tooltip>
+                      <Tooltip content="本地隐藏：列表不再出现，可从「已隐藏」chip 找回">
+                        <Button size="sm" disabled={!hasSel || !!busy} loading={busy === 'hide'} onClick={() => hideSelected(true)}>
+                          隐藏
+                        </Button>
+                      </Tooltip>
+                    </>
+                  )}
+                  <Tooltip content="导出选中会话的正文为 Markdown（输出到数据目录 exports/）">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={!hasSel || !!busy}
+                      loading={busy === 'export'}
+                      onClick={() => exportSelected('markdown')}
+                    >
+                      导出
+                    </Button>
+                  </Tooltip>
+                  {specialChecked.length > 0 && (
+                    <Tooltip content="特殊状态（已删除 / 云端 / 旧账号 / 孤立）可直接彻底删除">
+                      <Button size="sm" variant="danger" disabled={!hasSel || !!busy} loading={busy === 'purge'} onClick={purgeSelected}>
+                        彻底删除（{specialChecked.length}）
+                      </Button>
+                    </Tooltip>
+                  )}
+                </>
+              )}
+            </div>
+          ) : (
+            <div className="ss-hint-row">
+              <Tooltip content="按当前筛选选中全部会话（不只是当前页）">
+                <Button size="sm" variant="ghost" onClick={() => void selectAllMatching()} disabled={total === 0 || !!busy}>
+                  全选{total > 0 ? `（${total}）` : ''}
+                </Button>
+              </Tooltip>
+              <span className="ss-subtle">点击行查看正文 · Ctrl / Cmd + 点击多选 · 右键更多操作</span>
+            </div>
           )}
 
-          <div className="min-h-[140px] flex-1 overflow-auto rounded-md border border-line bg-card shadow-card">
+          {/* 删除门槛：一行说清不可逆边界，不再堆一整段灰字 */}
+          {!filter.hidden && (
+            <div className="ss-note">
+              <CircleAlert size={16} aria-hidden />
+              <span>
+                {archived ? '已归档会话可直接彻底删除；取消归档可回到活跃列表。' : '「可见」会话需先归档才能彻底删除；'}
+                彻底删除会直接删客户端数据，<strong>不进回收站、无法恢复</strong>；只想移出列表请用「隐藏」。
+              </span>
+            </div>
+          )}
+
+          <div className="ss-table-card ss-card min-h-[140px] flex-1 overflow-auto">
             {listQuery.isLoading ? (
               // 骨架行必须待在 <tbody> 里：直接塞进 div 会被浏览器搬出表格
-              <table className="w-full table-fixed border-collapse">
+              <table className="ss-table w-full table-fixed border-collapse">
                 <tbody>
                   <SkeletonRows rows={8} cols={(archived ? ARCHIVED_COLUMNS : SESSION_COLUMNS).length + 1} />
                 </tbody>
               </table>
             ) : items.length === 0 ? (
-              <EmptyState
-                archived={archived}
-                hasFilters={hasActiveFilters}
-                total={total}
-                onClear={() =>
-                  setFilter((f) => ({
-                    ...f,
-                    source: null,
-                    project: null,
-                    q: null,
-                    body: null,
-                    unnamed: false,
-                    pinned: false,
-                    hidden: false,
-                    tags: [],
-                  }))
-                }
-                onScan={scan}
-                scanning={busy === 'scan'}
-              />
+              <div className="ss-empty">
+                <EmptyState
+                  archived={archived}
+                  hasFilters={hasActiveFilters}
+                  total={total}
+                  onClear={() =>
+                    setFilter((f) => ({
+                      ...f,
+                      source: null,
+                      project: null,
+                      q: null,
+                      body: null,
+                      unnamed: false,
+                      pinned: false,
+                      hidden: false,
+                      tags: [],
+                    }))
+                  }
+                  onScan={scan}
+                  scanning={busy === 'scan'}
+                />
+              </div>
             ) : group === 'none' ? (
               <DataTable<SessionRow>
-                className="w-full table-fixed border-collapse"
+                className="ss-table w-full table-fixed border-collapse"
                 stickyHead
                 columns={columns}
                 rows={items}
@@ -945,15 +927,15 @@ export function SessionListPage({ mode }: { mode: SessionsMode }) {
                   setMenu({ x: event.clientX, y: event.clientY, row });
                 }}
                 rowClassName={(row) =>
-                  `group cursor-pointer ${selected === rowKey(row) ? 'bg-hover' : 'hover:bg-hover'}`
+                  `ss-row cursor-pointer ${selected === rowKey(row) ? 'ss-selected' : ''}`
                 }
               />
             ) : (
               groups.map((g) => (
-                <div key={g.key} className="mb-2">
+                <div key={g.key} className="ss-group">
                   <button
                     type="button"
-                    className="flex w-full cursor-pointer items-center gap-2 border-b border-line bg-sunken px-2.5 py-1.5 text-left text-xs font-semibold transition-colors duration-[var(--dur-1)] hover:bg-hover"
+                    className="ss-group-head transition-colors duration-[var(--dur-1)] hover:bg-hover"
                     onClick={() => toggle(collapsed, setCollapsed, g.key)}
                     aria-expanded={!collapsed.has(g.key)}
                   >
@@ -963,13 +945,13 @@ export function SessionListPage({ mode }: { mode: SessionsMode }) {
                       <ChevronDown size={12} aria-hidden className="shrink-0 text-muted" />
                     )}
                     <span>{g.label}</span>
-                    <span className="font-normal text-muted tabular-nums">{g.rows.length} 条</span>
+                    <span className="ss-group-count">{g.rows.length} 条</span>
                   </button>
                   {!collapsed.has(g.key) && (
                     <DataTable<SessionRow>
                       // 与不分组时同一套列宽：分组表格各自成表，auto 布局会让
                       // 标题特别长的那一组把整表撑宽、右侧列被挤出容器
-                      className="w-full table-fixed border-collapse"
+                      className="ss-table w-full table-fixed border-collapse"
                       dense
                       columns={columns}
                       rows={g.rows}
@@ -996,7 +978,7 @@ export function SessionListPage({ mode }: { mode: SessionsMode }) {
                         setMenu({ x: event.clientX, y: event.clientY, row });
                       }}
                       rowClassName={(row) =>
-                        `group cursor-pointer ${selected === rowKey(row) ? 'bg-hover' : 'hover:bg-hover'}`
+                        `ss-row cursor-pointer ${selected === rowKey(row) ? 'ss-selected' : ''}`
                       }
                     />
                   )}
@@ -1016,7 +998,7 @@ export function SessionListPage({ mode }: { mode: SessionsMode }) {
         {/* ---------------------------------------------------------- 详情分栏 */}
         {/* 宽屏挂在列表右侧（42%），窄屏回落到列表下方——同一块 DOM，断点切换 */}
         {selected && (
-          <aside className="max-h-[40%] w-full flex-none overflow-auto p-3 lg:max-h-none lg:w-[42%] lg:max-w-[560px]">
+          <aside className="ss-preview ss-card max-h-[40%] w-full flex-none overflow-auto lg:max-h-none lg:w-[42%] lg:max-w-[560px]">
             {preview.isLoading && (
               <div className="space-y-2 py-3">
                 {[0, 1, 2].map((i) => (
@@ -1026,8 +1008,8 @@ export function SessionListPage({ mode }: { mode: SessionsMode }) {
             )}
             {preview.data && (
               <>
-                <div className="mb-2 flex items-center gap-2">
-                  <h3 className="min-w-0 flex-1 truncate text-sm font-semibold">
+                <div className="ss-preview-head">
+                  <h3 className="ss-preview-title truncate">
                     {items.find((r) => rowKey(r) === selected)?.title || '（无标题）'}
                   </h3>
                   <CopyAllButton messages={preview.data.messages} />
@@ -1052,7 +1034,7 @@ export function SessionListPage({ mode }: { mode: SessionsMode }) {
                     {preview.data.note}
                   </Notice>
                 )}
-                <div className="mt-2 border-t border-dashed border-line pt-2">
+                <div className="border-t border-line pt-3">
                   <PreviewBody
                     messages={preview.data.messages}
                     highlight={filter.q ?? filter.body ?? undefined}
@@ -1121,14 +1103,10 @@ function FilterChip({
     <Tooltip content={title}>
       <button
         type="button"
-        className={`cursor-pointer rounded-md border px-2.5 py-1 text-sm transition-colors duration-[var(--dur-1)] ${
-          active
-            ? 'border-accent bg-accent font-medium text-on-accent'
-            : 'border-line bg-bg text-fg2 hover:border-line-strong hover:bg-hover hover:text-fg'
-        }`}
-        onClick={onClick}
-        // 选中态不能只靠底色表达（P2-10）：读屏靠 aria-pressed，视觉上还有字重差
+        // 分段控件样式在 sessions.css：选中态白底小阴影，未选中透明灰字
+        // 读屏靠 aria-pressed，视觉上还有字重差
         aria-pressed={active}
+        onClick={onClick}
       >
         {label}
       </button>

@@ -352,7 +352,6 @@ function LogsPane() {
             size="sm"
             variant="solid"
             value={view}
-            className="rounded-md border border-line bg-card p-0.5"
             onValueChange={(next) => {
               if (next === 'alert') {
                 openAlerts();

@@ -82,7 +82,9 @@ pub fn refresh_all(db: &Db) -> Result<RefreshReport> {
 /// 定时任务用它：关掉「启动扫描客户端」的用户不希望账号库被后台改写，
 /// 但凭据的有效性与到期时间仍要每天更新。手动「刷新状态」照旧走 `refresh_all`。
 pub fn refresh_status(db: &Db) -> Result<RefreshReport> {
-    refresh_with(db, false)
+    // 定时状态刷新要尊重账号级任务开关；手动「刷新所有账号状态」仍走 refresh_with，
+    // 不受自动任务开关影响——手动动作是用户当场点的，不该被后台开关拦住。
+    sync_with_filtered(db, &cloud::probe, Some("status"))
 }
 
 fn refresh_with(db: &Db, scan_first: bool) -> Result<RefreshReport> {
@@ -121,8 +123,28 @@ fn refresh_with(db: &Db, scan_first: bool) -> Result<RefreshReport> {
 /// 逐个解密、逐个释放：内存里同时存在的明文凭据永远只有一个。单账号失败只记进
 /// `errors`，不中断整批——「有一个账号的包坏了」不该让其余账号也刷不出来。
 fn sync_with(db: &Db, probe: &dyn Fn(&str, &Credential) -> CloudVerdict) -> Result<RefreshReport> {
+    sync_with_filtered(db, probe, None)
+}
+
+fn sync_with_filtered(
+    db: &Db,
+    probe: &dyn Fn(&str, &Credential) -> CloudVerdict,
+    task: Option<&str>,
+) -> Result<RefreshReport> {
     let mut report = RefreshReport::default();
-    let rows = repo::list(db)?;
+    // 生效口径 = 账号级开关 AND 平台级开关板：只读 all() 会让任务页的平台开关失效
+    let flags = super::taskflags::effective_all(db).unwrap_or_default();
+    let rows: Vec<_> = repo::list(db)?
+        .into_iter()
+        .filter(|row| {
+            task.is_none()
+                || flags
+                    .get(&row.iid)
+                    .and_then(|row_flags| row_flags.get(task.unwrap_or("")))
+                    .copied()
+                    .unwrap_or(true)
+        })
+        .collect();
     report.total = rows.len();
 
     for row in rows {

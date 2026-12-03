@@ -66,7 +66,7 @@ export function didaColumns(opts: {
                   content={`清单子项 ${progress.done}/${progress.total} 已完成`}
                   focusable={false}
                 >
-                  <span className="shrink-0 rounded-sm bg-hover px-1 text-xs tabular-nums text-fg2">
+                  <span className="shrink-0 rounded-full bg-hover px-2 py-0.5 text-xs tabular-nums text-fg2">
                     {progress.done}/{progress.total}
                   </span>
                 </Hint>
@@ -148,7 +148,7 @@ export function didaColumns(opts: {
         task.priority === 0 ? (
           <span className="text-muted">—</span>
         ) : (
-          <Tag tone={PRIORITY_TONE[task.priority] ?? 'muted'}>
+          <Tag tone={PRIORITY_TONE[task.priority] ?? 'muted'} className="rounded-full px-2.5">
             {priorityLabel(task.priority)}
           </Tag>
         ),
@@ -197,7 +197,7 @@ export function didaColumns(opts: {
         ) : (
           <span className="flex min-w-0 flex-wrap gap-1">
             {task.tags.slice(0, 3).map((tag) => (
-              <Tag key={tag} tone="info" variant="outline">
+              <Tag key={tag} tone="info" variant="outline" className="rounded-full px-2.5">
                 {tag}
               </Tag>
             ))}
@@ -230,11 +230,11 @@ export function didaTrail(
               type="button"
               variant="ghost"
               size="sm"
-              className="h-6 w-6 p-0"
+              className="h-8 w-8 p-0"
               aria-label={`恢复「${task.title}」进行中`}
               onClick={() => onReopen(task)}
             >
-              <RotateCcw size={13} />
+              <RotateCcw size={16} />
             </Button>
           </Hint>
         )}
@@ -244,11 +244,11 @@ export function didaTrail(
               type="button"
               variant="ghost"
               size="sm"
-              className="h-6 w-6 p-0"
+              className="h-8 w-8 p-0"
               aria-label={`完成「${task.title}」`}
               onClick={() => onComplete(task)}
             >
-              <CheckCircle2 size={13} />
+              <CheckCircle2 size={16} />
             </Button>
           </Hint>
         )}
@@ -258,11 +258,11 @@ export function didaTrail(
               type="button"
               variant="ghost"
               size="sm"
-              className="h-6 w-6 p-0"
+              className="h-8 w-8 p-0"
               aria-label={`在「${task.title}」下新建子任务`}
               onClick={() => onAddChild(task)}
             >
-              <Plus size={13} />
+              <Plus size={16} />
             </Button>
           </Hint>
         )}
@@ -271,11 +271,11 @@ export function didaTrail(
             type="button"
             variant="ghost"
             size="sm"
-            className="h-6 w-6 p-0"
+            className="h-8 w-8 p-0"
             aria-label={`编辑「${task.title}」`}
             onClick={() => onEdit(task)}
           >
-            <Pencil size={13} />
+            <Pencil size={16} />
           </Button>
         </Hint>
         <Hint content="删除任务（可撤销）">
@@ -287,7 +287,7 @@ export function didaTrail(
             aria-label={`删除「${task.title}」`}
             onClick={() => onDelete(task)}
           >
-            <Trash2 size={13} />
+            <Trash2 size={16} />
           </Button>
         </Hint>
       </div>

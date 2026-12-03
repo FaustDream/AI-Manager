@@ -83,7 +83,7 @@ export function ProjectDialog({
       open={open}
       wide
       title={editing ? '编辑清单' : '新建清单'}
-      subtitle="清单的颜色、视图与类型由滴答平台提供选项；智能清单开关只影响本工具聚合"
+      subtitle="颜色、视图与类型来自滴答平台；智能清单开关只影响本机聚合"
       onClose={onClose}
       footer={
         <>
@@ -96,7 +96,7 @@ export function ProjectDialog({
         </>
       }
     >
-      <div className="flex flex-col gap-3">
+      <div className="flex flex-col gap-4">
         <Field label="清单名称" htmlFor="dida-project-name">
           <Input
             id="dida-project-name"

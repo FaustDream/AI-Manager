@@ -30,18 +30,32 @@ mod http {
     use serde_json::{json, Value};
     use std::sync::Arc;
 
-    /// 命令通道端口。5273 是 vite dev server，这里错开一位；
-    /// vite.config.ts 的 proxy 与本常量必须成对改。bin 入口用它绑定。
-    pub const WEB_PORT: u16 = 5274;
+    /// 默认命令通道端口。5273 是 vite dev server，这里错开一位；
+    /// vite.config.ts 的 proxy 与本默认值必须成对改。
+    pub const DEFAULT_WEB_PORT: u16 = 5274;
 
-    /// listener 由调用方传入：bin 用固定端口（便于给占用提示），
+    /// 运行期端口：启动器用 `AIMANAGER_WEB_PORT` 指定（保存配置后重启生效）。
+    /// 非法值回落默认端口——端口写错时服务起不来，不如按默认端口先跑起来。
+    pub fn web_port() -> u16 {
+        std::env::var("AIMANAGER_WEB_PORT")
+            .ok()
+            .and_then(|raw| raw.trim().parse::<u16>().ok())
+            .filter(|port| *port != 0)
+            .unwrap_or(DEFAULT_WEB_PORT)
+    }
+
+    /// listener 由调用方传入：bin 用运行期端口（便于给占用提示），
     /// 测试用临时端口做全链路验证。
     pub async fn serve(listener: tokio::net::TcpListener, state: AppState) -> std::io::Result<()> {
         let dist = crate::app::paths::web_dist();
+        // 安全面按实际监听端口判定：端口可由启动器改，同源白名单不能写死。
+        let port = listener.local_addr()?.port();
         let router = Router::new()
             .route("/cmd/{name}", post(cmd_entry))
             .route("/events", get(events_sse))
-            .layer(axum::middleware::from_fn(security_guard))
+            .layer(axum::middleware::from_fn(move |req, next| {
+                security_guard(req, next, port)
+            }))
             .fallback(static_entry)
             .with_state((Arc::new(state), Arc::new(dist)));
 
@@ -60,6 +74,7 @@ mod http {
     async fn security_guard(
         req: axum::extract::Request,
         next: axum::middleware::Next,
+        port: u16,
     ) -> axum::response::Response {
         use axum::http::{header, Method, StatusCode};
 
@@ -68,13 +83,11 @@ mod http {
             .get(header::ORIGIN)
             .and_then(|v| v.to_str().ok())
         {
-            let trusted = matches!(
-                origin,
-                "http://127.0.0.1:5273"
-                    | "http://localhost:5273"
-                    | "http://127.0.0.1:5274"
-                    | "http://localhost:5274"
-            );
+            // dev server 固定 5273；同源页面的 POST 带的是本服务实际监听端口。
+            let self_origin = |host: &str| format!("http://{host}:{port}");
+            let trusted = matches!(origin, "http://127.0.0.1:5273" | "http://localhost:5273")
+                || origin == self_origin("127.0.0.1")
+                || origin == self_origin("localhost");
             if !trusted {
                 return (StatusCode::FORBIDDEN, "Origin 不受信任").into_response();
             }
@@ -197,7 +210,7 @@ mod http {
     }
 }
 
-pub use http::{serve, WEB_PORT};
+pub use http::{serve, web_port, DEFAULT_WEB_PORT};
 
 fn args_error(message: &str) -> String {
     super::err_text(AppError::new(ErrorKind::Invalid, message.to_string()))
@@ -345,6 +358,29 @@ pub async fn dispatch(state: &AppState, name: &str, v: &Value) -> Result<Value, 
         "account_refresh_credentials" => {
             let iids = arg(v, "iids")?;
             to_json(cmd::accounts::account_refresh_credentials(state, iids).await)
+        }
+        "account_token_expiry" => {
+            let iid = arg(v, "iid")?;
+            to_json(cmd::accounts::account_token_expiry(state, iid).await)
+        }
+        "account_task_flags" => {
+            let iid = arg(v, "iid")?;
+            to_json(cmd::accounts::account_task_flags(state, iid).await)
+        }
+        "account_task_flags_set" => {
+            let (iid, flags) = (arg(v, "iid")?, arg(v, "flags")?);
+            to_json(cmd::accounts::account_task_flags_set(state, iid, flags).await)
+        }
+        "account_task_board" => to_json(cmd::accounts::account_task_board(state).await),
+        "account_task_board_set" => {
+            let board = arg(v, "board")?;
+            to_json(cmd::accounts::account_task_board_set(state, board).await)
+        }
+        "account_task_board_reset" => to_json(cmd::accounts::account_task_board_reset(state).await),
+        "account_update_token" => {
+            let (iid, token, expires_at) =
+                (arg(v, "iid")?, arg(v, "token")?, arg(v, "expires_at")?);
+            to_json(cmd::accounts::account_update_token(state, iid, token, expires_at).await)
         }
         "account_switch" => {
             let iid = arg(v, "iid")?;

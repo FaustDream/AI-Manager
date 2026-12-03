@@ -14,8 +14,7 @@ import { numOr } from '@/lib/num';
 import { Button } from '@/components/ui/button';
 import { Section } from '@/components/ui/card';
 import { Dialog } from '@/components/ui/dialog';
-import { Input, SkeletonBlock, SkeletonRows, StateBlock } from '@/components/ui/form';
-import { DataTable, type Column } from '@/components/ui/table';
+import { Input, SkeletonBlock, StateBlock } from '@/components/ui/form';
 import { Hint, Picker, Switch, Tabs, Tag, Tooltip } from '@/components/ui';
 import { toast } from '@/components/ui/toast';
 import {
@@ -35,8 +34,6 @@ const LogsPage = lazy(() => import('@/capabilities/logs/page'));
 import type {
   AppConfig,
   CapabilityMatrix,
-  FeatureMatrix,
-  FeatureRow,
   HealthReport,
   RuleKind,
   Schedule,
@@ -70,7 +67,6 @@ export default function SettingsPage() {
           <AppearancePane />
           <PageSwitchPane />
           <GeneralPane />
-          <FeaturesPane />
           <ConfigPane />
         </>
       )}
@@ -118,7 +114,7 @@ function TabBar({ tab, onChange }: { tab: TabKey; onChange: (t: TabKey) => void 
       variant="solid"
       value={tab}
       onValueChange={(next) => onChange(next as TabKey)}
-      className="self-start rounded-lg border border-line bg-card p-1 shadow-card"
+      className="self-start"
       items={tabs.map((item) => {
         const Icon = item.icon;
         return { value: item.key, label: item.label, icon: <Icon size={14} /> };
@@ -557,117 +553,6 @@ function ConfigPane() {
 
 
 /**
- * 「各软件功能」：哪个软件在界面上露出哪个入口，在这里勾，页面里不再写死。
- *
- * 两层判据都在后端：可用性来自 `app/capability.rs` 的能力表（平台本身做不到的格子
- * 只显示原因、不给勾——勾上也只是一次必然失败的操作），勾选状态即时写进
- * `data/config.toml` 的 `[features.*]`。这里改的是**界面入口**，不改变平台能力，
- * 也不会停掉已经排好的定时任务。
- */
-function FeaturesPane() {
-  const qc = useQueryClient();
-  const { busy, run: runBusy } = useBusy();
-  const matrix = useQuery<FeatureMatrix>({
-    queryKey: ['platform-features'],
-    queryFn: () => queryCmd('platform_features'),
-  });
-  const data = matrix.data;
-
-  const toggle = (platform: string, feature: string, next: boolean) =>
-    runBusy(`feature:${platform}:${feature}`, async () => {
-      // config_set 是整份覆盖，先把当前配置读回来再改这一格。
-      // 读不到就不写：拿半份配置覆盖会把别的设置一起冲掉。
-      const cfg = await queryCmd('config_get').catch(() => null);
-      if (!cfg) {
-        toast('读不到当前配置，稍后再试一次');
-        return;
-      }
-      const current = cfg.features ?? {};
-      const saved = await runCmd('config_set', {
-        config: {
-          ...cfg,
-          features: {
-            ...current,
-            [platform]: { ...(current[platform] ?? {}), [feature]: next },
-          },
-        },
-      });
-      if (saved === undefined) return;
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: ['platform-features'] }),
-        qc.invalidateQueries({ queryKey: ['config'] }),
-      ]);
-    });
-
-  const columns: Column<FeatureRow>[] = data
-    ? [
-        {
-          key: 'platform',
-          header: '软件',
-          width: 180,
-          cell: (row) => <span className="whitespace-nowrap font-medium">{row.label}</span>,
-        },
-        ...data.features.map((feature, index) => ({
-          key: feature.key,
-          header: (
-            <Hint focusable={false} content={feature.hint}>
-              {feature.label}
-            </Hint>
-          ),
-          width: 116,
-          cell: (row: FeatureRow) => {
-            const cell = row.cells[index];
-            // 平台本身没有的能力：给原因，不给勾
-            if (!cell.available) {
-              return (
-                <Hint focusable={false} className="cursor-help text-xs text-muted" content={cell.note}>
-                  平台不支持
-                </Hint>
-              );
-            }
-            return (
-              <Switch
-                checked={cell.enabled}
-                disabled={!!busy}
-                label={`${row.label}：${feature.label}`}
-                hint={feature.hint}
-                size="sm"
-                onCheckedChange={(next) => toggle(row.key, feature.key, next)}
-              />
-            );
-          },
-        })),
-      ]
-    : [];
-
-  return (
-    <Section
-      title={
-        <Hint
-          focusable={false}
-          content="控制账号中心显示哪些入口；取消勾选不会删除凭据，也不影响已排好的定时任务。平台不支持的格子只给原因，不给勾。"
-        >
-          各软件功能
-        </Hint>
-      }
-    >
-      {!data && (
-        <table className="w-full border-collapse">
-          <tbody>
-            <SkeletonRows rows={4} cols={5} />
-          </tbody>
-        </table>
-      )}
-      {data && (
-        <div className="overflow-x-auto">
-          <DataTable dense columns={columns} rows={data.platforms} rowKey={(row) => row.key} empty={null} />
-        </div>
-      )}
-    </Section>
-  );
-}
-
-/**
  * 「已知限制」：平台侧的硬约束，本应用改不了的，集中说清楚。
  * 文案真源在后端能力表（`app/capability.rs` 的 LIMITS），与矩阵同一处维护——
  * 账号中心的行为一变，限制文案跟着变，不会两边对不上。
@@ -887,7 +772,7 @@ function RuntimePane() {
   );
 }
 
-/** 已归档会话的入口：归档列表已拆成独立页（manifest.hidden，不占顶部导航），从设置进入。 */
+/** 已归档会话的入口：归档列表已拆成独立页（manifest.hidden，不占底部导航），从设置进入。 */
 function ArchiveEntryPane() {
   // 带上条数：自动归档是按时间静默跑的，不在这儿显示条数，用户根本不知道它有没有生效
   const archived = useQuery({

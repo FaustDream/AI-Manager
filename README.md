@@ -2,6 +2,8 @@
 
 <sub><b>English</b> · <a href="README.zh-CN.md">简体中文</a></sub>
 
+<img src="assets/logo.png" width="96" alt="AI Manager logo">
+
 # AI Manager
 
 **You have three AI coding clients, and you spend the day switching between their logins.**
@@ -79,9 +81,9 @@ Both artifacts live in [Releases](https://github.com/FaustDream/AI-Manager/relea
 
 Requirements: Windows 10 or later plus a modern browser (Edge, Chrome, …). No .NET, no WebView2, no administrator rights.
 
-> Daily use is handled by the **tray launcher** `ai-manager-launcher.exe`: double-click it (or the Start-menu/desktop shortcut) and it lives in the system tray, starts the local backend and opens the page. The tray icon reflects the service state; the right-click menu starts / stops / restarts the project, and a left click opens a status window with the backend console output and the structured call-chain log. Closing the browser tab does **not** stop the backend — quit via the tray menu "关闭项目" or the power button in the page's top bar.
+> Daily use is handled by the **tray launcher** `ai-manager-launcher.exe`: double-click it (or the Start-menu/desktop shortcut) and it opens the "项目服务控制台" panel while staying in the system tray, starts the local backend and opens the page. The panel shows service state and the panel URL, with buttons to start / restart / stop the project and open the UI. "监听配置" changes the listen port (takes effect after restarting the project; the backend only binds 127.0.0.1); "开机启动" offers two modes — silently stay in the tray, or silently start the project too; "检查更新" reuses the backend's version check and reports into the log. "输出日志" combines backend stdout/stderr with the structured `app.jsonl` call-chain log. Closing the browser tab does **not** stop the backend — use the panel's stop button, the tray menu, or the power button at the right end of the page's bottom dock. The panel's X only hides it into the tray.
 >
-> `start.cmd` remains the development fallback: it incrementally rebuilds the backend before launching. Autostart on login is toggled from the launcher's tray menu.
+> `start.cmd` remains the development fallback: it incrementally rebuilds the backend before launching. The listen port can also be set via `AIMANAGER_WEB_PORT`, which takes precedence over the value saved in the panel.
 
 > **Unsigned build.** On first launch Windows SmartScreen may show "Windows protected your PC" — choose "More info" → "Run anyway". Every release ships a `SHA256SUMS.txt` so you can verify what you downloaded.
 

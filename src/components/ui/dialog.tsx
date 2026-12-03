@@ -43,24 +43,24 @@ export function Dialog({
       }}
     >
       <RadixDialog.Portal>
-        <RadixDialog.Overlay className="fixed inset-0 z-40 bg-scrim data-[state=open]:animate-[fade-in_var(--dur-2)_ease-out]" />
+        <RadixDialog.Overlay className="fixed inset-0 z-40 bg-scrim backdrop-blur-[2px] data-[state=open]:animate-[fade-in_var(--dur-2)_ease-out]" />
         <RadixDialog.Content
           // 无副标题时显式给空描述，避免 Radix 的「缺少 Description」警告；标题已由 Title 关联。
           aria-describedby={subtitle ? undefined : ''}
           className={cn(
-            'fixed inset-0 z-40 m-auto flex h-fit max-h-[85vh] w-[calc(100%-3rem)] flex-col overflow-hidden rounded-xl border border-line bg-bg shadow-pop',
+            'fixed inset-0 z-40 m-auto flex h-fit max-h-[85vh] w-[calc(100%-3rem)] flex-col overflow-hidden rounded-[24px] border border-line/60 bg-card shadow-pop',
             'data-[state=open]:animate-[dialog-in_var(--dur-2)_ease-out]',
             xwide ? 'max-w-[1040px]' : wide ? 'max-w-[560px]' : 'max-w-[420px]',
           )}
         >
-          <header className="flex items-start gap-3 border-b border-line px-5 py-3.5">
+          <header className="flex items-start gap-3 border-b border-line px-6 py-4">
             <div className="min-w-0 flex-1">
               <RadixDialog.Title asChild>
-                <h3 className="text-md leading-5 font-semibold">{title}</h3>
+                <h3 className="text-lg leading-7 font-semibold tracking-tight">{title}</h3>
               </RadixDialog.Title>
               {subtitle && (
                 <RadixDialog.Description asChild>
-                  <p className="mt-1 text-xs leading-4 text-muted">{subtitle}</p>
+                  <p className="mt-1 text-sm leading-5 text-muted">{subtitle}</p>
                 </RadixDialog.Description>
               )}
             </div>
@@ -74,15 +74,15 @@ export function Dialog({
                 type="button"
                 aria-label="关闭"
                 title="关闭（Esc）"
-                className="-mt-0.5 -mr-1 grid h-6 w-6 shrink-0 cursor-pointer place-items-center rounded-sm text-muted transition-colors duration-[var(--dur-1)] hover:bg-hover hover:text-fg"
+                className="-mt-0.5 -mr-1 grid h-7 w-7 shrink-0 cursor-pointer place-items-center rounded-full text-muted transition-colors duration-[var(--dur-1)] hover:bg-hover hover:text-fg"
               >
-                <X size={14} />
+                <X size={16} />
               </button>
             </RadixDialog.Close>
           </header>
-          <div className="min-h-0 flex-1 overflow-auto px-5 py-4">{children}</div>
+          <div className="min-h-0 flex-1 overflow-auto px-6 py-5">{children}</div>
           {footer && (
-            <footer className="flex flex-wrap justify-end gap-2 border-t border-line px-5 py-3">
+            <footer className="flex flex-wrap justify-end gap-2 border-t border-line px-6 py-4">
               {footer}
             </footer>
           )}

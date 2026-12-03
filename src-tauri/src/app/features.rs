@@ -179,6 +179,23 @@ pub fn available(platform: &str, feature: &str) -> bool {
     )
 }
 
+/// 平台键与展示名（按界面顺序）。任务开关板与功能矩阵共用同一份平台名单，
+/// 界面不再各自维护一份「有哪些平台」。
+pub fn platforms() -> impl Iterator<Item = (&'static str, &'static str)> {
+    PLATFORMS.iter().map(|p| (p.key, p.label))
+}
+
+/// 功能表平台键 → 展示名；未知平台返回 None。
+pub fn platform_label(platform: &str) -> Option<&'static str> {
+    platform_def(platform).map(|p| p.label)
+}
+
+/// 不可用的原因（能力表原文）。可用或未知平台时返回空串。
+/// 任务开关板拒绝跨平台移动时要把原因原样告诉用户，所以在这里开一个出口。
+pub fn unavailable_note(platform: &str, feature: &str) -> String {
+    note_of(platform, feature)
+}
+
 /// 不可用的原因：直接复用能力表的原文，界面不再另写一套解释。
 fn note_of(platform: &str, feature: &str) -> String {
     match platform_def(platform).and_then(|def| capability::support_of(def.capability, feature)) {

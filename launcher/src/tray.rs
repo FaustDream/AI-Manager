@@ -1,4 +1,4 @@
-//! 托盘与右键菜单。图标四态由 icons.rs 运行时绘制，菜单项可用性随状态机走。
+//! 托盘与右键菜单。图标四态由内嵌产品 logo 变换而来，菜单项可用性随状态机走。
 
 use crate::autostart;
 use crate::icons;
@@ -52,10 +52,10 @@ impl Tray {
         let _ = menu.append(&quit_item);
 
         let icons = Icons {
-            running: icons::filled([34, 197, 94]),
-            busy: icons::filled([234, 179, 8]),
-            failed: icons::filled([239, 68, 68]),
-            stopped: icons::ring([113, 128, 150]),
+            running: icons::normal(),
+            busy: icons::busy(),
+            failed: icons::failed(),
+            stopped: icons::stopped(),
         };
 
         // 左键留给「查看状态」，菜单固定走右键

@@ -133,6 +133,7 @@ const decorateHealth = (a: AccountView, cell: Cell): Cell => {
 const loginCell = (a: AccountView): Cell => {
   const state = a.login;
   if (!state) return legacyLoginCell(a);
+  const days = leftDays(a);
   // 第二行只放凭据形态——它是区分各平台的那一条信息，窄窗口下也不会被截断。
   // 到期日不挤在这里：窄窗口表格会把列压到 90px，日期首当其冲被省略号吃掉。
   // 日期该出现的地方是它本身就是结论的时候（已过期 / 3 天内到期，主行自带），
@@ -145,8 +146,20 @@ const loginCell = (a: AccountView): Cell => {
     title: [
       state.detail,
       state.shape.multi_account ? '一份凭据一个账号，多账号并存互不覆盖' : '',
-      state.expires_at ? `凭据到期：${fmtFullDay(state.expires_at)}` : '',
-      state.switchable ? '可一键切换到客户端' : '',
+      state.expires_at
+        ? `凭据到期：${fmtFullDay(state.expires_at)}${
+            days === null
+              ? ''
+              : days < 0
+                ? ` · 已过期 ${Math.abs(days)} 天`
+                : ` · 剩 ${days} 天`
+          }`
+        : '',
+      state.switchable
+        ? state.expires_at
+          ? '可一键切换到客户端；到期后需在客户端重新登录一次，再回来刷新凭据'
+          : '可一键切换到客户端'
+        : '',
       state.shape.expiry_known ? '' : '这个平台不下发凭据到期时间',
     ]
       .filter(Boolean)

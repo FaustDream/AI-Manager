@@ -101,22 +101,22 @@ async fn full_http_roundtrip_and_security() {
     assert_eq!(body["ok"], true);
     assert_eq!(body["data"], json!(env!("CARGO_PKG_VERSION")));
 
-    // 托管页面同源形态：生产里页面与命令通道同端口（5274），浏览器对同源
-    // POST 也会带 Origin，白名单漏了它整个界面就全 403。
+    // 托管页面同源形态：页面与命令通道同端口，浏览器对同源 POST 也会带 Origin。
+    // 白名单按实际监听端口判定（端口可由启动器改），随机端口的测试服务器同样放行。
     let resp = client
         .post(&url)
         .header("x-ai-manager-web", "1")
-        .header("Origin", "http://127.0.0.1:5274")
+        .header("Origin", format!("http://{addr}"))
         .send()
         .await
         .unwrap();
     assert_eq!(resp.status(), 200);
 
-    // 白名单外的本机端口不在信任面内（测试服务器自己就是随机端口）
+    // 非监听端口不在信任面内：端口改成运行期配置后，默认端口也不再无条件受信
     let resp = client
         .post(&url)
         .header("x-ai-manager-web", "1")
-        .header("Origin", format!("http://{addr}"))
+        .header("Origin", "http://127.0.0.1:1")
         .send()
         .await
         .unwrap();

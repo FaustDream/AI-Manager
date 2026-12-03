@@ -71,7 +71,7 @@ export function Picker({
           collisionPadding={8}
           className={cn(
             'z-[65] max-h-[min(320px,var(--radix-select-content-available-height))] min-w-[var(--radix-select-trigger-width)]',
-            'overflow-hidden rounded-md border border-line bg-card shadow-pop',
+            'overflow-hidden rounded-xl border border-line/60 bg-card shadow-pop',
             'data-[state=open]:animate-[fade-in_var(--dur-2)_ease-out]',
           )}
         >
@@ -85,7 +85,7 @@ export function Picker({
                 value={opt.value}
                 disabled={opt.disabled}
                 className={cn(
-                  'relative flex cursor-pointer select-none items-center gap-2 rounded-sm py-1.5 pl-6 pr-2 text-sm text-fg2 outline-none',
+                  'relative flex cursor-pointer select-none items-center gap-2 rounded-lg py-1.5 pl-6 pr-2 text-sm text-fg2 outline-none',
                   'data-[highlighted]:bg-hover data-[highlighted]:text-fg',
                   'data-[state=checked]:text-fg data-[disabled]:cursor-default data-[disabled]:opacity-45',
                 )}

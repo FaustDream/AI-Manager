@@ -6,7 +6,7 @@ export const manifest: Manifest = {
   title: '媒体资料库',
   icon: 'catalog',
   order: 9,
-  group: '效率工具',
+  group: '媒体资料库',
   note: '全球综艺、动漫、漫画与影视元数据，确认发行日历与来源采集',
   fluid: true,
 };

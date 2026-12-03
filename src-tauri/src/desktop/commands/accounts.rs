@@ -376,6 +376,153 @@ pub async fn account_refresh_credential(
     outcome.map_err(err_text)
 }
 
+/// 读取 token 自身的有效期：只解 JWT payload 的 `exp`，不联网、不写库。
+///
+/// 与界面上的「凭据到期」可能不同——后者优先用客户端票据写的到期时间；
+/// 这里只回答「这张 token 到什么时候」。非 JWT / 没有 exp 时返回 null，
+/// 界面要说「平台未提供」，不能当成 0 或已过期。
+pub async fn account_token_expiry(
+    state: &AppState,
+    iid: String,
+) -> std::result::Result<Option<i64>, String> {
+    let db = state.db.clone();
+    crate::app::runtime::blocking(move || {
+        let bytes = crate::app::accounts::repo::secret_of(&db, &iid)?.ok_or_else(|| {
+            AppError::new(crate::app::error::ErrorKind::Invalid, "这个账号没有保存凭据")
+        })?;
+        let cred = crate::app::accounts::credential::Credential::parse(&bytes)?;
+        Ok::<_, AppError>(crate::app::timeutil::jwt_exp_ms(&cred.token))
+    })
+    .await
+    .map_err(err_text)?
+    .map_err(err_text)
+}
+
+/// 读取一个账号的任务开关；没写过的任务按「开」处理，界面据此画开关。
+pub async fn account_task_flags(
+    state: &AppState,
+    iid: String,
+) -> std::result::Result<crate::app::accounts::taskflags::Flags, String> {
+    let db = state.db.clone();
+    crate::app::runtime::blocking(move || crate::app::accounts::taskflags::get(&db, &iid))
+        .await
+        .map_err(err_text)?
+        .map_err(err_text)
+}
+
+/// 写入一个账号的任务开关。`config_set` 是整份覆盖，这里按 iid 合并，
+/// 不会把别的账号或别的配置冲掉。
+pub async fn account_task_flags_set(
+    state: &AppState,
+    iid: String,
+    flags: crate::app::accounts::taskflags::Flags,
+) -> std::result::Result<(), String> {
+    let db = state.db.clone();
+    crate::app::runtime::blocking(move || crate::app::accounts::taskflags::set(&db, &iid, flags))
+        .await
+        .map_err(err_text)?
+        .map_err(err_text)
+}
+
+/// 读取平台任务开关板：布局 + 能力表推导出的标签与支持范围。
+pub async fn account_task_board(
+    state: &AppState,
+) -> std::result::Result<crate::app::accounts::taskboard::TaskBoard, String> {
+    let db = state.db.clone();
+    crate::app::runtime::blocking(move || crate::app::accounts::taskboard::view(&db))
+        .await
+        .map_err(err_text)?
+        .map_err(err_text)
+}
+
+/// 保存开关板（含拖拽后的分组 / 顺序 / 归属与开关状态）。
+/// 冲突（平台不支持、同组重复）由后端复核并原样回给界面，不静默丢弃。
+pub async fn account_task_board_set(
+    state: &AppState,
+    board: crate::app::accounts::taskboard::StoredBoard,
+) -> std::result::Result<crate::app::accounts::taskboard::TaskBoard, String> {
+    let db = state.db.clone();
+    let started = std::time::Instant::now();
+    let groups = board.groups.len();
+    let result =
+        crate::app::runtime::blocking(move || crate::app::accounts::taskboard::save(&db, board))
+            .await
+            .map_err(err_text)?;
+    match &result {
+        Ok(_) => log::action(
+            "account_task_board_set",
+            "user",
+            true,
+            started.elapsed().as_millis() as u64,
+            format!("保存平台任务开关：{groups} 个分组"),
+        ),
+        Err(e) => log::fail(
+            "accounts",
+            "account_task_board_set",
+            format!("保存平台任务开关失败：{}", e.message),
+            e.evidence(),
+        ),
+    }
+    result.map_err(err_text)
+}
+
+/// 恢复默认布局：按能力表重新生成，丢弃用户摆过的位置。
+pub async fn account_task_board_reset(
+    state: &AppState,
+) -> std::result::Result<crate::app::accounts::taskboard::TaskBoard, String> {
+    let db = state.db.clone();
+    let result = crate::app::runtime::blocking(move || crate::app::accounts::taskboard::reset(&db))
+        .await
+        .map_err(err_text)?;
+    if result.is_ok() {
+        log::action(
+            "account_task_board_reset",
+            "user",
+            true,
+            0,
+            "恢复默认任务开关布局",
+        );
+    }
+    result.map_err(err_text)
+}
+
+/// 更新账号 Token 并立即生效。只记平台与长度，**不记令牌本身**。
+pub async fn account_update_token(
+    state: &AppState,
+    iid: String,
+    token: String,
+    expires_at: Option<i64>,
+) -> std::result::Result<crate::app::accounts::token::UpdateTokenOutcome, String> {
+    let db = state.db.clone();
+    let target = iid.clone();
+    let len = token.chars().count();
+    let started = std::time::Instant::now();
+    let result = crate::app::runtime::blocking(move || {
+        crate::app::accounts::token::update_token(&db, &target, &token, expires_at)
+    })
+    .await
+    .map_err(err_text)?;
+    match &result {
+        Ok(out) => log::action(
+            "account_update_token",
+            "user",
+            true,
+            started.elapsed().as_millis() as u64,
+            format!(
+                "更新 Token {iid}：{} · {len} 字符 · {}",
+                out.platform, out.message
+            ),
+        ),
+        Err(e) => log::fail(
+            "accounts",
+            "account_update_token",
+            format!("更新 Token {iid} 失败：{}", e.message),
+            serde_json::json!({ "kind": e.kind.as_str(), "iid": iid, "len": len }).to_string(),
+        ),
+    }
+    result.map_err(err_text)
+}
+
 /// 批量刷新凭据：按平台分组，每家客户端只重扫一次。
 /// `iids` 为空表示刷新库里全部账号。
 pub async fn account_refresh_credentials(

@@ -1,14 +1,14 @@
-// 账号中心：四个模块的容器（账号 / 技能 MCP / 会话 / 接口反代）。
+// 账号中心：本机账号列表页。
 //
 // 这一层只做两件事：
-//   1. 备齐三个槽位（工具条 / 内容 / 模块入口），数据口径与查询键保持原样；
+//   1. 备齐两个槽位（工具条 / 内容），数据口径与查询键保持原样；
 //   2. 按当前主题从 skins 注册表取骨架，页面不写死区块顺序。
 //
-// 其余三个模块的页面原样嵌入（懒加载），不改它们的信息结构——迁移的是入口，不是功能。
+// 技能 MCP / 会话 / 接口反代已是底部导航的一级页，不再由本页嵌入。
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { confirmAction } from '@/components/ui/confirm';
 import { queryCmd, runCmd, useBusy } from '@/lib/cmd';
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { errKind, errText } from '@/lib/ipc';
 import { StateBlock } from '@/components/ui/form';
 import { toast } from '@/components/ui/toast';
@@ -20,7 +20,6 @@ import {
   usePlatformFeatures,
 } from '@/lib/features';
 import type { AccountView } from '@/lib/types';
-import { ACCOUNT_MODULES, ModuleDock, type ModuleKey } from './dock';
 import { AccountDetailDialog } from './detail';
 import { RestoreDialog, SwitchDialog } from './actions';
 import { AccountList } from './list';
@@ -30,11 +29,6 @@ import { moveGroupBy, useGroupDrag } from './use-group-drag';
 import { groupAccounts } from './platform-presentation';
 import { getAccountLayout } from '@/app/skins/registry';
 import { useThemeChoice } from '@/lib/theme';
-
-/** 嵌入的模块按需加载：不打开就不会下载它们的 chunk。 */
-const HostedHub = lazy(() => import('@/capabilities/hub/page'));
-const HostedSessions = lazy(() => import('@/capabilities/sessions/page'));
-const HostedModelApi = lazy(() => import('@/capabilities/model-api/page'));
 
 export default function AccountCenterPage() {
   const qc = useQueryClient();
@@ -51,26 +45,6 @@ export default function AccountCenterPage() {
     queryKey: ['switchable'],
     queryFn: () => queryCmd('account_switchable'),
   });
-
-  // 模块默认落在「账号」；从别处（命令面板 / 会话快搜）跳进来时带 aim.focusModule
-  const [module, setModule] = useState<ModuleKey>(() => {
-    const wanted = sessionStorage.getItem('aim.focusModule');
-    sessionStorage.removeItem('aim.focusModule');
-    return ACCOUNT_MODULES.some((m) => m.id === wanted) ? (wanted as ModuleKey) : 'accounts';
-  });
-
-  // 壳层把「go('sessions')」改道到本页时只发事件：已经在本页时不必重挂组件
-  useEffect(() => {
-    const onModule = (event: Event) => {
-      const id = (event as CustomEvent<string>).detail;
-      // 事件与 sessionStorage 是同一件事的两条路径：已经在本页时只走事件，
-      // 留下那个键会让下次重新挂载时莫名其妙跳到别的模块，所以在这里顺手清掉
-      sessionStorage.removeItem('aim.focusModule');
-      if (ACCOUNT_MODULES.some((m) => m.id === id)) setModule(id as ModuleKey);
-    };
-    window.addEventListener('aim:module', onModule);
-    return () => window.removeEventListener('aim:module', onModule);
-  }, []);
 
   const [selected, setSelected] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
@@ -104,21 +78,19 @@ export default function AccountCenterPage() {
     return out;
   }, [rows]);
 
-  // 从别处跳过来时带着要看的 iid：挂载后直接选中那一行，并切回账号模块。
+  // 从别处跳过来时带着要看的 iid：挂载后直接选中那一行。
   // 用 sessionStorage 而不是 URL 参数：壳层没有地址栏，页面间传值只活这一次。
   useEffect(() => {
     const iid = sessionStorage.getItem('aim.focusAccount');
     if (!iid) return;
     sessionStorage.removeItem('aim.focusAccount');
-    setModule('accounts');
     setSelected(iid);
   }, []);
 
-  // 每次进入「账号」模块补刷一轮余额（只刷积分，不签到）。停在其他模块时不打平台接口：
-  // 用户点进来不是要看余额，多打一轮只是白白消耗请求。
+  // 首屏补刷一轮余额（只刷积分，不签到）：每次进页面只打一轮平台接口。
   const creditsLooked = useRef(false);
   useEffect(() => {
-    if (module !== 'accounts' || creditsLooked.current || rows.length === 0) return;
+    if (creditsLooked.current || rows.length === 0) return;
     const iids = rows.filter((r) => r.has_secret && r.enabled).map((r) => r.iid);
     if (iids.length === 0) {
       creditsLooked.current = true;
@@ -132,7 +104,7 @@ export default function AccountCenterPage() {
         void qc.invalidateQueries({ queryKey: ['detail'] });
       },
     );
-  }, [rows, qc, module]);
+  }, [rows, qc]);
 
   // 慢操作的按钮加载态：签到 · 积分 / 切换 / 恢复要等几秒，不给 busy 态看起来就像没点上
   const { busy, run: runBusy } = useBusy();
@@ -186,22 +158,39 @@ export default function AccountCenterPage() {
     qc.invalidateQueries({ queryKey: ['accounts'] });
   };
 
-  // 「签到 · 积分」：一个入口走完两件事。后端先刷余额（ima 这类平台的签到结论
-  // 也在这一发里落地），再对今天还没签的账号签到；已签的只刷积分，不重复提交。
-  const refreshAndCheckin = () =>
-    runBusy('round', async () => {
+  // 「签到」：只提交签到，不查余额。后端按本地当日标记去重，已签的不会重复提交。
+  const runCheckin = () =>
+    runBusy('checkin', async () => {
+      const iids = rows.filter((r) => r.has_secret && r.enabled).map((r) => r.iid);
+      if (iids.length === 0) {
+        toast('没有可签到的账号（先添加账号）');
+        return;
+      }
+      const report = await runCmd('checkin_batch', { iids });
+      if (report === undefined) return;
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['accounts'] }),
+        qc.invalidateQueries({ queryKey: ['detail'] }),
+      ]);
+      toast(
+        `签到完成：成功 ${report.success} · 已签 ${report.already} · 失败 ${report.failed} · 跳过 ${report.skipped}\n${report.message}`,
+      );
+    });
+
+  // 「刷新积分」：只查余额与批次，不提交签到。ima 这类平台的签到结论随这一发返回。
+  const runRefreshCredits = () =>
+    runBusy('credits', async () => {
       const iids = rows.filter((r) => r.has_secret && r.enabled).map((r) => r.iid);
       if (iids.length === 0) {
         toast('没有可刷新的账号（先添加账号）');
         return;
       }
-      const report = await runCmd('checkin_refresh', { iids });
+      const report = await runCmd('checkin_credits', { iids, trigger: 'user' });
       if (report === undefined) return;
-
       // 只有后端标了 error 才算失败：成功但没拿到数值不能标红。
       const errors: Record<string, string> = {};
-      for (const row of report.credits) {
-        if (row.snapshot.error) errors[row.iid] = row.snapshot.error;
+      for (const [iid, snapshot] of report) {
+        if (snapshot.error) errors[iid] = snapshot.error;
       }
       setQueryErrors(errors);
       // 等列表与详情真正重取完再报「完成」：否则 toast 说刷新完了，屏幕还是旧值
@@ -209,26 +198,16 @@ export default function AccountCenterPage() {
         qc.invalidateQueries({ queryKey: ['accounts'] }),
         qc.invalidateQueries({ queryKey: ['detail'] }),
       ]);
-      const creditFailed = Object.keys(errors).length;
-      const parts = [
-        report.signed > 0 ? `新签 ${report.signed}` : '',
-        report.already > 0 ? `已签 ${report.already}` : '',
-        report.not_applicable > 0 ? `无签到 ${report.not_applicable}` : '',
-        report.deferred > 0 ? `延后 ${report.deferred}` : '',
-        report.checkin_failed > 0 ? `签到失败 ${report.checkin_failed}` : '',
-        creditFailed > 0 ? `积分失败 ${creditFailed}` : '',
-      ].filter(Boolean);
-      const head = `签到 · 积分完成：${report.total} 个账号 · ${parts.join(' · ') || '无需处理'} · ${fmtMs(report.ms)}`;
+      const failed = Object.keys(errors).length;
       toast(
-        creditFailed === 0 && report.checkin_failed === 0
-          ? head
-          : `${head}
-失败原因见列表红字与「日志 → 执行动作」`,
+        `刷新积分完成：${report.length} 个账号${failed > 0 ? ` · 失败 ${failed}` : ''}${
+          failed > 0 ? '\n失败原因见列表红字与「日志 → 执行动作」' : ''
+        }`,
       );
     });
 
   // 批量刷新凭据：重扫客户端，把每个账号的最新凭据、到期时间写回本地库，
-  // 并同步登录态。余额不在这一步查（那是「签到 · 积分」按钮）。
+  // 并同步登录态。余额不在这一步查（那是「刷新积分」按钮）。
   const batchRefreshCredentials = () =>
     runBusy('refresh-credentials', async () => {
       const iids = rows.map((r) => r.iid);
@@ -260,6 +239,22 @@ export default function AccountCenterPage() {
         qc.invalidateQueries({ queryKey: ['current'] }),
         qc.invalidateQueries({ queryKey: ['switchable'] }),
         qc.invalidateQueries({ queryKey: ['codebuddy-targets'] }),
+      ]);
+    });
+
+  // 列表上的「刷新 Token 有效期」：重扫客户端取最新 token 与到期时间，
+  // 再让列表与详情的 token 读数一起失效。本应用不自己续期，文案由后端结论给出。
+  const refreshTokenExpiry = (row: AccountView) =>
+    runBusy('refresh-credential', async () => {
+      const out = await runCmd('account_refresh_credential', { iid: row.iid });
+      if (out === undefined) return;
+      toast(out.message);
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['accounts'] }),
+        qc.invalidateQueries({ queryKey: ['detail'] }),
+        qc.invalidateQueries({ queryKey: ['token-expiry', row.iid] }),
+        qc.invalidateQueries({ queryKey: ['current'] }),
+        qc.invalidateQueries({ queryKey: ['switchable'] }),
       ]);
     });
 
@@ -369,82 +364,70 @@ export default function AccountCenterPage() {
     <>
       <Skin
         slots={{
-          header:
-            module === 'accounts' ? (
-              <div className="flex flex-wrap items-center justify-end gap-3">
-                <AccountToolbar
-                  busy={busy}
-                  onAdd={() => setAddOpen(true)}
-                  onRefreshAndCheckin={refreshAndCheckin}
-                  onRefreshCredentials={batchRefreshCredentials}
-                />
-              </div>
-            ) : null,
-          content:
-            module === 'accounts' ? (
-              <div id="module-panel-accounts" role="tabpanel" className="flex min-w-0 flex-col gap-4">
-                {accounts.isError ? (
-                  <div className="rounded-xl bg-card shadow-card">
-                    <StateBlock
-                      kind="error"
-                      title="读账号失败"
-                      detail={errText(accounts.error)}
-                      onRetry={() => accounts.refetch()}
-                    />
-                  </div>
-                ) : !accounts.isLoading && rows.length === 0 ? (
-                  <div className="rounded-xl bg-card shadow-card">
-                    <StateBlock
-                      kind="empty"
-                      title="还没有账号"
-                      detail="启动时默认扫描客户端（可在设置里关掉）；也可以点「添加账号」登录后入库。"
-                    />
-                  </div>
-                ) : (
-                  <AccountList
-                    rows={rows}
-                    selected={selected}
-                    onSelect={setSelected}
-                    currentSet={currentSet}
-                    switchableSet={switchableSet}
-                    canJudgeSwitch={current.isSuccess && switchable.isSuccess}
-                    featureOn={features.on}
-                    canSwitch={canSwitchAccount}
-                    canRestore={canRestoreAccount}
-                    queryErrors={queryErrors}
-                    busy={!!busy}
-                    switchingIid={switchingIid}
-                    switchedIid={switchedIid}
-                    dragging={dragging}
-                    dropAt={dropAt}
-                    startDrag={startDrag}
-                    moveRow={(iid, delta) => void moveRow(iid, delta)}
-                    groupDragging={groupDragging}
-                    groupDropAt={groupDropAt}
-                    startGroupDrag={startGroupDrag}
-                    moveGroup={(key, delta) => void moveGroup(key, delta)}
-                    onSwitch={setSwitchTarget}
-                    onRestore={setRestoreTarget}
-                    onToggleEnabled={(row) => void toggleEnabled(row)}
-                    onDelete={(row) => void removeAccount(row)}
-                    loading={accounts.isLoading}
+          header: (
+            <div className="flex flex-wrap items-center justify-end gap-3">
+              <AccountToolbar
+                busy={busy}
+                platforms={Object.keys(platformCounts)}
+                onAdd={() => setAddOpen(true)}
+                onCheckin={runCheckin}
+                onRefreshCredits={runRefreshCredits}
+                onRefreshCredentials={batchRefreshCredentials}
+              />
+            </div>
+          ),
+          content: (
+            <div className="flex min-w-0 flex-col gap-4">
+              {accounts.isError ? (
+                <div className="rounded-xl bg-card shadow-card">
+                  <StateBlock
+                    kind="error"
+                    title="读账号失败"
+                    detail={errText(accounts.error)}
+                    onRetry={() => accounts.refetch()}
                   />
-                )}
-              </div>
-            ) : (
-              <div id={`module-panel-${module}`} role="tabpanel" className="min-w-0">
-                <Suspense
-                  fallback={
-                    <div className="h-64 skeleton-block rounded-xl bg-card shadow-card" aria-busy="true" />
-                  }
-                >
-                  {module === 'hub' && <HostedHub />}
-                  {module === 'sessions' && <HostedSessions />}
-                  {module === 'model-api' && <HostedModelApi />}
-                </Suspense>
-              </div>
-            ),
-          moduleNav: <ModuleDock value={module} onChange={setModule} />,
+                </div>
+              ) : !accounts.isLoading && rows.length === 0 ? (
+                <div className="rounded-xl bg-card shadow-card">
+                  <StateBlock
+                    kind="empty"
+                    title="还没有账号"
+                    detail="启动时默认扫描客户端（可在设置里关掉）；也可以点「添加账号」登录后入库。"
+                  />
+                </div>
+              ) : (
+                <AccountList
+                  rows={rows}
+                  selected={selected}
+                  onSelect={setSelected}
+                  currentSet={currentSet}
+                  switchableSet={switchableSet}
+                  canJudgeSwitch={current.isSuccess && switchable.isSuccess}
+                  featureOn={features.on}
+                  canSwitch={canSwitchAccount}
+                  canRestore={canRestoreAccount}
+                  queryErrors={queryErrors}
+                  busy={!!busy}
+                  switchingIid={switchingIid}
+                  switchedIid={switchedIid}
+                  dragging={dragging}
+                  dropAt={dropAt}
+                  startDrag={startDrag}
+                  moveRow={(iid, delta) => void moveRow(iid, delta)}
+                  groupDragging={groupDragging}
+                  groupDropAt={groupDropAt}
+                  startGroupDrag={startGroupDrag}
+                  moveGroup={(key, delta) => void moveGroup(key, delta)}
+                  onSwitch={setSwitchTarget}
+                  onRestore={setRestoreTarget}
+                  onToggleEnabled={(row) => void toggleEnabled(row)}
+                  onDelete={(row) => void removeAccount(row)}
+                  onRefreshTokenExpiry={(row) => void refreshTokenExpiry(row)}
+                  loading={accounts.isLoading}
+                />
+              )}
+            </div>
+          ),
         }}
       />
 

@@ -7,6 +7,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { queryCmd, runCmd, useBusy } from '@/lib/cmd';
+import { errText } from '@/lib/ipc';
 import { Input, Textarea } from '@/components/ui/form';
 import { daysUntil, fmtAmount, fmtDay, fmtTime } from '@/lib/format';
 import { Button, cn } from '@/components/ui/button';
@@ -14,6 +15,7 @@ import {
   IconCalendar,
   IconEdit,
   IconGift,
+  IconKey,
   IconLink,
   IconNotebook,
   IconRefresh,
@@ -228,7 +230,7 @@ function Stat({
 }) {
   // 瓦片上只有 label + 数值；hint 是解释或建议，进 tooltip（wordless）
   return (
-    <div className="min-w-0 bg-card px-4 py-3">
+    <div className="min-w-0 rounded-xl bg-bg/70 px-4 py-3 ring-1 ring-line/70">
       <div className="text-xs text-muted">
         <Hint content={hint} focusable={false}>
           {label}
@@ -239,7 +241,7 @@ function Stat({
         focusable={false}
         className={cn(
           'mt-0.5 block truncate tabular-nums',
-          strong ? 'text-lg font-semibold' : 'text-md font-medium',
+          strong ? 'text-xl font-semibold' : 'text-lg font-semibold',
           tone === 'ok' && 'text-ok',
           tone === 'warn' && 'text-warn',
           tone === 'bad' && 'text-bad',
@@ -254,7 +256,7 @@ function Stat({
 function CardTitle({ children, right }: { children: ReactNode; right?: ReactNode }) {
   return (
     <div className="flex flex-1 flex-wrap items-baseline gap-2">
-      <h3 className="text-xs font-semibold tracking-wide text-fg2">{children}</h3>
+      <h3 className="text-md font-semibold tracking-tight text-fg">{children}</h3>
       <span className="flex-1" />
       {right && <span className="text-xs text-muted">{right}</span>}
     </div>
@@ -278,7 +280,7 @@ function DetailTabs({
       size="md"
       variant="solid"
       value={tab}
-      className="self-start rounded-lg border border-line bg-card p-1 shadow-card"
+      className="self-start"
       onValueChange={(next) => onChange(next as DetailTab)}
       items={items.map((item) => ({ value: item.key, label: item.label }))}
     />
@@ -304,6 +306,11 @@ export function AccountDetailDialog({
   const [noteOpen, setNoteOpen] = useState(false);
   const [noteDraft, setNoteDraft] = useState('');
   const [reauthOpen, setReauthOpen] = useState(false);
+  // 手动更新 Token：客户端票据过期又重扫不到新票据时，这是最短的补救路径
+  const [tokenOpen, setTokenOpen] = useState(false);
+  const [tokenDraft, setTokenDraft] = useState('');
+  const [tokenExpiryDraft, setTokenExpiryDraft] = useState('');
+  const [tokenError, setTokenError] = useState<string | null>(null);
   // 平台奖励积分明细：与「积分批次」不同，它按包名聚合、含已用完之外的完整口径
   const [rewardOpen, setRewardOpen] = useState(false);
   // 慢操作（签到/拉活动列表都是几秒级的网络+写盘）的按钮加载态
@@ -354,6 +361,16 @@ export function AccountDetailDialog({
     staleTime: Infinity,
   });
 
+  // Token 自身的 exp：只对「有完整凭据 + 平台可写回」的账号读取。
+  // 它和「凭据到期」分开显示：后者优先取客户端票据写的时间，这里只认 token 的 exp。
+  const tokenExpiry = useQuery<number | null>({
+    queryKey: ['token-expiry', account.iid],
+    queryFn: () => queryCmd('account_token_expiry', { iid: account.iid }),
+    enabled: account.login?.switchable === true,
+    retry: false,
+    staleTime: 30_000,
+  });
+
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ['accounts'] });
     qc.invalidateQueries({ queryKey: ['detail', account.iid] });
@@ -384,6 +401,8 @@ export function AccountDetailDialog({
       if (out === undefined) return;
       toast(out.message);
       refresh();
+      // token 与到期日可能随重扫变化：专用读数也要一起失效
+      void qc.invalidateQueries({ queryKey: ['token-expiry', account.iid] });
       // 重扫也会改变「当前登录」与可切换范围
       qc.invalidateQueries({ queryKey: ['current'] });
       qc.invalidateQueries({ queryKey: ['switchable'] });
@@ -393,6 +412,39 @@ export function AccountDetailDialog({
     setAliasDraft(account.alias ?? '');
     setAliasOpen(true);
   };
+
+  const openToken = () => {
+    setTokenDraft('');
+    setTokenExpiryDraft('');
+    setTokenError(null);
+    setTokenOpen(true);
+  };
+
+  // 更新 Token：后端会按平台规整粘贴内容、拒绝明显不是令牌的输入，并把失败原因
+  // 原样回给弹窗——失败时不关窗，用户手里的令牌不用重新复制一遍。
+  const saveToken = () =>
+    runBusy('token', async () => {
+      setTokenError(null);
+      const trimmed = tokenExpiryDraft.trim();
+      // 到期日按本地当天结束算：用户填的是「哪一天过期」，不是某个精确时刻
+      const expires = trimmed ? new Date(`${trimmed}T23:59:59`).getTime() : null;
+      const out = await runCmd(
+        'account_update_token',
+        {
+          iid: account.iid,
+          token: tokenDraft,
+          expires_at: expires !== null && Number.isFinite(expires) ? expires : null,
+        },
+        { onError: (e) => setTokenError(errText(e)) },
+      );
+      if (out === undefined) return;
+      setTokenOpen(false);
+      setTokenDraft('');
+      toast(out.expires_at ? `${out.message} · 有效期至 ${fmtDay(out.expires_at)}` : out.message);
+      refresh();
+      void qc.invalidateQueries({ queryKey: ['token-expiry', account.iid] });
+      void qc.invalidateQueries({ queryKey: ['detail'] });
+    });
 
   const openNote = () => {
     setNoteDraft(account.note ?? '');
@@ -503,6 +555,7 @@ export function AccountDetailDialog({
         : '失败'
       : '正常';
   const credDays = daysUntil(account.expires_at);
+  const tokenDays = daysUntil(tokenExpiry.data ?? null);
   // 额度型账号没有积分余额：主指标直接给最紧窗口的剩余百分比，别只显示「—」
   const tightest = quota.length > 0 ? Math.max(...quota.map(([, used]) => used)) : null;
   const quotaLeft = tightest === null ? null : Math.max(0, 100 - tightest);
@@ -531,7 +584,6 @@ export function AccountDetailDialog({
         title={account.name}
         subtitle={
           <span className="flex flex-wrap items-center gap-1.5">
-            <Tag>{account.platform_label}</Tag>
             {isCurrent && <Tag tone="ok">当前登录</Tag>}
             {account.requires_checkin && checkinOn && (
               <Tag tone={checked ? 'ok' : 'warn'}>{checked ? '今日已签' : '今日未签'}</Tag>
@@ -581,6 +633,14 @@ export function AccountDetailDialog({
                 刷新
               </Button>
             </Tooltip>
+            {account.has_secret && (
+              <Tooltip content="更新 Token：直接粘贴新的令牌并保存生效；平台支持有限或令牌续期走 refresh token 的账号，仍可能需要重新授权">
+                <Button size="sm" onClick={openToken} disabled={!!busy}>
+                  <IconKey size={13} />
+                  Token
+                </Button>
+              </Tooltip>
+            )}
             {account.platform !== 'trae' && (
               <Tooltip
                 content={
@@ -633,33 +693,47 @@ export function AccountDetailDialog({
               {/* 结论层：最快的到期放第一格（≤7 天变警示色），余额第二，10 天内到期合计第三；
                   建议与口径进 tooltip */}
               <div className="grid grid-cols-1 gap-px overflow-hidden rounded-lg border border-line bg-line sm:grid-cols-3">
-                <Stat
-                  label="最近到期"
-                  value={
-                    nearest?.expires_at
-                      ? `${fmtDay(nearest.expires_at)} · ${
-                          nearestDays !== null && nearestDays >= 0
-                            ? `剩 ${nearestDays} 天`
-                            : fmtAmount(nearest.amount)
-                        }`
-                      : isDoubao
-                        ? '平台未提供'
-                        : '—'
-                  }
-                  hint={
-                    nearest
-                      ? nearestDays !== null && nearestDays <= 7
+                {nearest?.expires_at && checkinOn ? (
+                  <Stat
+                    label="最近到期"
+                    value={`${fmtDay(nearest.expires_at)} · ${
+                      nearestDays !== null && nearestDays >= 0
+                        ? `剩 ${nearestDays} 天`
+                        : fmtAmount(nearest.amount)
+                    }`}
+                    hint={
+                      nearestDays !== null && nearestDays <= 7
                         ? `只剩 ${Math.max(0, nearestDays)} 天，优先用掉`
                         : '平台返回的批次里最近的一笔'
-                      : isDoubao
-                        ? '豆包接口只回累计额度，不下发批次到期日。官方规则：赠送额度自发放起 30 天内有效，这里不推算'
-                        : lots.length === 0
-                          ? '平台没有返回剩余批次（积分可能已用完），也就没有到期日'
-                          : '平台没有返回批次到期时间'
-                  }
-                  tone={nearestDays !== null && nearestDays <= 7 ? 'warn' : undefined}
-                  strong
-                />
+                    }
+                    tone={nearestDays !== null && nearestDays <= 7 ? 'warn' : undefined}
+                    strong
+                  />
+                ) : (
+                  /* 没有到期批次、或这个平台没有签到体系：换成本地确实有的凭据到期，
+                     不再占一格的「—」，让这一屏只显示对当前账号有意义的信息。 */
+                  <Stat
+                    label="凭据到期"
+                    value={
+                      account.expires_at
+                        ? `${fmtDay(account.expires_at)}${
+                            credDays === null
+                              ? ''
+                              : credDays < 0
+                                ? ` · 已过期 ${Math.abs(credDays)} 天`
+                                : ` · 剩 ${credDays} 天`
+                          }`
+                        : '平台未提供'
+                    }
+                    hint={
+                      account.login?.switchable
+                        ? '到期后需要在客户端重新登录一次，再回来刷新凭据'
+                        : '来自客户端票据或 token 自带 exp；本应用不自己续期'
+                    }
+                    tone={credDays !== null && credDays <= 3 ? 'warn' : undefined}
+                    strong
+                  />
+                )}
                 <Stat
                   label={
                     quota.length > 0
@@ -706,8 +780,6 @@ export function AccountDetailDialog({
                   <CardTitle>账号信息</CardTitle>
                 </div>
                 <dl className="grid grid-cols-[max-content_minmax(0,1fr)_max-content_minmax(0,1fr)] gap-x-6 gap-y-2 px-4 py-3 text-sm">
-                  <dt className="text-muted">平台</dt>
-                  <dd className="truncate">{account.platform_label}</dd>
                   {/* UID 只在这里出现：列表不渲染它，点开账号才按需取一次（契约 17） */}
                   <dt className="text-muted">UID</dt>
                   <dd className="truncate">
@@ -742,7 +814,11 @@ export function AccountDetailDialog({
                     )}
                   >
                     <Hint
-                      content="这个时间来自客户端票据（票据里没有时读 token 自带的 exp）。本应用不自己续期：客户端续过才会变，否则刷新多少次都是同一个值"
+                      content={
+                        account.login?.switchable
+                          ? '这个时间来自客户端票据（票据里没有时读 token 自带的 exp）。到期后需要在客户端重新登录一次，再回来点「刷新凭据」保存新登录态；本应用不自己续期。'
+                          : '这个时间来自客户端票据（票据里没有时读 token 自带的 exp）。本应用不自己续期：客户端续过才会变，否则刷新多少次都是同一个值'
+                      }
                       focusable={false}
                     >
                       {account.expires_at
@@ -756,6 +832,45 @@ export function AccountDetailDialog({
                         : '平台未提供'}
                     </Hint>
                   </dd>
+                  {account.login?.switchable && (
+                    <>
+                      <dt className="text-muted">Token 有效期</dt>
+                      <dd className="flex min-w-0 items-center gap-2 truncate">
+                        <Hint
+                          content="从 token 自身的 exp 读取；票据里没写到期时间时用它兜底。刷新只会重读客户端最新 token，不会自己续期"
+                          focusable={false}
+                        >
+                          <span
+                            className={cn(
+                              'truncate',
+                              tokenDays !== null && tokenDays < 0 && 'text-bad',
+                              tokenDays !== null && tokenDays >= 0 && tokenDays <= 3 && 'text-warn',
+                            )}
+                          >
+                            {tokenExpiry.data
+                              ? `${fmtDay(tokenExpiry.data)}${
+                                  tokenDays === null
+                                    ? ''
+                                    : tokenDays < 0
+                                      ? ` · 已过期 ${Math.abs(tokenDays)} 天`
+                                      : ` · 剩 ${tokenDays} 天`
+                                }`
+                              : tokenExpiry.isLoading
+                                ? '读取中…'
+                                : '平台未提供'}
+                          </span>
+                        </Hint>
+                        <Button
+                          variant="ghost"
+                          loading={busy === 'refresh-credential'}
+                          onClick={() => void refreshCredential()}
+                          title="刷新 Token 有效期：重扫客户端，把最新 token 与到期时间写回本机（不自行续期）"
+                        >
+                          刷新
+                        </Button>
+                      </dd>
+                    </>
+                  )}
                   {restoreOn && (
                     <>
                       <dt className="text-muted">恢复对话</dt>
@@ -1035,6 +1150,59 @@ export function AccountDetailDialog({
             onChange={(e) => setNoteDraft(e.target.value)}
           />
           <p className="text-xs text-muted">最多 200 字，只存本机。留空即清空。</p>
+        </div>
+      </Dialog>
+
+      <Dialog
+        open={tokenOpen}
+        title="更新 Token"
+        subtitle={`只替换「${account.name}」的访问令牌，凭据包里的其他字段（refresh token、设备信息）保持不动`}
+        onClose={() => setTokenOpen(false)}
+        footer={
+          <>
+            <Button onClick={() => setTokenOpen(false)}>取消</Button>
+            <Button
+              variant="primary"
+              onClick={saveToken}
+              loading={busy === 'token'}
+              disabled={!!busy || tokenDraft.trim().length === 0}
+            >
+              保存并生效
+            </Button>
+          </>
+        }
+      >
+        <div className="flex flex-col gap-3">
+          <label className="flex flex-col gap-1.5">
+            <span className="text-xs text-muted">新 Token</span>
+            <Textarea
+              value={tokenDraft}
+              autoFocus
+              rows={3}
+              spellCheck={false}
+              className="font-mono text-xs"
+              placeholder="粘贴令牌本身；带 Bearer 前缀也能识别"
+              onChange={(e) => setTokenDraft(e.target.value)}
+            />
+          </label>
+          <label className="flex flex-col gap-1.5">
+            <span className="text-xs text-muted">到期日（可选）</span>
+            <Input
+              type="date"
+              value={tokenExpiryDraft}
+              onChange={(e) => setTokenExpiryDraft(e.target.value)}
+            />
+            <span className="text-[11px] text-muted">
+              留空时按 Token 自带的 exp 识别；不是 JWT 的令牌建议手动填，否则保留原来的到期时间。
+            </span>
+          </label>
+          {tokenError && (
+            <p className="rounded-md bg-bad/10 px-3 py-2 text-xs text-bad">{tokenError}</p>
+          )}
+          <p className="text-xs text-muted">
+            保存后立刻用于后续接口调用与签到，并清掉旧的失败标记。豆包的 Cookie、ima 这类靠
+            refresh token 换访问令牌的账号，令牌被平台再次刷新后可能被覆盖——真失效时仍需重新授权。
+          </p>
         </div>
       </Dialog>
 
