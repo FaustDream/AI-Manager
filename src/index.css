@@ -605,10 +605,10 @@ tr.switch-flash > td {
   pointer-events: none;
 }
 
-/* 悬停流光：三种形状各管一类元素，全部**只在指针进入时**出现，静置界面没有常驻动画。
+/* 悬停流光：两种形状各管一类元素，全部**只在指针进入时**出现，静置界面没有常驻动画。
    1) sheen-sweep  主按钮：斜向扫光，一次完成；
-   2) sheen-glow   次级按钮 / 媒体卡 / Dock 图标：跟随指针的柔和光晕；
-   3) sheen-rise   账号卡：自下而上的一层淡光，和扫光、光晕都不重样。
+   2) sheen-glow   次级按钮 / 媒体卡 / Dock 图标：跟随指针的柔和光晕。
+   账号中心不用这两类：见下方 .account-action / .account-toolbar-action 的覆盖。
    坐标由 JS 写入 --sheen-x / --sheen-y（相对元素左上角），缺省居中。 */
 .sheen-sweep {
   background-image: linear-gradient(
@@ -655,38 +655,31 @@ button[data-variant="danger"].sheen-glow::before {
   );
 }
 
-/* 账号卡片上的动作按钮：白瓷底上只留一层很淡的跟随光，避免小按钮排在一起发闷。 */
+/* 账号中心的图标按钮：冷淡界面不需要跟随光晕，只留边框与底色的静态变化。 */
 .account-action.sheen-glow::before {
-  background: radial-gradient(
-    120px circle at var(--sheen-x, 50%) var(--sheen-y, 50%),
-    color-mix(in oklab, var(--color-card) 72%, var(--color-accent)) 0%,
-    transparent 72%
-  );
-}
-.account-action.sheen-glow:hover::before,
-.account-action.sheen-glow:focus-visible::before {
-  opacity: 0.72;
+  display: none;
 }
 
-.sheen-rise::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  pointer-events: none;
-  opacity: 0;
-  transform: translateY(14%);
-  background: linear-gradient(
-    to top,
-    color-mix(in oklab, var(--color-accent) 16%, transparent),
-    color-mix(in oklab, var(--color-info) 8%, transparent) 45%,
-    transparent 78%
-  );
-  transition: opacity 260ms var(--ease-out), transform 520ms var(--ease-out);
+/* 账号中心工具栏：直角、无扫光、无光晕；主按钮用近黑底保持页面唯一焦点。 */
+.account-toolbar-action {
+  border-radius: var(--radius-sm);
+  box-shadow: none;
 }
-.sheen-rise:hover::after {
-  opacity: 1;
-  transform: translateY(0);
+.account-toolbar-action.sheen-sweep {
+  background-image: none;
+  animation: none;
+}
+.account-toolbar-action.sheen-glow::before {
+  display: none;
+}
+.account-toolbar-action[data-variant="primary"] {
+  border-color: var(--color-fg);
+  background-color: var(--color-fg);
+  color: var(--color-canvas);
+}
+.account-toolbar-action[data-variant="primary"]:enabled:hover {
+  border-color: var(--color-fg2);
+  background-color: var(--color-fg2);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -695,14 +688,12 @@ button[data-variant="danger"].sheen-glow::before {
     animation: none;
     background-image: none;
   }
-  .sheen-glow::before,
-  .sheen-rise::after {
+  .sheen-glow::before {
     transition: none;
   }
 }
 
-/* 账号卡片不再扫光：列表是扫读区，移动的高光会抢走对数字与状态的注意力。
-   悬停只给边框与阴影的静态反馈，表达「这张卡可以点」。 */
+/* 账号卡片只用静态边框与阴影反馈：列表是扫读区，移动的高光会抢走对数字与状态的注意力。 */
 .account-card {
   overflow: hidden;
 }

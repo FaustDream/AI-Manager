@@ -117,6 +117,21 @@ export function daysUntil(iso: string | number | null | undefined): number | nul
   return Math.round((end.getTime() - start.getTime()) / 86_400_000);
 }
 
+/** 额度重置倒计时：与客户端卡片的「23小时8分钟后重置」同一口径。 */
+export function fmtCountdown(
+  target: number | null | undefined,
+  now: number = Date.now(),
+): string {
+  if (target === null || target === undefined) return '—';
+  const diff = target - now;
+  if (diff <= 0) return '10分钟内重置';
+  const hours = Math.floor(diff / 3_600_000);
+  const minutes = Math.floor((diff % 3_600_000) / 60_000);
+  if (hours > 0) return `${hours}小时${minutes}分钟后重置`;
+  if (minutes > 0) return `${minutes}分钟后重置`;
+  return '10分钟内重置';
+}
+
 /** 耗时：低于 1 秒给毫秒，超过给秒。日志与执行动作共用一套口径。 */
 export function fmtMs(ms: number | null | undefined): string {
   if (ms === null || ms === undefined) return '—';

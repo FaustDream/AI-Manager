@@ -3,21 +3,21 @@
 // 动作都写客户端文件或打平台接口（失败要重做），所以一律先确认再执行；
 // 真正调用在 page 里，这里只负责「按什么条件可点、点了之后长什么样」。
 //
-// 卡片是唯一的操作面：详情弹窗只读，不再放动作按钮。
-// 动作按频次分两层：主按钮保留「图标 + 可见文字」，低频的收进「更多」菜单；
-// 两层都紧跟在账号名那一行，不另起一排。
+// 平台共有的写操作提到组头（口径见 platform-presentation.ts），卡片只留账号专属动作。
+// 两处一律纯图标：读屏名走 aria-label，鼠标悬停由 Tooltip 补出动作名，不铺文字、不收「更多」。
 import { type ReactNode } from 'react';
-import { Button } from '@/components/ui/button';
+import { Button, cn } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
-import { DropdownMenu, type MenuEntry } from '@/components/ui';
-import { IconMore } from '@/components/ui/icons';
+import { ICONS } from '@/components/ui/icons';
+import { Tooltip } from '@/components/ui';
 import type { AccountView } from '@/lib/types';
 import { webLoginUsable } from './columns';
+import type { GroupAction } from './platform-presentation';
 
 /** 一个卡片动作。可见性由调用方决定：平台没有的功能不生成条目，不占位。 */
 export interface CardAction {
   key: string;
-  /** 动作名：图标条的 title/aria-label，也是文字按钮与菜单项的可见名称。 */
+  /** 动作名：图标按钮的 aria-label，不显示在按钮上。 */
   label: string;
   icon: ReactNode;
   onClick: () => void;
@@ -25,61 +25,77 @@ export interface CardAction {
   danger?: boolean;
   /** 正在跑这个动作：图标换成转圈，且不可重复点。 */
   busy?: boolean;
-  /** 分组序号：相邻两项组号不同时画一条分隔线 / 菜单分隔线。 */
-  group: number;
-  /** 收进「更多」菜单：低频操作不占账号名那一行，名称在菜单里以文字出现。 */
-  menu?: boolean;
 }
 
-/** 白瓷底 + 柔和跟随光晕：沿用 Button 的 sheen 机制，只把底色与光色收淡。 */
+/** 冷淡风：不叠底色 / 阴影 / 光晕，只留细边与状态色变化。 */
 const ACTION_CLASS =
-  'account-action border-transparent bg-card/90 text-fg2 shadow-sm ring-1 ring-line/70 enabled:hover:bg-card enabled:hover:text-fg enabled:hover:ring-accent/30';
+  'account-action h-6 w-6 rounded-md border-transparent bg-transparent px-0 text-fg2 shadow-none enabled:hover:bg-hover enabled:hover:text-fg';
+const GROUP_ACTION_CLASS =
+  'account-action h-6 w-6 rounded-md border-line bg-transparent px-0 text-fg2 shadow-none enabled:hover:border-line-strong enabled:hover:bg-hover enabled:hover:text-fg';
 
-/** 账号名那一行的动作区：主按钮 + 更多菜单。 */
+const GROUP_ICONS = {
+  laptop: ICONS.laptop,
+  key: ICONS.key,
+  link: ICONS.link,
+  gift: ICONS.gift,
+};
+
+export interface GroupActionItem extends GroupAction {
+  onClick: () => void;
+  /** 组内所有账号都关掉了这类功能：按钮留着但置灰，说明为什么点不动。 */
+  disabled?: boolean;
+}
+
+/** 平台组头的共有操作：纯图标，紧跟平台名，作用于这一组启用的账号。 */
+export function GroupActions({
+  actions,
+  disabled,
+}: {
+  actions: GroupActionItem[];
+  disabled: boolean;
+}) {
+  if (actions.length === 0) return null;
+  return (
+    <div className="flex items-center gap-1" data-group-actions>
+      {actions.map((action) => {
+        const Icon = GROUP_ICONS[action.icon];
+        return (
+          <Tooltip key={action.key} content={action.label}>
+            <Button
+              size="sm"
+              aria-label={action.label}
+              className={GROUP_ACTION_CLASS}
+              disabled={disabled || action.disabled}
+              onClick={action.onClick}
+            >
+              <Icon size={14} />
+            </Button>
+          </Tooltip>
+        );
+      })}
+    </div>
+  );
+}
+
+/** 账号名那一行的动作区：全部图标，不再收「更多」菜单。 */
 export function CardActions({ actions }: { actions: CardAction[] }) {
   if (actions.length === 0) return null;
-  const inline = actions.filter((action) => !action.menu);
-  const menu = actions.filter((action) => action.menu);
-  const entries: (MenuEntry | 'separator')[] = [];
-  menu.forEach((action, index) => {
-    if (index > 0 && menu[index - 1].group !== action.group) entries.push('separator');
-    entries.push({
-      key: action.key,
-      label: action.label,
-      icon: action.icon,
-      onSelect: action.onClick,
-      disabled: action.disabled,
-      danger: action.danger,
-    });
-  });
-
   return (
     <div className="flex items-center gap-1">
-      {inline.map((action) => (
-        <Button
-          key={action.key}
-          size="sm"
-          className={ACTION_CLASS}
-          loading={action.busy}
-          disabled={action.disabled}
-          onClick={action.onClick}
-        >
-          {action.icon}
-          {action.label}
-        </Button>
+      {actions.map((action) => (
+        <Tooltip key={action.key} content={action.label}>
+          <Button
+            size="sm"
+            aria-label={action.label}
+            className={cn(ACTION_CLASS, action.danger && 'text-bad')}
+            loading={action.busy}
+            disabled={action.disabled}
+            onClick={action.onClick}
+          >
+            {action.icon}
+          </Button>
+        </Tooltip>
       ))}
-      {menu.length > 0 && (
-        <DropdownMenu
-          label="账号更多操作"
-          entries={entries}
-          trigger={
-            <Button size="sm" className={ACTION_CLASS} loading={menu.some((action) => action.busy)}>
-              <IconMore size={14} />
-              更多
-            </Button>
-          }
-        />
-      )}
     </div>
   );
 }

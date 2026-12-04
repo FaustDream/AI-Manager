@@ -11,6 +11,7 @@ pub mod cloud;
 pub mod cookie;
 pub mod credential;
 pub mod credential_refresh;
+pub mod feature_gates;
 pub mod login;
 pub mod login_state;
 pub mod profile;

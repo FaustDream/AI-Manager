@@ -20,6 +20,7 @@ import type {
   CatalogRefreshReport,
   CatalogSourceStatus,
   FeatureMatrix,
+  FeatureGates,
   SelfcheckReport,
   AccountDetail,
   AccountView,
@@ -86,6 +87,7 @@ import type {
   TaskBoard,
   EffectiveTask,
   UpdateTokenOutcome,
+  ModelFreeQuota,
 } from './types';
 
 /** 每个命令一行：JS 入参。省略 `State`/`AppHandle` 这类注入参数。 */
@@ -100,6 +102,8 @@ export interface CmdArgs {
   account_set_alias: { iid: string; alias: string };
   account_set_note: { iid: string; note: string };
   account_reward_credits: { iid: string };
+  model_free_quota: { iid: string };
+  model_free_quota_refresh: { iid: string; model: string };
   account_reorder: { iids: string[] };
   account_delete: { iid: string };
   account_scan: void;
@@ -117,6 +121,9 @@ export interface CmdArgs {
   account_token_expiry: { iid: string };
   account_task_flags: { iid: string };
   account_task_flags_set: { iid: string; flags: Record<string, boolean> };
+  account_feature_gates: void;
+  account_feature_gate_platform: { platform: string; feature: string; enabled: boolean };
+  account_feature_gate_account: { iid: string; feature: string; enabled: boolean };
   account_task_effective: void;
   account_task_board: void;
   account_task_board_set: { board: StoredBoard };
@@ -285,6 +292,8 @@ export interface CmdReturn {
   account_set_alias: string;
   account_set_note: string;
   account_reward_credits: RewardCredits;
+  model_free_quota: ModelFreeQuota[];
+  model_free_quota_refresh: ModelFreeQuota | null;
   account_reorder: void;
   account_delete: boolean;
   account_scan: ScanReport;
@@ -302,6 +311,9 @@ export interface CmdReturn {
   account_token_expiry: number | null;
   account_task_flags: Record<string, boolean>;
   account_task_flags_set: void;
+  account_feature_gates: FeatureGates;
+  account_feature_gate_platform: FeatureGates;
+  account_feature_gate_account: FeatureGates;
   account_task_effective: Record<string, Record<string, EffectiveTask>>;
   account_task_board: TaskBoard;
   account_task_board_set: TaskBoard;
@@ -502,6 +514,8 @@ const CMD_LABELS: Record<string, string> = {
   account_set_alias: '设置账号别名',
   account_set_note: '设置账号备注',
   account_reward_credits: '读取奖励积分明细',
+  model_free_quota: '读取模型免费额度',
+  model_free_quota_refresh: '刷新模型免费额度',
   account_reorder: '调整账号顺序',
   account_delete: '删除账号',
   account_scan: '扫描账号',
@@ -518,6 +532,9 @@ const CMD_LABELS: Record<string, string> = {
   account_token_expiry: '读取 Token 有效期',
   account_task_flags: '读取账号任务开关',
   account_task_flags_set: '保存账号任务开关',
+  account_feature_gates: '读取账号功能开关',
+  account_feature_gate_platform: '保存平台功能总闸',
+  account_feature_gate_account: '保存账号功能开关',
   account_task_effective: '读取账号任务生效状态',
   account_task_board: '读取平台任务开关',
   account_task_board_set: '保存平台任务开关',

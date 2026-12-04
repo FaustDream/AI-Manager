@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { AccountView } from '@/lib/types';
-import { groupAccounts, presentationFor } from './platform-presentation';
+import {
+  gateUsable,
+  gateVisible,
+  groupAccounts,
+  groupActionsFor,
+  presentationFor,
+} from './platform-presentation';
 
 const row = (iid: string, platform: string, label: string): AccountView =>
   ({ iid, platform, platform_label: label }) as AccountView;
@@ -35,5 +41,87 @@ describe('账号中心平台分组', () => {
     expect(presentationFor('ima', 'ima').creditLabel).toBe('算力');
     expect(presentationFor('workbuddy', 'workbuddy').creditLabel).toBe('积分');
     expect(presentationFor('zcode', 'zcode').creditLabel).toBe('余额 / 配额');
+  });
+});
+
+describe('平台行操作口径', () => {
+  // 活动领取完全由能力矩阵决定，先关掉它，避免干扰其他平台的口径断言
+  const allOn = (_platform: string, feature: string) => feature !== 'claim';
+  const keys = (platform: string) =>
+    groupActionsFor(platform, allOn, true).map((action) => action.key);
+  const labels = (platform: string) =>
+    groupActionsFor(platform, allOn, true).map((action) => action.label);
+
+  it('设备绑定型只有重扫客户端，没有更新 Token 与重新授权', () => {
+    expect(keys('trae')).toEqual(['renew']);
+  });
+
+  it('Qoder 两版只能重扫客户端，能力表即使开了登录也不画重新授权', () => {
+    expect(keys('qoder')).toEqual(['renew']);
+    expect(keys('qoder_intl')).toEqual(['renew']);
+  });
+
+  it('豆包是校验 Cookie + 刷新 Token，没有重扫客户端', () => {
+    expect(labels('doubao')).toEqual(['校验 Cookie', '刷新 Token']);
+  });
+
+  it('ima 是重扫客户端 + 更新 Token', () => {
+    expect(labels('ima')).toEqual(['重扫客户端', '更新 Token']);
+  });
+
+  it('ZCode 是重扫 + 重新授权 + 领取活动，不需要更新 Token', () => {
+    const withClaim = (platform: string, feature: string) =>
+      feature === 'claim' ? platform === 'zcode' : true;
+    expect(groupActionsFor('zcode', withClaim, true).map((a) => a.key)).toEqual([
+      'renew',
+      'reauth',
+      'claim',
+    ]);
+  });
+
+  it('WorkBuddy 两版把能上平台的操作都放上去', () => {
+    expect(keys('workbuddy')).toEqual(['renew', 'token', 'reauth']);
+    expect(keys('workbuddy_intl')).toEqual(['renew', 'token', 'reauth']);
+  });
+
+  it('整组没有启用账号时不画任何操作', () => {
+    expect(groupActionsFor('zcode', allOn, false)).toEqual([]);
+  });
+
+  it('与能力矩阵取交集：平台关掉的能力不画', () => {
+    const noRenew = (platform: string, feature: string) =>
+      feature !== 'claim' && !(platform === 'ima' && feature === 'renew');
+    expect(keys('ima')).toEqual(['renew', 'token']);
+    expect(groupActionsFor('ima', noRenew, true).map((a) => a.key)).toEqual(['token']);
+  });
+
+  it('领取活动只由能力矩阵决定，新平台开了就自动出现', () => {
+    const claimOnly = (platform: string, feature: string) =>
+      platform === 'other' && feature === 'claim';
+    expect(groupActionsFor('other', claimOnly, true).map((a) => a.key)).toEqual(['claim']);
+  });
+});
+
+describe('功能开关两层判据', () => {
+  const gates = {
+    platforms: { workbuddy: { token: false } },
+    accounts: { 'workbuddy:a': { token: false } },
+  };
+
+  it('平台总闸关掉：入口不显示，但账号开关仍独立保存', () => {
+    expect(gateVisible(gates, 'workbuddy', 'token')).toBe(false);
+    expect(gateVisible(gates, 'workbuddy', 'renew')).toBe(true);
+    expect(gateVisible(gates, 'zcode', 'token')).toBe(true);
+  });
+
+  it('账号开关关掉：只影响这个账号，别的账号照常可用', () => {
+    expect(gateUsable(gates, 'workbuddy:a', 'token')).toBe(false);
+    expect(gateUsable(gates, 'workbuddy:b', 'token')).toBe(true);
+    expect(gateUsable(gates, 'workbuddy:a', 'renew')).toBe(true);
+  });
+
+  it('没写过开关时按开处理', () => {
+    expect(gateVisible(undefined, 'workbuddy', 'token')).toBe(true);
+    expect(gateUsable(undefined, 'workbuddy:a', 'token')).toBe(true);
   });
 });

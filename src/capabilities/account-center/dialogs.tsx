@@ -26,9 +26,12 @@ function useRefreshAccount() {
 export function TokenDialog({
   target,
   onClose,
+  onSaved,
 }: {
   target: AccountView | null;
   onClose: () => void;
+  /** 平台流程逐号推进：保存成功与用户取消必须走不同回调 */
+  onSaved?: () => void;
 }) {
   const qc = useQueryClient();
   const [token, setToken] = useState('');
@@ -63,10 +66,11 @@ export function TokenDialog({
         { onError: (e) => setError(errText(e)) },
       );
       if (out === undefined) return;
-      onClose();
       toast(out.expires_at ? `${out.message} · 有效期至 ${fmtDay(out.expires_at)}` : out.message);
       refresh(target.iid);
       void qc.invalidateQueries({ queryKey: ['token-expiry', target.iid] });
+      if (onSaved) onSaved();
+      else onClose();
     });
 
   return (
@@ -123,9 +127,12 @@ export function TokenDialog({
 export function ClaimPlansDialog({
   target,
   onClose,
+  onClaimed,
 }: {
   target: AccountView | null;
   onClose: () => void;
+  /** 平台流程逐号推进：领取成功与用户取消必须走不同回调 */
+  onClaimed?: () => void;
 }) {
   const { busy, run } = useBusy();
   const refresh = useRefreshAccount();
@@ -144,9 +151,10 @@ export function ClaimPlansDialog({
       toast('已打开浏览器，请在页面里完成验证…');
       const r = await runCmd('zcode_claim_run', { iid: target.iid, planId });
       if (r === undefined) return;
-      onClose();
       toast(`领取成功：${r.name || name}`);
       refresh(target.iid);
+      if (onClaimed) onClaimed();
+      else onClose();
     });
 
   const list = plans.data ?? [];

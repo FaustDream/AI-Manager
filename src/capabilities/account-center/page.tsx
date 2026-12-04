@@ -22,7 +22,7 @@ import {
   featurePlatform,
   usePlatformFeatures,
 } from '@/lib/features';
-import type { AccountView, EffectiveTask } from '@/lib/types';
+import type { AccountView, EffectiveTask, FeatureGates } from '@/lib/types';
 import { AccountDetailDialog } from './detail';
 import { RestoreDialog, SwitchDialog } from './actions';
 import { ClaimPlansDialog, TokenDialog } from './dialogs';
@@ -30,7 +30,7 @@ import { AccountList } from './list';
 import { AddAccountDialog, AccountToolbar, ReauthDialog } from './toolbar';
 import { moveBy, useRowDrag } from './use-row-drag';
 import { moveGroupBy, useGroupDrag } from './use-group-drag';
-import { groupAccounts } from './platform-presentation';
+import { groupAccounts, type AccountGroup } from './platform-presentation';
 import { getAccountLayout } from '@/app/skins/registry';
 import { useThemeChoice } from '@/lib/theme';
 
@@ -54,10 +54,14 @@ export default function AccountCenterPage() {
   const [addOpen, setAddOpen] = useState(false);
   const [switchTarget, setSwitchTarget] = useState<AccountView | null>(null);
   const [restoreTarget, setRestoreTarget] = useState<AccountView | null>(null);
-  // 卡片动作的弹窗：更新 Token / ZCode 领取，另有重新授权
-  const [tokenTarget, setTokenTarget] = useState<AccountView | null>(null);
-  const [reauthTarget, setReauthTarget] = useState<AccountView | null>(null);
-  const [claimTarget, setClaimTarget] = useState<AccountView | null>(null);
+  // 平台行操作的逐号流程：更新 Token / 重新授权 / 领取活动都只接受单个账号，
+  // 没有批量入口，只能成功一个推进一个；重扫客户端另走真正的批量命令。
+  const [groupFlow, setGroupFlow] = useState<{
+    kind: 'token' | 'reauth' | 'claim';
+    rows: AccountView[];
+  } | null>(null);
+  const flowRow = groupFlow?.rows[0] ?? null;
+  const flowDone = useRef(false);
   // 切换成功的行留一小段高光：动画结束就清掉，行回到普通的「当前账号」底色
   const [switchedIid, setSwitchedIid] = useState<string | null>(null);
   // 查询失败是运行时状态：接口这轮报错就标红，成功后自动消失，不落库
@@ -76,6 +80,11 @@ export default function AccountCenterPage() {
 
   // 每项自动任务对这个账号到底跑不跑：卡片的「参与签到」开关读这份结论，
   // 与「账号任务」页共用同一个查询键，改完一处两边同时失效。
+  // 功能开关：平台总闸决定组头按钮显不显示，账号开关决定这个号能不能点。
+  const gates = useQuery<FeatureGates>({
+    queryKey: ['account-feature-gates'],
+    queryFn: () => queryCmd('account_feature_gates'),
+  });
   const effective = useQuery<Record<string, Record<string, EffectiveTask>>>({
     queryKey: ['account-task-effective'],
     queryFn: () => queryCmd('account_task_effective'),
@@ -231,13 +240,13 @@ export default function AccountCenterPage() {
       );
     });
 
-  // 批量刷新凭据：重扫客户端，把每个账号的最新凭据、到期时间写回本地库，
+  // 刷新凭据：重扫客户端，把每个账号的最新凭据、到期时间写回本地库，
   // 并同步登录态。余额不在这一步查（那是「刷新积分」按钮）。
-  const batchRefreshCredentials = () =>
-    runBusy('refresh-credentials', async () => {
-      const iids = rows.map((r) => r.iid);
+  // 顶部全量入口与平台行分组入口共用这条链路。
+  const refreshCredentials = (iids: string[], busyKey: string) =>
+    runBusy(busyKey, async () => {
       if (iids.length === 0) {
-        toast('还没有账号');
+        toast('没有可刷新的账号');
         return;
       }
       const report = await runCmd('account_refresh_credentials', { iids });
@@ -267,9 +276,18 @@ export default function AccountCenterPage() {
       ]);
     });
 
-  // 列表上的「刷新 Token 有效期」：重扫客户端取最新 token 与到期时间，
-  // 再让列表与详情的 token 读数一起失效。本应用不自己续期，文案由后端结论给出。
-  // 与卡片上的「刷新凭据」是同一条命令（都重扫客户端），不再单列一个图标。
+  const batchRefreshCredentials = () =>
+    refreshCredentials(
+      rows.map((r) => r.iid),
+      'refresh-credentials',
+    );
+
+  // 平台行的重扫：只对这一组启用的账号执行，停用的号不跟着重扫。
+  const groupRefreshCredentials = (group: AccountGroup) =>
+    refreshCredentials(
+      group.rows.filter((r) => r.enabled).map((r) => r.iid),
+      `group-renew:${group.key}`,
+    );
 
   // 添加账号的整条链路（关客户端 → 备份登录态 → 打开登录页 → 扫描）都在弹窗里，
   // 页面只负责在扫完后刷新列表——弹窗中途不关，用户才看得到「正在做什么」。
@@ -374,21 +392,40 @@ export default function AccountCenterPage() {
   const canSwitchIdea = (row: AccountView) =>
     features.on(featurePlatform(row.platform, row.iid), FEATURE_SWITCH_IDEA);
 
-  // ---- 卡片动作：全部在这里落地，详情弹窗只读 ----
+  // ---- 平台行操作：单账号命令共用一条逐号队列 ----
 
-  const refreshCredentialOne = (row: AccountView) =>
-    runBusy(`refresh-credential:${row.iid}`, async () => {
-      const out = await runCmd('account_refresh_credential', { iid: row.iid });
-      if (out === undefined) return;
-      toast(out.message);
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: ['accounts'] }),
-        qc.invalidateQueries({ queryKey: ['detail', row.iid] }),
-        qc.invalidateQueries({ queryKey: ['token-expiry', row.iid] }),
-        qc.invalidateQueries({ queryKey: ['current'] }),
-        qc.invalidateQueries({ queryKey: ['switchable'] }),
-      ]);
-    });
+  const startGroupFlow = (kind: 'token' | 'reauth' | 'claim', group: AccountGroup) => {
+    // 更新 Token 要往已有凭据包里写，得有凭据；重新授权与领取活动不要求
+    const targets = group.rows.filter(
+      (row) => row.enabled && (kind !== 'token' || row.has_secret),
+    );
+    if (targets.length === 0) {
+      toast('这一组没有可操作的启用账号');
+      return;
+    }
+    flowDone.current = false;
+    setGroupFlow({ kind, rows: targets });
+  };
+
+  const advanceFlow = () => {
+    void qc.invalidateQueries({ queryKey: ['accounts'] });
+    void qc.invalidateQueries({ queryKey: ['detail'] });
+    void qc.invalidateQueries({ queryKey: ['current'] });
+    void qc.invalidateQueries({ queryKey: ['switchable'] });
+    // 成功回调之后弹窗还会调一次 onClose，标记一下别把它当成用户取消
+    flowDone.current = true;
+    setGroupFlow((flow) =>
+      flow && flow.rows.length > 1 ? { ...flow, rows: flow.rows.slice(1) } : null,
+    );
+  };
+
+  const closeFlow = () => {
+    if (flowDone.current) {
+      flowDone.current = false;
+      return;
+    }
+    setGroupFlow(null);
+  };
 
   // 参与 / 退出自动签到：只改这一个账号的 checkin 开关，别的任务开关原样保留。
   const toggleCheckin = (row: AccountView) =>
@@ -477,6 +514,7 @@ export default function AccountCenterPage() {
                   canSwitchIde={canSwitchIde}
                   canSwitchIdea={canSwitchIdea}
                   effective={effective.data}
+                  featureGates={gates.data}
                   queryErrors={queryErrors}
                   busyKey={busy}
                   switchingIid={switchingIid}
@@ -494,13 +532,13 @@ export default function AccountCenterPage() {
                     onSwitchIde: (row) => void switchCodebuddy(row, 'software'),
                     onSwitchIdea: (row) => void switchCodebuddy(row, 'idea'),
                     onRestore: setRestoreTarget,
-                    onRefreshCredential: (row) => void refreshCredentialOne(row),
-                    onOpenToken: setTokenTarget,
-                    onReauth: setReauthTarget,
-                    onClaim: setClaimTarget,
                     onToggleEnabled: (row) => void toggleEnabled(row),
                     onDelete: (row) => void removeAccount(row),
                     onToggleCheckin: (row) => void toggleCheckin(row),
+                    onGroupRenew: (group) => void groupRefreshCredentials(group),
+                    onGroupToken: (group) => startGroupFlow('token', group),
+                    onGroupReauth: (group) => startGroupFlow('reauth', group),
+                    onGroupClaim: (group) => startGroupFlow('claim', group),
                   }}
                   loading={accounts.isLoading}
                 />
@@ -544,16 +582,21 @@ export default function AccountCenterPage() {
         onConfirm={doRestore}
       />
 
-      {/* 卡片动作的弹窗：都挂在页面这一层，卡片只负责触发 */}
-      <TokenDialog target={tokenTarget} onClose={() => setTokenTarget(null)} />
-      <ClaimPlansDialog target={claimTarget} onClose={() => setClaimTarget(null)} />
+      {/* 平台行操作的弹窗：队列里当前账号，成功后自动推进下一个 */}
+      <TokenDialog
+        target={groupFlow?.kind === 'token' ? flowRow : null}
+        onClose={closeFlow}
+        onSaved={advanceFlow}
+      />
+      <ClaimPlansDialog
+        target={groupFlow?.kind === 'claim' ? flowRow : null}
+        onClose={closeFlow}
+        onClaimed={advanceFlow}
+      />
       <ReauthDialog
-        target={reauthTarget}
-        onClose={() => setReauthTarget(null)}
-        onDone={() => {
-          qc.invalidateQueries({ queryKey: ['accounts'] });
-          if (reauthTarget) qc.invalidateQueries({ queryKey: ['detail', reauthTarget.iid] });
-        }}
+        target={groupFlow?.kind === 'reauth' ? flowRow : null}
+        onClose={closeFlow}
+        onDone={advanceFlow}
       />
     </>
   );

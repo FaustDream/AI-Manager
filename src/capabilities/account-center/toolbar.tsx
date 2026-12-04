@@ -83,12 +83,18 @@ export function AccountToolbar({
     <div className="flex flex-wrap items-center gap-1.5">
       {/* 主按钮给「添加账号」：这是页面唯一的正经工作流。
           账号同步已改为启动时后台自动扫描，这里不再放手动「扫描客户端」按钮。 */}
-      <Button variant="primary" onClick={onAdd} disabled={!!busy}>
+      <Button
+        variant="primary"
+        className="account-toolbar-action"
+        onClick={onAdd}
+        disabled={!!busy}
+      >
         <IconAdd size={16} />
         添加账号
       </Button>
       {checkin.state !== 'hidden' && (
         <Button
+          className="account-toolbar-action"
           onClick={onCheckin}
           loading={busy === 'checkin'}
           disabled={!!busy || checkin.state === 'disabled'}
@@ -99,6 +105,7 @@ export function AccountToolbar({
       )}
       {credits.state !== 'hidden' && (
         <Button
+          className="account-toolbar-action"
           onClick={onRefreshCredits}
           loading={busy === 'credits'}
           disabled={!!busy || credits.state === 'disabled'}
@@ -109,6 +116,7 @@ export function AccountToolbar({
       )}
       {refresh.state !== 'hidden' && (
         <Button
+          className="account-toolbar-action"
           onClick={onRefreshCredentials}
           loading={busy === 'refresh-credentials'}
           disabled={!!busy || refresh.state === 'disabled'}

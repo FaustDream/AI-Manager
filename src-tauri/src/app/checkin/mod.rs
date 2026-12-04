@@ -1376,6 +1376,21 @@ impl Service {
         provider.credit_rewards(&cred, self.http.as_ref()).await
     }
 
+    /// 发一次最小对话取服务端下发的实时模型额度。只用于 WorkBuddy 两版，
+    /// 且只在用户主动刷新时调用——本地历史快照不能代表当前用量。
+    pub async fn probe_model_quota(
+        &self,
+        iid: &str,
+        model: &str,
+    ) -> Result<Option<crate::app::model_quota::ModelFreeQuota>> {
+        if crate::app::providers::platform_of(iid) != Some("workbuddy") {
+            return Ok(None);
+        }
+        let (_, cred) = self.load(iid).await?;
+        let intl = crate::app::providers::client_key_of(iid) == "workbuddy_intl";
+        crate::app::model_quota::probe(&cred, self.http.as_ref(), intl, model).await
+    }
+
     /// 可领取的活动套餐列表（preview 为主、marketing 补充）。
     pub async fn zcode_claimable(
         &self,

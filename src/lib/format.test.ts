@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   fmtAmount,
+  fmtCountdown,
   fmtCreditFull,
   fmtDelta,
   fmtSize,
@@ -12,6 +13,23 @@ import {
   fmtTokensExact,
   fmtTokensShort,
 } from './format';
+
+describe('fmtCountdown', () => {
+  const now = Date.UTC(2026, 11, 4, 0, 0, 0);
+
+  it('按「N小时M分钟后重置」给出倒计时，与客户端卡片一致', () => {
+    expect(fmtCountdown(now + (23 * 60 + 8) * 60_000, now)).toBe('23小时8分钟后重置');
+  });
+
+  it('不足一小时只给分钟', () => {
+    expect(fmtCountdown(now + 35 * 60_000, now)).toBe('35分钟后重置');
+  });
+
+  it('已过时刻给确切口径而不是模糊的「即将重置」', () => {
+    expect(fmtCountdown(now - 1000, now)).toBe('10分钟内重置');
+    expect(fmtCountdown(null, now)).toBe('—');
+  });
+});
 
 describe('fmtTime', () => {
   it('按本地时区渲染为 MM-DD HH:mm（TZ 固定 Asia/Shanghai）', () => {

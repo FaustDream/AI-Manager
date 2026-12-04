@@ -12,25 +12,39 @@
 // 页面不再自己算「平台 AND 账号」，也不缓存第二份布局。
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronDown, ChevronRight, ExternalLink, Search } from 'lucide-react';
+import { ChevronDown, ChevronRight, Search } from 'lucide-react';
 import { queryCmd, runCmd, useBusy } from '@/lib/cmd';
 import { Button, Checkbox, Switch } from '@/components/ui';
 import { cn } from '@/components/ui/button';
 import { confirmAction } from '@/components/ui/confirm';
 import { toast } from '@/components/ui/toast';
-import { navigate } from '@/lib/nav';
+import { usePlatformCapabilities } from '@/lib/capabilities';
+import { featurePlatform } from '@/lib/features';
+import { AccountDetailDialog } from '@/capabilities/account-center/detail';
 import { groupAccounts } from '@/capabilities/account-center/platform-presentation';
 import { sameBoard, toggleTask, toStored } from '@/capabilities/account-tasks/board';
 import type {
   AccountView,
   BoardTask,
   EffectiveTask,
+  FeatureGates,
   FeatureMatrix,
   StoredBoard,
   TaskBoard,
 } from '@/lib/types';
 
 type Flags = Record<string, boolean>;
+
+/**
+ * 功能开关列：控制账号中心动作按钮的入口，不参与自动任务结算。
+ * 能力键用于「平台到底支不支持」，功能键用于读写开关本身（同一套键）。
+ */
+const GATE_FEATURES = [
+  { key: 'token', label: '更新 Token', capability: 'renew' },
+  { key: 'renew', label: '重扫客户端', capability: 'renew' },
+  { key: 'reauth', label: '重新授权', capability: 'login' },
+  { key: 'claim', label: '领取活动', capability: 'claim' },
+] as const;
 type Filter = 'all' | 'enabled' | 'disabled' | 'checkin-on' | 'checkin-off' | 'credential' | 'failed';
 
 /**
@@ -72,8 +86,17 @@ export function PlatformConfigCard() {
     queryKey: ['platform-features'],
     queryFn: () => queryCmd('platform_features'),
   });
+  // 功能开关独立存一份 kv：总闸控按钮显隐，账号开关控单个号能不能用。
+  const gates = useQuery<FeatureGates>({
+    queryKey: ['account-feature-gates'],
+    queryFn: () => queryCmd('account_feature_gates'),
+  });
+  const capabilities = usePlatformCapabilities();
   const rows = accounts.data ?? [];
   const tasks = board.data?.tasks ?? [];
+  // 总闸的口径是平台本身，不能用筛选后的可见行——筛掉账号不该缩小它的作用范围。
+  const allPlatformRows = (platform: string) =>
+    rows.filter((row) => featurePlatform(row.platform, row.iid) === platform);
 
   // 功能开关原先单独占一张卡，和任务总闸并排时容易被当成同一件事；
   // 现在收进各平台自己的卡片里，只显示这家平台真正有的开关。
@@ -105,6 +128,14 @@ export function PlatformConfigCard() {
   const [filter, setFilter] = useState<Filter>('all');
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  // 详情在本页弹窗：昵称即入口，不再跳到账号中心去翻同一个账号。
+  const [detailIid, setDetailIid] = useState<string | null>(null);
+  const detailAccount = rows.find((row) => row.iid === detailIid) ?? null;
+  const current = useQuery<string[]>({
+    queryKey: ['current'],
+    queryFn: () => queryCmd('account_current'),
+  });
+  const currentSet = useMemo(() => new Set(current.data ?? []), [current.data]);
 
   // 写盘期间的本地布局：拨一下立刻变，写失败回退到后端已落盘的那一份，
   // 界面不会停在一个「看起来保存成功、其实没写进去」的状态上。
@@ -161,7 +192,63 @@ export function PlatformConfigCard() {
   const onToggleGate = (platform: string, task: string, enabled: boolean) => {
     if (!draft) return;
     persist(toggleTask(draft, platform, task, enabled), draft);
+    // 总闸就是批量开关：拨一下把这一平台所有账号的同名开关一起拨过去。
+    const targets = rows.filter((row) => featurePlatform(row.platform, row.iid) === platform);
+    void runBusy(`gate-sync:${platform}:${task}`, async () => {
+      const results = await Promise.all(
+        targets.map((row) => {
+          const flags = flagsOf(row.iid);
+          flags[task] = enabled;
+          return runCmd('account_task_flags_set', { iid: row.iid, flags });
+        }),
+      );
+      if (results.some((result) => result === undefined)) return;
+      await Promise.all([
+        ...targets.map((row) =>
+          qc.invalidateQueries({ queryKey: ['account-task-flags', row.iid] }),
+        ),
+        qc.invalidateQueries({ queryKey: ['account-task-effective'] }),
+      ]);
+    });
   };
+
+  // ---- 功能开关：总闸管显示，账号开关管可用性 ----
+  const gateOnFor = (platform: string, feature: string) =>
+    gates.data?.platforms?.[platform]?.[feature] ?? true;
+  const accountGateOn = (iid: string, feature: string) =>
+    gates.data?.accounts?.[iid]?.[feature] ?? true;
+
+  const toggleFeatureGate = (scope: 'platform' | 'account', key: string, feature: string, next: boolean) =>
+    runBusy(`gate:${scope}:${key}:${feature}`, async () => {
+      const saved =
+        scope === 'platform'
+          ? await runCmd('account_feature_gate_platform', {
+              platform: key,
+              feature,
+              enabled: next,
+            })
+          : await runCmd('account_feature_gate_account', {
+              iid: key,
+              feature,
+              enabled: next,
+            });
+      if (saved === undefined) return;
+      qc.setQueryData(['account-feature-gates'], saved);
+      // 总闸拨到哪，这一平台所有账号的同名开关跟着走，免得逐号再调一遍。
+      if (scope === 'platform') {
+        const targets = rows.filter((row) => featurePlatform(row.platform, row.iid) === key);
+        await Promise.all(
+          targets.map((row) =>
+            runCmd('account_feature_gate_account', {
+              iid: row.iid,
+              feature,
+              enabled: next,
+            }),
+          ),
+        );
+        qc.setQueryData(['account-feature-gates'], await queryCmd('account_feature_gates'));
+      }
+    });
 
   const resetBoard = async () => {
     if (
@@ -207,11 +294,60 @@ export function PlatformConfigCard() {
       ]);
     });
 
+  /** 启停写链：账号总开关 + 任务开关 + 功能开关一起落，账号行与平台总闸共用。 */
+  const applyEnabled = async (row: AccountView, next: boolean) => {
+    if ((await runCmd('account_set_enabled', { iid: row.iid, enabled: next })) === undefined)
+      return false;
+    const platform = featurePlatform(row.platform, row.iid);
+    const flags = flagsOf(row.iid);
+    for (const task of tasks) {
+      if ((support[task.key] ?? []).includes(platform)) flags[task.key] = next;
+    }
+    if ((await runCmd('account_task_flags_set', { iid: row.iid, flags })) === undefined)
+      return false;
+    // 功能开关共用一份 kv，必须逐条写；并发写会互相覆盖前一条的结果。
+    for (const feature of GATE_FEATURES) {
+      if (
+        (await runCmd('account_feature_gate_account', {
+          iid: row.iid,
+          feature: feature.key,
+          enabled: next,
+        })) === undefined
+      )
+        return false;
+    }
+    return true;
+  };
+
   const toggleAll = (row: AccountView, next: boolean) =>
     runBusy(`enabled:${row.iid}`, async () => {
-      if ((await runCmd('account_set_enabled', { iid: row.iid, enabled: next })) === undefined) return;
+      if (!(await applyEnabled(row, next))) return;
       toast(next ? `已启用「${row.name}」` : `已停用「${row.name}」`);
-      await invalidateAccountData();
+      await Promise.all([
+        invalidateAccountData(),
+        qc.invalidateQueries({ queryKey: ['account-task-flags', row.iid] }),
+        qc.invalidateQueries({ queryKey: ['account-feature-gates'] }),
+      ]);
+    });
+
+  /** 平台总闸启停：逐号走同一条写链，整组共用一次提示与一次失效。 */
+  const togglePlatformAll = (label: string, groupRows: AccountView[], next: boolean) =>
+    runBusy(`platform-enabled:${label}`, async () => {
+      for (const row of groupRows) {
+        if (!(await applyEnabled(row, next))) return;
+      }
+      toast(
+        next
+          ? `已启用「${label}」的 ${groupRows.length} 个账号`
+          : `已停用「${label}」的 ${groupRows.length} 个账号`,
+      );
+      await Promise.all([
+        invalidateAccountData(),
+        ...groupRows.map((row) =>
+          qc.invalidateQueries({ queryKey: ['account-task-flags', row.iid] }),
+        ),
+        qc.invalidateQueries({ queryKey: ['account-feature-gates'] }),
+      ]);
     });
 
   const invalidateAccountData = () =>
@@ -239,11 +375,6 @@ export function PlatformConfigCard() {
       const label = action === 'checkin-on' ? '已打开签到' : action === 'enable' ? '已启用' : '已停用';
       toast(`${label} ${iids.length} 个账号`);
     });
-  };
-
-  const openAccountDetail = (iid: string) => {
-    sessionStorage.setItem('aim.focusAccount', iid);
-    navigate('account-center');
   };
 
   // ---- 视图：搜索 / 筛选 ----
@@ -414,9 +545,15 @@ export function PlatformConfigCard() {
               .map((feature, index) => ({ feature, cell: featureRow?.cells[index] }))
               .filter(({ cell }) => cell?.available);
             const isCollapsed = collapsed.has(group.key);
+            const wholePlatform = allPlatformRows(group.key);
+            const allOn = wholePlatform.length > 0 && wholePlatform.every((row) => row.enabled);
+            // 每家平台只画自己支持的功能开关列，不给无关入口留占位。
+            const platformGates = GATE_FEATURES.filter((feature) =>
+              capabilities.available(group.key, feature.capability),
+            );
             const gridStyle = {
-              gridTemplateColumns: `32px 40px minmax(180px, 1fr) 84px repeat(${platformTasks.length}, 104px) 36px`,
-              minWidth: `${380 + platformTasks.length * 104}px`,
+              gridTemplateColumns: `32px 40px minmax(180px, 1fr) 84px repeat(${platformTasks.length}, 104px) repeat(${platformGates.length}, 104px)`,
+              minWidth: `${344 + (platformTasks.length + platformGates.length) * 104}px`,
             };
             const gateItem: ListRow = {
               kind: 'platform',
@@ -493,19 +630,47 @@ export function PlatformConfigCard() {
                       <span>平台 / 账号</span>
                       <span>启停</span>
                       {platformTasks.map((task) => <span key={task.key}>{task.label}</span>)}
-                      <span />
+                      {platformGates.map((feature) => (
+                        <span key={feature.key}>{feature.label}</span>
+                      ))}
                     </div>
 
-                    {platformTasks.length > 0 && (
+                    {(platformTasks.length > 0 || platformGates.length > 0) && (
                       <div className={cn(rowClass, 'rounded-xl bg-accent-soft/30')} style={gridStyle}>
                         <span />
                         <span />
                         <span className="text-xs text-muted">整组总闸</span>
-                        <span />
+                        <Switch
+                          checked={allOn}
+                          disabled={!!busy}
+                          label={`${group.label}：启停（整组总闸）`}
+                          hint={
+                            allOn
+                              ? '整组总闸：关掉后这个平台所有账号的自动任务都不跑'
+                              : `整组总闸：${wholePlatform.filter((row) => row.enabled).length}/${wholePlatform.length} 个账号启用中，拨一下统一整组`
+                          }
+                          size="sm"
+                          onCheckedChange={(next) =>
+                            void togglePlatformAll(group.label, wholePlatform, next)
+                          }
+                        />
                         {platformTasks.map((task) => (
                           <div key={task.key}>{switchCell(task, gateItem)}</div>
                         ))}
-                        <span />
+                        {platformGates.map((feature) => (
+                          <div key={feature.key}>
+                            <Switch
+                              checked={gateOnFor(group.key, feature.key)}
+                              disabled={!!busy}
+                              label={`${group.label}：${feature.label}（整组总闸）`}
+                              hint="关掉后这个平台所有账号的对应按钮都不再显示"
+                              size="sm"
+                              onCheckedChange={(next) =>
+                                void toggleFeatureGate('platform', group.key, feature.key, next)
+                              }
+                            />
+                          </div>
+                        ))}
                       </div>
                     )}
 
@@ -536,7 +701,14 @@ export function PlatformConfigCard() {
                               {String(index + 1).padStart(2, '0')}
                             </span>
                             <div className="flex min-w-0 items-center gap-2">
-                              <span className="truncate text-sm font-medium">{row.name}</span>
+                              <button
+                                type="button"
+                                aria-label={`打开「${row.name}」的账号详情`}
+                                onClick={() => setDetailIid(row.iid)}
+                                className="min-w-0 truncate text-left text-sm font-medium text-fg transition-colors duration-[var(--dur-1)] hover:text-accent hover:underline underline-offset-2"
+                              >
+                                {row.name}
+                              </button>
                               {!row.enabled && (
                                 <span className="shrink-0 rounded-full bg-hover px-1.5 py-0.5 text-[10px] leading-none text-muted">
                                   已停用
@@ -554,15 +726,29 @@ export function PlatformConfigCard() {
                             {platformTasks.map((task) => (
                               <div key={task.key}>{switchCell(task, item)}</div>
                             ))}
-                            <button
-                              type="button"
-                              aria-label={`查看「${row.name}」的账号详情`}
-                              title="查看账号详情"
-                              onClick={() => openAccountDetail(row.iid)}
-                              className="rounded-sm text-muted/60 transition-colors duration-[var(--dur-1)] hover:text-accent"
-                            >
-                              <ExternalLink size={13} />
-                            </button>
+                            {platformGates.map((feature) => {
+                              const platformVisible = gateOnFor(group.key, feature.key);
+                              return (
+                                <div key={feature.key}>
+                                  <Switch
+                                    checked={accountGateOn(row.iid, feature.key)}
+                                    disabled={!!busy || !platformVisible || !row.enabled}
+                                    label={`${row.name}：${feature.label}`}
+                                    hint={
+                                      !platformVisible
+                                        ? '平台总闸已关，入口不显示'
+                                        : !row.enabled
+                                          ? '账号已停用'
+                                          : '关掉后这个账号的对应按钮置灰不可点'
+                                    }
+                                    size="sm"
+                                    onCheckedChange={(next) =>
+                                      void toggleFeatureGate('account', row.iid, feature.key, next)
+                                    }
+                                  />
+                                </div>
+                              );
+                            })}
                           </div>
                         );
                       })}
@@ -573,6 +759,14 @@ export function PlatformConfigCard() {
             );
           })}
         </div>
+      )}
+      {detailAccount && (
+        <AccountDetailDialog
+          key={detailAccount.iid}
+          account={detailAccount}
+          isCurrent={currentSet.has(detailAccount.iid)}
+          onClose={() => setDetailIid(null)}
+        />
       )}
     </div>
   );

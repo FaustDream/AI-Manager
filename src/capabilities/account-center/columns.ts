@@ -182,7 +182,7 @@ const creditCell = (a: AccountView, errors: Record<string, string>): Cell => {
 const expiringCell = (a: AccountView): Cell => {
   const at = a.lot_expires_at;
   if (at === null || at === undefined) {
-    return { text: '—', tone: 'muted' };
+    return { text: '' };
   }
   const amount = a.expiring_10d;
   const soon = amount !== null && amount !== undefined && amount > 0;

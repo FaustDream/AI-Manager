@@ -52,6 +52,38 @@ pub async fn account_reward_credits(
     state.checkin.reward_credits(&iid).await.map_err(err_text)
 }
 
+/// Hy4 flash 与 DS V4.1 Flash 的免费额度：读本机客户端会话里各模型最近一次的 usage.quota。
+/// 只有 WorkBuddy 两版有这项读数；其它平台直接给空，不把同一份数据挂到别人名下。
+/// 按账号 uid 过滤会话，同版本不同账号不串号；不主动发对话请求，避免消耗额度。
+pub async fn model_free_quota(
+    state: &AppState,
+    iid: String,
+) -> std::result::Result<Vec<crate::app::model_quota::ModelFreeQuota>, String> {
+    if crate::app::providers::platform_of(&iid) != Some("workbuddy") {
+        return Ok(Vec::new());
+    }
+    let intl = crate::app::providers::client_key_of(&iid) == "workbuddy_intl";
+    let (_, cred) = crate::app::accounts::load_credential(state.db.clone(), &iid)
+        .await
+        .map_err(err_text)?;
+    let uid = cred.meta_str("uid").map(str::to_string).unwrap_or_default();
+    let roots = crate::app::clients::Roots::system();
+    crate::app::model_quota::latest(&roots, intl, Some(&uid)).map_err(err_text)
+}
+
+/// 主动刷新：发一次最小对话，取服务端下发的实时额度（本地快照只作参考）。
+pub async fn model_free_quota_refresh(
+    state: &AppState,
+    iid: String,
+    model: String,
+) -> std::result::Result<Option<crate::app::model_quota::ModelFreeQuota>, String> {
+    state
+        .checkin
+        .probe_model_quota(&iid, &model)
+        .await
+        .map_err(err_text)
+}
+
 /// 启用/停用账号：只影响自动签到与自动积分轮询，手动单账号操作仍可执行。
 pub async fn account_set_enabled(
     state: &AppState,
@@ -426,6 +458,51 @@ pub async fn account_task_flags_set(
         .await
         .map_err(err_text)?
         .map_err(err_text)
+}
+
+/// 账号功能开关：一个 kv 同时给出平台总闸与逐号开关，页面据此决定按钮显隐与置灰。
+pub async fn account_feature_gates(
+    state: &AppState,
+) -> std::result::Result<crate::app::accounts::feature_gates::FeatureGates, String> {
+    let db = state.db.clone();
+    crate::app::runtime::blocking(move || crate::app::accounts::feature_gates::view(&db))
+        .await
+        .map_err(err_text)?
+        .map_err(err_text)
+}
+
+/// 平台总闸：关掉后这一平台该类动作按钮不再显示。
+pub async fn account_feature_gate_platform(
+    state: &AppState,
+    platform: String,
+    feature: String,
+    enabled: bool,
+) -> std::result::Result<crate::app::accounts::feature_gates::FeatureGates, String> {
+    let db = state.db.clone();
+    let result = crate::app::runtime::blocking(move || {
+        crate::app::accounts::feature_gates::set_platform(&db, &platform, &feature, enabled)?;
+        crate::app::accounts::feature_gates::view(&db)
+    })
+    .await
+    .map_err(err_text)?;
+    result.map_err(err_text)
+}
+
+/// 账号开关：关掉后这个账号该类动作按钮置灰不可点，但入口仍然可见。
+pub async fn account_feature_gate_account(
+    state: &AppState,
+    iid: String,
+    feature: String,
+    enabled: bool,
+) -> std::result::Result<crate::app::accounts::feature_gates::FeatureGates, String> {
+    let db = state.db.clone();
+    let result = crate::app::runtime::blocking(move || {
+        crate::app::accounts::feature_gates::set_account(&db, &iid, &feature, enabled)?;
+        crate::app::accounts::feature_gates::view(&db)
+    })
+    .await
+    .map_err(err_text)?;
+    result.map_err(err_text)
 }
 
 /// 每个账号每项自动任务的最终生效结果与阻断原因。页面与调度器共用这一份裁决。

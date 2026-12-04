@@ -307,6 +307,14 @@ pub async fn dispatch(state: &AppState, name: &str, v: &Value) -> Result<Value, 
             let iid = arg(v, "iid")?;
             to_json(cmd::accounts::account_reward_credits(state, iid).await)
         }
+        "model_free_quota" => {
+            let iid = arg(v, "iid")?;
+            to_json(cmd::accounts::model_free_quota(state, iid).await)
+        }
+        "model_free_quota_refresh" => {
+            let (iid, model) = (arg(v, "iid")?, arg(v, "model")?);
+            to_json(cmd::accounts::model_free_quota_refresh(state, iid, model).await)
+        }
         "account_set_enabled" => {
             let (iid, enabled) = (arg(v, "iid")?, arg(v, "enabled")?);
             to_json(cmd::accounts::account_set_enabled(state, iid, enabled).await)
@@ -370,6 +378,22 @@ pub async fn dispatch(state: &AppState, name: &str, v: &Value) -> Result<Value, 
         "account_task_flags_set" => {
             let (iid, flags) = (arg(v, "iid")?, arg(v, "flags")?);
             to_json(cmd::accounts::account_task_flags_set(state, iid, flags).await)
+        }
+        "account_feature_gates" => to_json(cmd::accounts::account_feature_gates(state).await),
+        "account_feature_gate_platform" => {
+            let (platform, feature, enabled) =
+                (arg(v, "platform")?, arg(v, "feature")?, arg(v, "enabled")?);
+            to_json(
+                cmd::accounts::account_feature_gate_platform(state, platform, feature, enabled)
+                    .await,
+            )
+        }
+        "account_feature_gate_account" => {
+            let (iid, feature, enabled) =
+                (arg(v, "iid")?, arg(v, "feature")?, arg(v, "enabled")?);
+            to_json(
+                cmd::accounts::account_feature_gate_account(state, iid, feature, enabled).await,
+            )
         }
         "account_task_effective" => to_json(cmd::accounts::account_task_effective(state).await),
         "account_task_board" => to_json(cmd::accounts::account_task_board(state).await),

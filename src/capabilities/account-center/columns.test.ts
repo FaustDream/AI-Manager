@@ -61,10 +61,9 @@ describe('积分 / 配额列', () => {
 describe('最近到期列', () => {
   const expiring = COLUMNS.find((c) => c.key === 'expiring')!;
 
-  it('从没拿到过批次时显示「—」，不能当成 0', () => {
+  it('从没拿到过批次时整格留空，不用破折号占位', () => {
     const cell = expiring.cell(account({ lot_expires_at: null }), {});
-    expect(cell.text).toBe('—');
-    expect(cell.tone).toBe('muted');
+    expect(cell.text).toBe('');
   });
 
   it('主行显示最近一笔到期日，精确到日', () => {
