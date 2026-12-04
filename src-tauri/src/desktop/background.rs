@@ -21,6 +21,7 @@ pub fn spawn_scheduler(
     service: Arc<crate::app::checkin::Service>,
     activity: Arc<crate::app::activity::Service>,
     catalog: Arc<crate::app::catalog::Service>,
+    sessions: Arc<crate::app::sessions::Service>,
 ) {
     use std::collections::HashSet;
     use std::sync::Mutex;
@@ -71,6 +72,7 @@ pub fn spawn_scheduler(
                 let service = service.clone();
                 let activity = activity.clone();
                 let catalog = catalog.clone();
+                let sessions = sessions.clone();
                 let running = running.clone();
                 let db = db.clone();
                 let id = item.id.clone();
@@ -83,7 +85,7 @@ pub fn spawn_scheduler(
                     .await;
                     match fresh {
                         Ok(Ok(Some(item))) => {
-                            run_schedule(&db, &service, &activity, &catalog, &item).await
+                            run_schedule(&db, &service, &activity, &catalog, &sessions, &item).await
                         }
                         Ok(Ok(None)) => {}
                         Ok(Err(e)) | Err(e) => log::fail(
@@ -149,6 +151,7 @@ pub(crate) async fn execute_schedule(
     service: &Arc<crate::app::checkin::Service>,
     activity: &Arc<crate::app::activity::Service>,
     catalog: &Arc<crate::app::catalog::Service>,
+    sessions: &Arc<crate::app::sessions::Service>,
     item: &crate::app::schedule::Schedule,
 ) -> ScheduleOutcome {
     use crate::app::events;
@@ -180,10 +183,7 @@ pub(crate) async fn execute_schedule(
             }
         }
         TravelRound => {
-            let round = match item.account_iid.as_deref() {
-                Some(iid) => activity.round_for("schedule", Some(iid)).await,
-                None => activity.round("schedule").await,
-            };
+            let round = activity.round("schedule").await;
             events::emit("activity:round", &round.message);
             ScheduleOutcome {
                 ok: round.failed == 0,
@@ -274,6 +274,128 @@ pub(crate) async fn execute_schedule(
                 },
             }
         }
+        SessionScan => {
+            match sessions.scan().await {
+                Ok(report) => {
+                    events::emit("session:scan", &report);
+                    // 正文索引跟在扫描后面；失败只记日志，不能连累扫描
+                    match sessions.index_fts(20).await {
+                        Ok(0) | Err(_) => {}
+                        Ok(count) => log::log(
+                            Level::Info,
+                            "sessions",
+                            format!("正文索引：本轮写入 {count} 条"),
+                        ),
+                    }
+                    ScheduleOutcome {
+                        ok: report.errors.is_empty(),
+                        detail: format!("{}{}", report.summary(), report.error_detail()),
+                        changed: report.scanned > 0 || !report.errors.is_empty(),
+                        next_wake_ms: None,
+                    }
+                }
+                Err(e) => ScheduleOutcome {
+                    ok: false,
+                    detail: e.message.clone(),
+                    changed: true,
+                    next_wake_ms: None,
+                },
+            }
+        }
+        ZcodeClaim => match service.zcode_auto_claim_round().await {
+            Some(line) => {
+                events::emit("zcode:claim", &line);
+                ScheduleOutcome {
+                    ok: true,
+                    detail: line,
+                    changed: true,
+                    next_wake_ms: None,
+                }
+            }
+            None => ScheduleOutcome {
+                ok: true,
+                detail: "没有可领的活动".into(),
+                changed: false,
+                next_wake_ms: None,
+            },
+        },
+        StartupScan => {
+            let db = db.clone();
+            let result =
+                crate::app::runtime::blocking(move || crate::app::accounts::scan_all(&db)).await;
+            match result {
+                Ok(Ok(report)) => {
+                    events::emit("accounts:scanned", ());
+                    ScheduleOutcome {
+                        ok: true,
+                        detail: format!(
+                            "扫描 {} 个账号（新增 {}，跳过 {}）",
+                            report.scanned, report.added, report.skipped
+                        ),
+                        changed: report.added > 0 || report.skipped > 0,
+                        next_wake_ms: None,
+                    }
+                }
+                Ok(Err(e)) => ScheduleOutcome {
+                    ok: false,
+                    detail: e.message.clone(),
+                    changed: true,
+                    next_wake_ms: None,
+                },
+                Err(e) => ScheduleOutcome {
+                    ok: false,
+                    detail: e.to_string(),
+                    changed: true,
+                    next_wake_ms: None,
+                },
+            }
+        }
+        TokenRefresh => {
+            let db = db.clone();
+            let result = crate::app::runtime::blocking(move || {
+                let iids: Vec<String> = crate::app::accounts::repo::list(&db)?
+                    .into_iter()
+                    .map(|account| account.iid)
+                    .collect();
+                crate::app::accounts::credential_refresh::refresh_credentials(&db, &iids)
+            })
+            .await;
+            match result {
+                Ok(Ok(report)) => {
+                    if report.refreshed > 0 || report.failed > 0 {
+                        events::emit("accounts:scanned", ());
+                    }
+                    ScheduleOutcome {
+                        ok: report.failed == 0,
+                        detail: format!(
+                            "{} 个账号：刷新 {} · 已最新 {} · 需重新授权 {} · 不支持 {} · 失败 {}",
+                            report.total,
+                            report.refreshed,
+                            report.up_to_date,
+                            report.need_reauth,
+                            report.unsupported,
+                            report.failed
+                        ),
+                        changed: report.refreshed > 0
+                            || report.need_reauth > 0
+                            || report.failed > 0,
+                        next_wake_ms: None,
+                    }
+                }
+                Ok(Err(e)) => ScheduleOutcome {
+                    ok: false,
+                    detail: e.message.clone(),
+                    changed: true,
+                    next_wake_ms: None,
+                },
+                Err(e) => ScheduleOutcome {
+                    ok: false,
+                    detail: e.to_string(),
+                    changed: true,
+                    next_wake_ms: None,
+                },
+            }
+        }
     }
 }
 
@@ -283,10 +405,11 @@ async fn run_schedule(
     service: &Arc<crate::app::checkin::Service>,
     activity: &Arc<crate::app::activity::Service>,
     catalog: &Arc<crate::app::catalog::Service>,
+    sessions: &Arc<crate::app::sessions::Service>,
     item: &crate::app::schedule::Schedule,
 ) {
     let started = std::time::Instant::now();
-    let outcome = execute_schedule(db, service, activity, catalog, item).await;
+    let outcome = execute_schedule(db, service, activity, catalog, sessions, item).await;
     // 猫猫旅行：把下一跳定在「到站 + 5 分钟」。写失败不影响这轮结论，
     // 只是退回用户配的间隔（下下跳仍会再查一次状态）。
     if item.action == crate::app::schedule::ScheduleAction::TravelRound {
@@ -314,75 +437,6 @@ async fn run_schedule(
             ),
         );
     }
-}
-
-/// ZCode 活动自动领取（开关 `activity.zcode_auto_claim` **默认关**）：
-/// 按配置的间隔（缺省 15 分钟）探测一轮，找到可领的就领第一个——领取会开浏览器
-/// 过验证码，所以必须是用户主动打开的开关。间隔每轮重读配置，设置里改完下一轮生效。
-pub fn spawn_zcode_auto_claim(service: Arc<crate::app::checkin::Service>) {
-    crate::app::runtime::runtime().spawn(async move {
-        loop {
-            let interval_min = crate::app::config::get().activity.zcode_claim_min.max(1);
-            tokio::time::sleep(std::time::Duration::from_secs(interval_min * 60)).await;
-            let enabled = crate::app::config::get().activity.zcode_auto_claim;
-            if !enabled {
-                continue;
-            }
-            let started = std::time::Instant::now();
-            if let Some(line) = service.zcode_auto_claim_round().await {
-                log::action(
-                    "schedule.zcode_claim",
-                    "schedule",
-                    true,
-                    started.elapsed().as_millis() as u64,
-                    format!("ZCode 自动领取：{line}"),
-                );
-                crate::app::events::emit("zcode:claim", &line);
-            }
-        }
-    });
-}
-
-/// 会话索引增量扫描：启动 8 秒后一次，之后按 `sessions.scan_interval_min`（缺省 5 分钟）一轮。
-///
-/// 不引文件监听：客户端写 WAL 时一次会话会产生大量事件，反而把扫描频率放大；
-/// 轮询 + 手动刷新已经能覆盖「外部新增/删除后列表更新」，且不新增 `notify` 依赖。
-pub fn spawn_session_scan(service: Arc<crate::app::sessions::Service>) {
-    crate::app::runtime::runtime().spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_secs(8)).await;
-        loop {
-            let started = std::time::Instant::now();
-            match service.scan().await {
-                Ok(report) => {
-                    if report.scanned > 0 || !report.errors.is_empty() {
-                        log::action(
-                            "session_scan",
-                            "schedule",
-                            report.errors.is_empty(),
-                            started.elapsed().as_millis() as u64,
-                            format!("{}{}", report.summary(), report.error_detail()),
-                        );
-                    }
-                    crate::app::events::emit("session:scan", &report);
-                }
-                Err(e) => log::fail("sessions", "session_scan", "定时会话扫描失败", e.evidence()),
-            }
-            // 正文全文索引跟在扫描后面：扫描只写索引行，索引这步才读正文。
-            // 每轮限量 20 条，这轮扫不完的下轮接着来（进度在 facets.fts 里）。
-            // 失败只记日志：搜索是增值功能，索引器坏了不能连累扫描循环。
-            match service.index_fts(20).await {
-                Ok(0) => {}
-                Ok(count) => log::log(
-                    log::Level::Info,
-                    "sessions",
-                    format!("正文索引：本轮写入 {count} 条"),
-                ),
-                Err(e) => log::fail("sessions", "session_fts", "正文索引失败", e.evidence()),
-            }
-            let interval_min = crate::app::config::get().sessions.scan_interval_min.max(1);
-            tokio::time::sleep(std::time::Duration::from_secs(interval_min * 60)).await;
-        }
-    });
 }
 
 /// 事件桥（源侧）：把 lib 层的两个广播源接进统一事件总线
@@ -414,59 +468,6 @@ pub fn spawn_source_bridges() {
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(_) => break,
             }
-        }
-    });
-}
-
-/// 启动自动扫描账号：账号同步在开机后台执行。
-///
-/// 延后 2 秒再跑：先让窗口上屏，扫描要读多个客户端目录，不该和冷启动抢 IO。
-/// 增量扫描本身很快；失败只记日志，不阻塞窗口。
-pub fn spawn_startup_scan(db: Arc<Db>) {
-    crate::app::runtime::runtime().spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-        // 账号状态与凭据的真源已经是云端（`accounts::cloud`），这里只负责
-        // 「顺手把本地客户端里的新账号捞进库」。关掉开关的用户走纯浏览器登录，
-        // 再扫一遍只会让列表里冒出他没主动添加的账号。
-        if !crate::app::config::get().accounts.scan_on_startup {
-            log::log(
-                Level::Info,
-                "accounts",
-                "已按设置跳过启动扫描（账号只从浏览器登录添加）".to_string(),
-            );
-            return;
-        }
-        let started = std::time::Instant::now();
-        match crate::app::runtime::blocking(move || crate::app::accounts::scan_all(&db)).await {
-            Ok(Ok(report)) => {
-                log::action(
-                    "account_scan",
-                    "startup",
-                    true,
-                    started.elapsed().as_millis() as u64,
-                    // 跳过数要说出来：用户删过号、客户端还留着登录态时，
-                    // 这一行是他唯一能看到「为什么列表里没有它」的依据
-                    format!(
-                        "启动自动扫描：{} 个账号（新增 {}{}）",
-                        report.scanned,
-                        report.added,
-                        if report.skipped > 0 {
-                            format!("，跳过 {} 个已从账号库删除", report.skipped)
-                        } else {
-                            String::new()
-                        }
-                    ),
-                );
-                // 扫描完通知界面重拉列表与「当前登录」
-                crate::app::events::emit("accounts:scanned", ());
-            }
-            Ok(Err(e)) => log::fail("accounts", "account_scan", "启动自动扫描失败", e.evidence()),
-            Err(e) => log::fail(
-                "accounts",
-                "account_scan",
-                "启动自动扫描失败",
-                format!("kind=io · 原文={e}"),
-            ),
         }
     });
 }

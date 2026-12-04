@@ -3,6 +3,8 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { SourceTag } from './parts';
 import { ManualSkillDialog } from './manual-import';
+import { SessionStoragePane } from './storage';
+import { SessionListPage } from '@/capabilities/sessions/list';
 import { confirmAction } from '@/components/ui/confirm';
 import { queryCmd, runCmd, useBusy } from '@/lib/cmd';
 import { useState, type ReactNode } from 'react';
@@ -69,8 +71,8 @@ export default function HubPage() {
     queryFn: () => queryCmd('hub_snapshot'),
   });
 
-  // 视图只有技能与 MCP：分发入口与软件自带条目在同一页里上下排列
-  const [pane, setPane] = useState<'skills' | 'mcp'>('skills');
+  // 技能 / MCP / 会话三个视图：会话已并入本页，不再占独立导航位
+  const [pane, setPane] = useState<'skills' | 'mcp' | 'sessions'>('skills');
   const [deployName, setDeployName] = useState<string | null>(null);
   const [manualOpen, setManualOpen] = useState(false);
   const [mcpOpen, setMcpOpen] = useState(false);
@@ -197,6 +199,34 @@ export default function HubPage() {
       refresh();
     });
 
+  const deleteSkill = (name: string) =>
+    runBusy(`delete:${name}`, async () => {
+      const report = await runCmd('hub_skill_delete', { name });
+      if (report === undefined) return;
+      toast(reportText(report.steps) || '已删除');
+      refresh();
+    });
+
+  const deleteMcp = (name: string) =>
+    runBusy(`mcp-delete:${name}`, async () => {
+      const report = await runCmd('hub_mcp_delete', { name });
+      if (report === undefined) return;
+      toast(reportText(report.steps) || '已删除');
+      refresh();
+    });
+
+  /** 统一删除的确认话术一处维护：库和所有平台一起删、备份进回收站。 */
+  const askDelete = (kind: 'skill' | 'mcp', name: string) =>
+    confirmAction({
+      title: kind === 'skill' ? '统一删除技能' : '统一删除 MCP',
+      message:
+        kind === 'skill'
+          ? `从分发库和本机所有软件删除「${name}」？各平台副本和库中副本都会先备份进回收站，之后不会再自动同步回来。`
+          : `从所有软件删除 MCP「${name}」？包括软件自带的同名条目；各平台配置会先备份进回收站。`,
+      danger: true,
+      okText: '删除',
+    });
+
   return (
     <div className="stagger flex flex-col gap-4">
       <Tabs
@@ -205,10 +235,11 @@ export default function HubPage() {
         variant="solid"
         value={pane}
         className="self-start"
-        onValueChange={(v) => setPane(v as 'skills' | 'mcp')}
+        onValueChange={(v) => setPane(v as 'skills' | 'mcp' | 'sessions')}
         items={[
           { value: 'skills', label: `技能 ${snap.skills.length}` },
           { value: 'mcp', label: `MCP ${mcpLibrary.length}` },
+          { value: 'sessions', label: '会话' },
         ]}
       />
 
@@ -271,11 +302,25 @@ export default function HubPage() {
                 {
                   key: 'ops',
                   header: '操作',
-                  width: 96,
+                  width: 152,
                   cell: (skill) => (
-                    <Button size="sm" onClick={() => setDeployName(skill.name)}>
-                      部署
-                    </Button>
+                    <div className="flex items-center gap-2">
+                      <Button size="sm" onClick={() => setDeployName(skill.name)}>
+                        部署
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        loading={busy === `delete:${skill.name}`}
+                        disabled={!!busy}
+                        onClick={async () => {
+                          if (!(await askDelete('skill', skill.name))) return;
+                          void deleteSkill(skill.name);
+                        }}
+                      >
+                        删除
+                      </Button>
+                    </div>
                   ),
                 },
               ]}
@@ -343,17 +388,31 @@ export default function HubPage() {
                       {
                         key: 'ops',
                         header: '操作',
-                        width: 112,
+                        width: 168,
                         cell: (inst) => (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            loading={busy === `take:${inst.name}:${target.key}`}
-                            disabled={!!busy}
-                            onClick={() => void takeSkill(inst.name, target.key)}
-                          >
-                            收录
-                          </Button>
+                          <div className="flex items-center gap-2">
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              loading={busy === `take:${inst.name}:${target.key}`}
+                              disabled={!!busy}
+                              onClick={() => void takeSkill(inst.name, target.key)}
+                            >
+                              收录
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              loading={busy === `delete:${inst.name}`}
+                              disabled={!!busy}
+                              onClick={async () => {
+                                if (!(await askDelete('skill', inst.name))) return;
+                                void deleteSkill(inst.name);
+                              }}
+                            >
+                              删除
+                            </Button>
+                          </div>
                         ),
                       },
                     ]}
@@ -410,11 +469,25 @@ export default function HubPage() {
                 {
                   key: 'ops',
                   header: '操作',
-                  width: 96,
+                  width: 152,
                   cell: (row) => (
-                    <Button size="sm" onClick={() => setMcpDeployName(row.name)}>
-                      部署
-                    </Button>
+                    <div className="flex items-center gap-2">
+                      <Button size="sm" onClick={() => setMcpDeployName(row.name)}>
+                        部署
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        loading={busy === `mcp-delete:${row.name}`}
+                        disabled={!!busy}
+                        onClick={async () => {
+                          if (!(await askDelete('mcp', row.name))) return;
+                          void deleteMcp(row.name);
+                        }}
+                      >
+                        删除
+                      </Button>
+                    </div>
                   ),
                 },
               ]}
@@ -481,26 +554,40 @@ export default function HubPage() {
                       {
                         key: 'ops',
                         header: '操作',
-                        width: 112,
+                        width: 168,
                         cell: (row) => (
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            loading={busy === `mcp-claim:${row.name}:${target.key}`}
-                            disabled={!!busy}
-                            onClick={async () => {
-                              if (
-                                !(await confirmAction({
-                                  title: '收录 MCP',
-                                  message: `收录「${row.name}」并写入所有支持本地配置的软件？原配置会补上归属标记，同名冲突不会覆盖。`,
-                                  okText: '收录',
-                                }))
-                              ) return;
-                              void claimMcp(row.name, target.key);
-                            }}
-                          >
-                            收录
-                          </Button>
+                          <div className="flex items-center gap-2">
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              loading={busy === `mcp-claim:${row.name}:${target.key}`}
+                              disabled={!!busy}
+                              onClick={async () => {
+                                if (
+                                  !(await confirmAction({
+                                    title: '收录 MCP',
+                                    message: `收录「${row.name}」并写入所有支持本地配置的软件？原配置会补上归属标记，同名冲突不会覆盖。`,
+                                    okText: '收录',
+                                  }))
+                                ) return;
+                                void claimMcp(row.name, target.key);
+                              }}
+                            >
+                              收录
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              loading={busy === `mcp-delete:${row.name}`}
+                              disabled={!!busy}
+                              onClick={async () => {
+                                if (!(await askDelete('mcp', row.name))) return;
+                                void deleteMcp(row.name);
+                              }}
+                            >
+                              删除
+                            </Button>
+                          </div>
                         ),
                       },
                     ]}
@@ -513,6 +600,13 @@ export default function HubPage() {
             )}
           </PaneCard>
         </>
+      )}
+
+      {pane === 'sessions' && (
+        <div className="flex flex-col gap-4">
+          <SessionListPage embedded />
+          <SessionStoragePane />
+        </div>
       )}
 
       <Dialog

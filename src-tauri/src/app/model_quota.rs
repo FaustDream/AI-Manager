@@ -12,20 +12,102 @@ use crate::app::net::{Http, HttpRequest};
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// 对话端点：额度只能随这一发的 usage 下发，没有独立查询接口。
 const CHAT_CN: &str = "https://copilot.tencent.com/v2/chat/completions";
 const CHAT_INTL: &str = "https://www.workbuddy.ai/v2/chat/completions";
-const CHAT_UA: &str = "WorkBuddy/5.8.3";
+/// 渠道校验按官方客户端形态放行；UA/Origin 随版本域切换，不能只换 token。
+const CLIENT_VERSION: &str = "5.11.3";
+const UA_CN: &str = "WorkBuddy/5.11.3";
+const UA_INTL: &str = "WorkBuddy AI/5.11.3";
+const ORIGIN_CN: &str = "https://www.codebuddy.cn";
+const ORIGIN_INTL: &str = "https://www.workbuddy.ai";
+
+/// percent 真机下发的是数字，老快照里也可能是数字字符串；两种都认。
+fn parse_percent(value: &Value) -> Option<f64> {
+    value
+        .as_f64()
+        .or_else(|| value.as_str().and_then(|s| s.parse().ok()))
+}
+
+/// 重置时刻：真机既有 10 位 unix 秒，也有 11 位「秒×10」（服务端多带一位）；
+/// 按位数阈值区分，先还原成秒再换成界面要的毫秒。
+fn parse_reset_ms(value: Option<&Value>) -> Option<i64> {
+    let value = value?;
+    let seconds = value
+        .as_i64()
+        .or_else(|| value.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+        .or_else(|| value.as_f64().map(|f| f as i64))?;
+    if seconds.unsigned_abs() >= 10_000_000_000 {
+        Some((seconds / 10).saturating_mul(1000))
+    } else {
+        Some(seconds.saturating_mul(1000))
+    }
+}
+
+/// 429 body 里 code/msg/resetAt 一次取齐：code/msg 留作日志证据，resetAt 给倒计时。
+#[derive(Debug, PartialEq, Eq)]
+struct Quota429 {
+    code: Option<i64>,
+    msg: String,
+    resets_at: Option<i64>,
+}
+
+fn parse_429(body: &str) -> Quota429 {
+    let value: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    Quota429 {
+        code: value.get("code").and_then(|v| v.as_i64()).or_else(|| {
+            value
+                .get("code")
+                .and_then(|v| v.as_str())
+                .and_then(|s| s.parse().ok())
+        }),
+        msg: value
+            .get("msg")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        resets_at: parse_reset_ms(value.get("resetAt").or_else(|| value.get("reset_at"))),
+    }
+}
+
+/// sha256("wb2a:{purpose}:{uid}") 前 18 字节：同一账号跨重启恒定的虚拟设备 id。
+fn stable_id(purpose: &str, uid: &str) -> String {
+    let digest = Sha256::digest(format!("wb2a:{purpose}:{uid}").as_bytes());
+    digest
+        .iter()
+        .take(18)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// 会话族五个 ID 各有语义，不能复用同一个值；纳秒 + 序号保证每次调用都不同。
+fn unique_hex(label: &str) -> String {
+    static NONCE: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seed = format!("{label}:{nanos}:{}:{}", std::process::id(), NONCE.fetch_add(1, Ordering::Relaxed));
+    let digest = Sha256::digest(seed.as_bytes());
+    digest
+        .iter()
+        .take(16)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(export, export_to = "../../src/lib/types/"))]
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct ModelFreeQuota {
-    /// 模型 id；服务端口径（hy4-flash-free / hy4-flash / deepseek-v4.1-flash …）
+    /// 模型 id；服务端口径（hy4flash-free / hy4-flash / deepseek-v4.1-flash …）
     pub model: String,
     /// 界面短名；只展示 Hy4 flash / DeepSeek V4.1 Flash 两类
     pub label: String,
@@ -68,16 +150,8 @@ fn quota_of_line(line: &str) -> Option<(i64, ModelFreeQuota)> {
     let value: serde_json::Value = serde_json::from_str(line).ok()?;
     let quota = value.pointer("/providerData/rawUsage/quota")?;
     let model = quota.get("model")?.as_str()?.to_string();
-    let percent = quota
-        .get("percent")
-        .and_then(|v| v.as_f64())
-        .or_else(|| quota.get("percent").and_then(|v| v.as_str()).and_then(|s| s.parse().ok()))?;
-    let resets_at = quota
-        .get("reset_at")
-        .and_then(|v| v.as_str())
-        .and_then(|s| s.parse::<i64>().ok())
-        .or_else(|| quota.get("reset_at").and_then(|v| v.as_i64()))
-        .map(|sec| sec * 1000);
+    let percent = parse_percent(quota.get("percent")?)?;
+    let resets_at = parse_reset_ms(quota.get("reset_at"));
     let read_at = value
         .get("timestamp")
         .and_then(|v| v.as_i64())
@@ -96,6 +170,8 @@ fn quota_of_line(line: &str) -> Option<(i64, ModelFreeQuota)> {
 }
 
 /// 只认这两类模型：Hy4 flash（免费档与其付费档共用同一个额度窗口）与 DS V4.1 Flash。
+/// 服务端真实 id 是 `hy4flash-free`（无连字符）和 `deepseek-v4.1-flash`；
+/// 老快照里带连字符的 `hy4-flash-free` 同样归到 Hy4 flash，历史读数不丢。
 /// 其余模型的 quota 不进界面，免得把无关读数当成用户的免费额度。
 /// 返回显示名与排序权重（Hy4 在前）。
 fn model_label(model: &str) -> Option<(&'static str, u8)> {
@@ -151,15 +227,10 @@ fn quota_from_sse(sse: &str) -> Option<ModelFreeQuota> {
         let Some(model) = quota.get("model").and_then(|v| v.as_str()) else {
             continue;
         };
-        let Some(percent) = quota.get("percent").and_then(|v| v.as_f64()) else {
+        let Some(percent) = quota.get("percent").and_then(parse_percent) else {
             continue;
         };
-        let resets_at = quota
-            .get("reset_at")
-            .and_then(|v| v.as_str())
-            .and_then(|s| s.parse::<i64>().ok())
-            .or_else(|| quota.get("reset_at").and_then(|v| v.as_i64()))
-            .map(|sec| sec * 1000);
+        let resets_at = parse_reset_ms(quota.get("reset_at"));
         let Some((label, _)) = model_label(model) else {
             continue;
         };
@@ -184,22 +255,52 @@ pub async fn probe(
     model: &str,
 ) -> Result<Option<ModelFreeQuota>> {
     let url = if intl { CHAT_INTL } else { CHAT_CN };
+    let uid = cred.meta_str("uid").unwrap_or("");
+    let origin = if intl { ORIGIN_INTL } else { ORIGIN_CN };
     let mut req = HttpRequest::post(url);
+    // /v2 按官方客户端形态做渠道校验；缺任何一支头族就会被判 11128，
+    // 所以这里逐项复刻桌面端请求，而不是只塞 token 与 UA。
     req.headers = vec![
         ("Authorization".into(), format!("Bearer {}", cred.token)),
-        ("X-User-Id".into(), cred.meta_str("uid").unwrap_or("").to_string()),
         ("Content-Type".into(), "application/json".into()),
-        // 用抓包验证过的客户端 UA：凭据里存的 UA 是插件侧的，对话网关按客户端版本校验。
-        ("User-Agent".into(), CHAT_UA.to_string()),
-        ("Accept-Language".into(), "zh-CN".into()),
+        ("Accept".into(), "application/json, text/event-stream".into()),
+        ("Accept-Language".into(), if intl { "en-US" } else { "zh-CN" }.into()),
+        ("X-Requested-With".into(), "XMLHttpRequest".into()),
+        ("X-CodeBuddy-Request".into(), "1".into()),
+        (
+            "User-Agent".into(),
+            if intl { UA_INTL } else { UA_CN }.to_string(),
+        ),
+        ("Origin".into(), origin.to_string()),
+        ("Referer".into(), format!("{origin}/")),
+        ("X-User-Id".into(), uid.to_string()),
+        ("X-Product".into(), "WorkBuddy".into()),
+        ("X-Agent-Purpose".into(), "conversation".into()),
+        ("X-IDE-Name".into(), "WorkBuddy".into()),
+        ("X-IDE-Type".into(), "WorkBuddy".into()),
+        ("X-IDE-Version".into(), CLIENT_VERSION.into()),
+        ("X-Machine-ID".into(), stable_id("machine", uid)),
+        ("X-Session-ID".into(), stable_id("session", uid)),
+        ("X-Conversation-ID".into(), unique_hex("conversation")),
+        ("X-Conversation-Request-ID".into(), unique_hex("request")),
+        ("X-Conversation-Message-ID".into(), unique_hex("message")),
+        ("X-Root-Request-ID".into(), unique_hex("root")),
+        ("X-Trace-ID".into(), unique_hex("trace")),
     ];
-    if let Some(domain) = cred.meta_str("domain") {
+    if intl {
+        req.headers.push(("X-No-Enterprise-Id".into(), "1".into()));
+        req.headers.push(("X-Domain".into(), "www.workbuddy.ai".into()));
+    } else if let Some(domain) = cred.meta_str("domain").filter(|s| !s.is_empty()) {
         req.headers.push(("X-Domain".into(), domain.to_string()));
     }
     req.body = Some(
         json!({
             "model": model,
-            "messages": [{"role": "user", "content": "hi"}],
+            // 首条必须是 system，否则 11-128「first message is not system prompt」。
+            "messages": [
+                {"role": "system", "content": "You are a helpful assistant."},
+                {"role": "user", "content": "ping"},
+            ],
             "stream": true,
             "max_tokens": 1,
         })
@@ -211,18 +312,37 @@ pub async fn probe(
     }
     if resp.status == 429 {
         // 服务端直接限流：额度已用完，这是比任何快照都权威的结论。
+        // resetAt 是 unix 秒，换成毫秒后界面才能显示重置倒计时。
+        let info = parse_429(&resp.body);
+        crate::app::log::log(
+            crate::app::log::Level::Debug,
+            "model_quota",
+            format!("额度探测 429：code={:?} msg={}", info.code, info.msg),
+        );
         let (label, _) = model_label(model).unwrap_or((model, u8::MAX));
         return Ok(Some(ModelFreeQuota {
             model: model.to_string(),
             label: label.to_string(),
             percent: 100.0,
-            resets_at: None,
+            resets_at: info.resets_at,
             read_at: Some(chrono::Local::now().timestamp_millis()),
             exhausted: true,
         }));
     }
     if resp.status >= 400 {
         let hint: String = resp.body.chars().take(200).collect();
+        let lower = resp.body.to_ascii_lowercase();
+        // 国际版 400 code 11128 是网关拦非官方客户端，不是登录过期，也不是平台故障。
+        let blocked = parse_429(&resp.body).code == Some(11128)
+            || lower.contains("request illegal")
+            || lower.contains("channel verification");
+        if blocked {
+            return Err(AppError::new(
+                ErrorKind::Provider,
+                "平台拦截了非官方客户端的额度探测请求（渠道校验未通过）",
+            )
+            .with_detail(hint));
+        }
         return Err(AppError::new(
             ErrorKind::Provider,
             format!("HTTP {}（额度探测）：{hint}", resp.status),
@@ -241,7 +361,7 @@ pub fn latest(roots: &Roots, intl: bool, uid: Option<&str>) -> Result<Vec<ModelF
         Some(uid) if !uid.is_empty() => Some(session_ids_of(roots, intl, uid)?),
         _ => None,
     };
-    // key 是模型 id，保证免费档（hy4-flash-free）与付费档（hy4-flash）不会互相覆盖
+    // key 是模型 id，保证免费档（hy4flash-free）与付费档（hy4-flash）不会互相覆盖
     let mut newest: BTreeMap<String, (i64, ModelFreeQuota)> = BTreeMap::new();
     for path in jsonl_files(&projects) {
         if let Some(ids) = &session_ids {
@@ -303,8 +423,8 @@ mod tests {
         let base = tempfile::tempdir().unwrap();
         let dir = base.path().join(".workbuddy").join("projects").join("demo");
         fs::create_dir_all(&dir).unwrap();
-        let old = r#"{"timestamp":1000,"providerData":{"rawUsage":{"quota":{"model":"hy4-flash-free","percent":90,"reset_at":"2000"}}}}"#;
-        let new = r#"{"timestamp":2000,"providerData":{"rawUsage":{"quota":{"model":"hy4-flash-free","percent":46,"reset_at":"3000"}}}}"#;
+        let old = r#"{"timestamp":1000,"providerData":{"rawUsage":{"quota":{"model":"hy4flash-free","percent":90,"reset_at":"2000"}}}}"#;
+        let new = r#"{"timestamp":2000,"providerData":{"rawUsage":{"quota":{"model":"hy4flash-free","percent":46,"reset_at":"3000"}}}}"#;
         let ds = r#"{"timestamp":1500,"providerData":{"rawUsage":{"quota":{"model":"deepseek-v4.1-flash","percent":30,"reset_at":"2500"}}}}"#;
         let noise = r#"{"timestamp":9000,"providerData":{"rawUsage":{"quota":{"model":"glm-5.3-flash","percent":10,"reset_at":"9000"}}}}"#;
         fs::write(dir.join("chat.jsonl"), format!("{old}\n{new}\n{ds}\n{noise}")).unwrap();
@@ -324,7 +444,7 @@ mod tests {
         let base = tempfile::tempdir().unwrap();
         let dir = base.path().join(".workbuddy").join("projects").join("demo");
         fs::create_dir_all(&dir).unwrap();
-        let free = r#"{"timestamp":1000,"providerData":{"rawUsage":{"quota":{"model":"hy4-flash-free","percent":20,"reset_at":"2000"}}}}"#;
+        let free = r#"{"timestamp":1000,"providerData":{"rawUsage":{"quota":{"model":"hy4flash-free","percent":20,"reset_at":"2000"}}}}"#;
         let paid = r#"{"timestamp":2000,"providerData":{"rawUsage":{"quota":{"model":"hy4-flash","percent":40,"reset_at":"3000"}}}}"#;
         fs::write(dir.join("chat.jsonl"), format!("{free}\n{paid}")).unwrap();
         let roots = Roots::at(base.path(), ".", ".");
@@ -341,12 +461,12 @@ mod tests {
         let intl = base.path().join(".workbuddy-ai").join("projects").join("demo");
         fs::create_dir_all(&cn).unwrap();
         fs::create_dir_all(&intl).unwrap();
-        let cn_rec = r#"{"timestamp":1000,"providerData":{"rawUsage":{"quota":{"model":"hy4-flash-free","percent":80,"reset_at":"2000"}}}}"#;
+        let cn_rec = r#"{"timestamp":1000,"providerData":{"rawUsage":{"quota":{"model":"hy4flash-free","percent":80,"reset_at":"2000"}}}}"#;
         let intl_rec = r#"{"timestamp":900,"providerData":{"rawUsage":{"quota":{"model":"deepseek-v4.1-flash","percent":30,"reset_at":"1800"}}}}"#;
         fs::write(cn.join("a.jsonl"), cn_rec).unwrap();
         fs::write(intl.join("b.jsonl"), intl_rec).unwrap();
         let roots = Roots::at(base.path(), ".", ".");
-        assert_eq!(latest(&roots, false, None).unwrap()[0].model, "hy4-flash-free");
+        assert_eq!(latest(&roots, false, None).unwrap()[0].model, "hy4flash-free");
         assert_eq!(latest(&roots, true, None).unwrap()[0].model, "deepseek-v4.1-flash");
     }
 
@@ -366,8 +486,8 @@ mod tests {
         let b = root.join("projects").join("b");
         fs::create_dir_all(&a).unwrap();
         fs::create_dir_all(&b).unwrap();
-        let rec_a = r#"{"timestamp":2000,"providerData":{"rawUsage":{"quota":{"model":"hy4-flash-free","percent":10,"reset_at":"3000"}}}}"#;
-        let rec_b = r#"{"timestamp":3000,"providerData":{"rawUsage":{"quota":{"model":"hy4-flash-free","percent":90,"reset_at":"4000"}}}}"#;
+        let rec_a = r#"{"timestamp":2000,"providerData":{"rawUsage":{"quota":{"model":"hy4flash-free","percent":10,"reset_at":"3000"}}}}"#;
+        let rec_b = r#"{"timestamp":3000,"providerData":{"rawUsage":{"quota":{"model":"hy4flash-free","percent":90,"reset_at":"4000"}}}}"#;
         fs::write(a.join("session-a.jsonl"), rec_a).unwrap();
         fs::write(b.join("session-b.jsonl"), rec_b).unwrap();
         let conn = Connection::open(root.join("workbuddy.db")).unwrap();
@@ -386,8 +506,8 @@ mod tests {
         let sse = [
             "data: {\"choices\":[],\"usage\":null}",
             "data: {\"choices\":[],\"usage\":{\"quota\":null}}",
-            "data: {\"choices\":[],\"usage\":{\"quota\":{\"model\":\"hy4-flash-free\",\"percent\":12,\"reset_at\":\"1800000000\"}}}",
-            "data: {\"choices\":[],\"usage\":{\"quota\":{\"model\":\"hy4-flash-free\",\"percent\":46,\"reset_at\":\"1800000100\"}}}",
+            "data: {\"choices\":[],\"usage\":{\"quota\":{\"model\":\"hy4flash-free\",\"percent\":12,\"reset_at\":\"1800000000\"}}}",
+            "data: {\"choices\":[],\"usage\":{\"quota\":{\"model\":\"hy4flash-free\",\"percent\":46,\"reset_at\":\"1800000100\"}}}",
             "data: [DONE]",
         ]
         .join("\n");
@@ -401,6 +521,196 @@ mod tests {
     fn quota_from_sse_ignores_unknown_models() {
         let sse = "data: {\"usage\":{\"quota\":{\"model\":\"glm-5.3\",\"percent\":9,\"reset_at\":\"1800000000\"}}}";
         assert!(quota_from_sse(sse).is_none());
+    }
+
+    #[tokio::test]
+    async fn probe_429_uses_server_reset_at() {
+        use crate::app::net::MockHttp;
+
+        let http = MockHttp::new();
+        http.on(
+            CHAT_CN,
+            429,
+            r#"{"code":6004,"resetAt":1800000000,"msg":"free quota exhausted"}"#,
+        );
+        let quota = probe(&Credential::default(), &http, false, "hy4flash-free")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(quota.exhausted, "429 是额度已耗尽的权威结论");
+        assert_eq!(quota.percent, 100.0);
+        assert_eq!(quota.resets_at, Some(1_800_000_000_000), "数字秒换成毫秒");
+    }
+
+    #[test]
+    fn parse_429_extracts_code_msg_and_reset() {
+        let info = parse_429(r#"{"code":6004,"resetAt":1800000000,"msg":"配额已用完"}"#);
+        assert_eq!(info.code, Some(6004));
+        assert_eq!(info.msg, "配额已用完");
+        assert_eq!(info.resets_at, Some(1_800_000_000_000));
+        // resetAt 也可能是字符串秒；非 JSON body 不能 panic。
+        assert_eq!(
+            parse_429(r#"{"code":"6004","reset_at":"1800000000"}"#).resets_at,
+            Some(1_800_000_000_000)
+        );
+        assert_eq!(parse_429("not json").resets_at, None);
+    }
+
+    #[tokio::test]
+    async fn probe_intl_channel_block_gets_precise_message() {
+        use crate::app::net::MockHttp;
+
+        let http = MockHttp::new();
+        http.on(
+            CHAT_INTL,
+            400,
+            r#"{"code":11128,"msg":"request illegal: This call failed channel verification"}"#,
+        );
+        let err = probe(&Credential::default(), &http, true, "hy4flash-free")
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Provider);
+        assert!(
+            err.message.contains("平台拦截了非官方客户端的额度探测请求"),
+            "不能误导成登录过期或平台故障：{}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn model_label_recognizes_server_ids() {
+        assert_eq!(model_label("hy4flash-free"), Some(("Hy4 flash", 0)));
+        assert_eq!(model_label("hy4-flash-free"), Some(("Hy4 flash", 0)), "历史快照仍认");
+        assert_eq!(
+            model_label("deepseek-v4.1-flash"),
+            Some(("DeepSeek V4.1 Flash", 1))
+        );
+        assert_eq!(model_label("glm-5.3-flash"), None);
+    }
+
+    #[test]
+    fn deepseek_quota_null_yields_none() {
+        let sse = [
+            "data: {\"usage\":null}",
+            "data: {\"usage\":{\"quota\":null}}",
+            "data: {\"usage\":{\"quota\":{\"model\":\"deepseek-v4.1-flash\",\"percent\":null,\"reset_at\":null}}}",
+            "data: [DONE]",
+        ]
+        .join("\n");
+        assert!(
+            quota_from_sse(&sse).is_none(),
+            "只有 quota 确实为 null 才算无数据（国内版 DeepSeek 如此），不能按模型名预设"
+        );
+    }
+
+    #[test]
+    fn quota_parsing_accepts_numeric_and_string_forms() {
+        let line = r#"{"timestamp":"1800000000","providerData":{"rawUsage":{"quota":{"model":"hy4flash-free","percent":"46.5","reset_at":1800000100}}}}"#;
+        let (read_at, quota) = quota_of_line(line).unwrap();
+        assert_eq!(read_at, 1_800_000_000);
+        assert_eq!(quota.percent, 46.5, "字符串百分比也能解析");
+        assert_eq!(quota.resets_at, Some(1_800_000_100_000), "数字秒也能解析");
+    }
+
+    #[test]
+    fn parse_reset_ms_supports_10_and_11_digits() {
+        assert_eq!(
+            parse_reset_ms(Some(&json!(1796469951))),
+            Some(1_796_469_951_000),
+            "10 位按 unix 秒"
+        );
+        assert_eq!(
+            parse_reset_ms(Some(&json!("17964401550"))),
+            Some(1_796_440_155_000),
+            "11 位是秒×10，先除 10 再换毫秒"
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_sends_official_client_shape_cn() {
+        use crate::app::net::MockHttp;
+
+        let http = MockHttp::new();
+        http.on(
+            CHAT_CN,
+            200,
+            "data: {\"usage\":{\"quota\":{\"model\":\"hy4flash-free\",\"percent\":7,\"reset_at\":\"17964401550\"}}}",
+        );
+        let mut cred = Credential::default();
+        cred.put("uid", "uid-a");
+        cred.put("domain", "cn.example");
+        let quota = probe(&cred, &http, false, "hy4flash-free")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(quota.percent, 7.0);
+        assert_eq!(quota.resets_at, Some(1_796_440_155_000));
+
+        let body: Value = serde_json::from_str(&http.last_body(CHAT_CN).unwrap()).unwrap();
+        assert_eq!(body["messages"][0]["role"], "system");
+        assert_eq!(body["messages"][0]["content"], "You are a helpful assistant.");
+        assert_eq!(body["messages"][1]["role"], "user");
+        assert_eq!(body["messages"][1]["content"], "ping");
+        assert_eq!(body["stream"].as_bool(), Some(true));
+        assert_eq!(body["max_tokens"].as_i64(), Some(1));
+
+        assert_eq!(
+            http.last_header(CHAT_CN, "X-CodeBuddy-Request").as_deref(),
+            Some("1")
+        );
+        assert_eq!(http.last_header(CHAT_CN, "User-Agent").as_deref(), Some(UA_CN));
+        assert_eq!(
+            http.last_header(CHAT_CN, "Accept").as_deref(),
+            Some("application/json, text/event-stream")
+        );
+        assert_eq!(http.last_header(CHAT_CN, "X-User-Id").as_deref(), Some("uid-a"));
+        assert_eq!(http.last_header(CHAT_CN, "X-Domain").as_deref(), Some("cn.example"));
+        assert_eq!(http.last_header(CHAT_CN, "X-Product").as_deref(), Some("WorkBuddy"));
+        assert_eq!(
+            http.last_header(CHAT_CN, "X-Machine-ID").unwrap().len(),
+            36,
+            "设备指纹取 sha256 前 18 字节"
+        );
+        let conversation = http.last_header(CHAT_CN, "X-Conversation-ID").unwrap();
+        assert_eq!(conversation.len(), 32);
+        assert_ne!(
+            conversation,
+            http.last_header(CHAT_CN, "X-Trace-ID").unwrap(),
+            "会话族 ID 不能复用成同一个值"
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_sends_official_client_shape_intl_and_reads_deepseek() {
+        use crate::app::net::MockHttp;
+
+        let http = MockHttp::new();
+        http.on(
+            CHAT_INTL,
+            200,
+            "data: {\"usage\":{\"quota\":{\"model\":\"deepseek-v4.1-flash\",\"percent\":0,\"reset_at\":\"1796469951\"}}}",
+        );
+        let quota = probe(&Credential::default(), &http, true, "deepseek-v4.1-flash")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(quota.label, "DeepSeek V4.1 Flash");
+        assert_eq!(quota.percent, 0.0);
+        assert_eq!(quota.resets_at, Some(1_796_469_951_000));
+        assert_eq!(http.last_header(CHAT_INTL, "User-Agent").as_deref(), Some(UA_INTL));
+        assert_eq!(
+            http.last_header(CHAT_INTL, "X-No-Enterprise-Id").as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            http.last_header(CHAT_INTL, "X-Domain").as_deref(),
+            Some("www.workbuddy.ai")
+        );
+        assert_eq!(
+            http.last_header(CHAT_INTL, "Accept-Language").as_deref(),
+            Some("en-US")
+        );
+        assert_eq!(http.last_header(CHAT_INTL, "Origin").as_deref(), Some(ORIGIN_INTL));
     }
 
 }

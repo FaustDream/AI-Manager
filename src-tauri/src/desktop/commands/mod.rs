@@ -16,6 +16,7 @@ pub mod dida;
 pub mod hub;
 pub mod logs;
 pub mod maintenance;
+pub mod orders;
 pub mod schedule;
 pub mod sessions;
 pub mod settings;

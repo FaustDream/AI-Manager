@@ -37,7 +37,8 @@ const ALL_UNNAMED: Filter = {
   sort: 'last_at',
 };
 
-export function SessionListPage() {
+/** `embedded=true`：嵌在技能 MCP 页的会话标签里，页头不再重复标题与定位语。 */
+export function SessionListPage({ embedded = false }: { embedded?: boolean }) {
   const qc = useQueryClient();
 
   const [filter, setFilter] = useState<Filter>(() => ({
@@ -405,17 +406,17 @@ export function SessionListPage() {
   const hasActiveFilters = filter.source !== null || filter.q !== null || filter.state !== null;
 
   return (
-    <div className="ss-page stagger flex h-full flex-col overflow-auto">
+    <div className={`ss-page stagger flex flex-col overflow-auto ${embedded ? '' : 'h-full'}`}>
       <div className={selected ? 'flex min-h-0 flex-1 flex-col gap-4 lg:flex-row' : 'flex flex-col gap-4'}>
         {/* ---------------------------------------------------------- 列表区 */}
         <section className={selected ? 'flex min-h-0 min-w-0 flex-1 flex-col gap-4' : 'flex min-h-0 flex-col gap-4'}>
           {/* 页头：标题 / 大数指标 / 一句定位 / 一个跨页动作 */}
           <div className="ss-header">
-            <h2 className="ss-title">会话</h2>
+            {!embedded && <h2 className="ss-title">会话</h2>}
             <span className="ss-stat">
               <strong className="tabular-nums">{total}</strong> 条会话
             </span>
-            <span className="ss-subtle">跨平台会话库 · 按平台分组 · 最近时间优先</span>
+            {!embedded && <span className="ss-subtle">跨平台会话库 · 按平台分组 · 最近时间优先</span>}
             <span className="flex-1" />
             <Button size="sm" variant="soft" onClick={scan} loading={busy === 'scan'} disabled={!!busy}>
               <RefreshCw size={16} aria-hidden />

@@ -74,6 +74,8 @@ import type {
   RoundResult,
   ScanReport,
   SessionScanReport,
+  SessionFileReport,
+  SessionFileDeleteReport,
   ExportReport,
   Schedule,
   SessionRow,
@@ -88,6 +90,14 @@ import type {
   EffectiveTask,
   UpdateTokenOutcome,
   ModelFreeQuota,
+  Order,
+  PlatformInfo,
+  FetchRequest,
+  LoginStatus,
+  ExportColumn,
+  ExportRequest,
+  OrdersExportReport,
+  CacheSummary,
 } from './types';
 
 /** 每个命令一行：JS 入参。省略 `State`/`AppHandle` 这类注入参数。 */
@@ -155,14 +165,18 @@ export interface CmdArgs {
   hub_skill_import_many: { target: string; names: string[] };
   hub_skill_deploy: { name: string; targets: string[]; overwrite?: boolean | null };
   hub_skill_remove: { name: string; targets: string[] };
+  hub_skill_delete: { name: string };
   hub_skill_import: { target: string; name: string };
   hub_skill_import_local: { path: string };
   hub_skill_create: { name: string; text: string };
   hub_mcp_import: { text: string; targets: string[] };
   hub_mcp_remove: { name: string; targets: string[] };
+  hub_mcp_delete: { name: string };
   hub_mcp_deploy: { name: string; targets: string[] };
   hub_mcp_claim: { name: string; source: string; targets: string[] };
   session_scan: void;
+  session_files_scan: void;
+  session_files_delete: { paths: string[] };
   session_page: { cursor: string | null; limit: number; filter: Filter };
   session_preview: { key: string };
   session_running_clients: { keys: string[] };
@@ -252,7 +266,6 @@ export interface CmdArgs {
   config_snapshot_clear: void;
   config_get: void;
   config_set: { config: AppConfig };
-  config_reset_builtin: void;
   network_selfcheck: void;
   zcode_claim_plans: { iid: string };
   zcode_claim_run: { iid: string; planId: string };
@@ -278,6 +291,18 @@ export interface CmdArgs {
   maintenance_trash: void;
   maintenance_purge_trash: { tag: string | null };
   maintenance_open_data: void;
+  orders_platforms: void;
+  orders_all: void;
+  orders_fetch_start: { request: FetchRequest };
+  orders_fetch_cancel: { platform: string };
+  orders_login_start: { platform: string };
+  orders_login_status: { platform: string };
+  orders_login_cancel: { platform: string };
+  orders_logout: { platform: string };
+  orders_export_columns: void;
+  orders_export: { request: ExportRequest };
+  orders_clear: void;
+  orders_cache_summary: void;
 }
 
 /** 每个命令一行：成功返回值（Result<T, _> 只留 T）。 */
@@ -345,14 +370,18 @@ export interface CmdReturn {
   hub_skill_import_many: ImportReport;
   hub_skill_deploy: DeployReport;
   hub_skill_remove: DeployReport;
+  hub_skill_delete: DeployReport;
   hub_skill_import: { name: string };
   hub_skill_import_local: { name: string; description: string };
   hub_skill_create: { name: string; description: string };
   hub_mcp_import: { names: string[]; report: DeployReport };
   hub_mcp_remove: DeployReport;
+  hub_mcp_delete: DeployReport;
   hub_mcp_deploy: DeployReport;
   hub_mcp_claim: DeployReport;
   session_scan: SessionScanReport;
+  session_files_scan: SessionFileReport;
+  session_files_delete: SessionFileDeleteReport;
   session_page: Page<SessionRow>;
   session_preview: Preview;
   session_running_clients: string[];
@@ -427,7 +456,6 @@ export interface CmdReturn {
   config_snapshot_clear: void;
   config_get: AppConfig;
   config_set: void;
-  config_reset_builtin: AppConfig;
   network_selfcheck: SelfcheckReport;
   zcode_claim_plans: ClaimPlan[];
   zcode_claim_run: ClaimOutcome;
@@ -448,6 +476,18 @@ export interface CmdReturn {
   maintenance_trash: SpaceEntry[];
   maintenance_purge_trash: number;
   maintenance_open_data: void;
+  orders_platforms: PlatformInfo[];
+  orders_all: Order[];
+  orders_fetch_start: boolean;
+  orders_fetch_cancel: boolean;
+  orders_login_start: LoginStatus;
+  orders_login_status: LoginStatus;
+  orders_login_cancel: LoginStatus;
+  orders_logout: void;
+  orders_export_columns: ExportColumn[];
+  orders_export: OrdersExportReport;
+  orders_clear: number;
+  orders_cache_summary: CacheSummary[];
 }
 
 export type CmdName = keyof CmdReturn;
@@ -567,11 +607,15 @@ const CMD_LABELS: Record<string, string> = {
   hub_skill_create: '手动新建技能',
   hub_skill_deploy: '部署技能',
   hub_skill_remove: '移除技能',
+  hub_skill_delete: '统一删除技能',
   hub_mcp_import: '导入 MCP',
   hub_mcp_deploy: '部署 MCP',
   hub_mcp_remove: '移除 MCP',
+  hub_mcp_delete: '统一删除 MCP',
   hub_mcp_claim: '收录 MCP 到分发库',
   session_scan: '扫描会话',
+  session_files_scan: '读取会话存储清单',
+  session_files_delete: '删除会话存储条目',
   session_page: '读取会话列表',
   session_preview: '预览会话正文',
   session_running_clients: '检查运行中的客户端',
@@ -614,7 +658,6 @@ const CMD_LABELS: Record<string, string> = {
   config_snapshot_restore: '回滚配置',
   config_snapshot_clear: '清空配置历史',
   config_get: '读取应用配置',
-  config_reset_builtin: '恢复内置任务默认值',
   network_selfcheck: '网络与档案自检',
   config_set: '保存应用配置',
   credit_claims_recent: '读取最近领取',
@@ -666,6 +709,18 @@ const CMD_LABELS: Record<string, string> = {
   schedule_delete: '删除定时任务',
   schedule_run: '立即执行定时任务',
   log_ui: '界面日志',
+  orders_platforms: '读取订单平台',
+  orders_all: '读取全部订单',
+  orders_fetch_start: '抓取订单',
+  orders_fetch_cancel: '取消抓取订单',
+  orders_login_start: '开始订单平台登录',
+  orders_login_status: '读取订单登录状态',
+  orders_login_cancel: '取消订单平台登录',
+  orders_logout: '退出订单平台登录',
+  orders_export_columns: '读取订单导出列',
+  orders_export: '导出订单',
+  orders_clear: '清空订单',
+  orders_cache_summary: '读取订单数据概览',
 };
 
 /**
@@ -687,7 +742,6 @@ const KEY_ACTIONS = new Set<string>([
   'account_set_note',
   'config_snapshot_clear',
   'config_set',
-  'config_reset_builtin',
   'network_selfcheck',
   'account_delete',
   'account_switch',
@@ -697,6 +751,7 @@ const KEY_ACTIONS = new Set<string>([
   'account_add_prepare',
   'account_add_finish',
   'session_scan',
+  'session_files_delete',
   'session_purge',
   'session_pin',
   'session_rename',
@@ -710,9 +765,11 @@ const KEY_ACTIONS = new Set<string>([
   'hub_skill_create',
   'hub_skill_deploy',
   'hub_skill_remove',
+  'hub_skill_delete',
   'hub_mcp_import',
   'hub_mcp_deploy',
   'hub_mcp_remove',
+  'hub_mcp_delete',
   'hub_mcp_claim',
   'settings_set',
   'model_api_regenerate_key',
@@ -743,6 +800,13 @@ const KEY_ACTIONS = new Set<string>([
   'maintenance_purge_trash',
   'schedule_save',
   'schedule_delete',
+  'orders_fetch_start',
+  'orders_fetch_cancel',
+  'orders_login_start',
+  'orders_login_cancel',
+  'orders_logout',
+  'orders_export',
+  'orders_clear',
 ]);
 
 /** 这些参数是凭据，进日志前必须打码——执行动作是长期留存的。 */

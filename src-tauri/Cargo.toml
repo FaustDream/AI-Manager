@@ -24,6 +24,10 @@ aes-gcm = "0.10"
 sha2 = "0.10"
 # Trae iCube 是 AES-128-CBC（另一家是 GCM，不能共用）
 cbc = "0.1"
+# 淘宝 mtop H5 签名：md5(token & t & appKey & dataJson)
+md-5 = "0.10"
+# 订单导出：多 Sheet、列宽、冻结表头
+rust_xlsxwriter = "0.79"
 # 重新封 Chromium 信封时的 nonce（系统 CSPRNG）
 getrandom = "0.2"
 # 签到 / 积分的唯一网络库；Windows 上 native-tls = schannel，

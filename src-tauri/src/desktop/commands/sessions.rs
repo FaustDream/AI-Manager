@@ -284,3 +284,44 @@ pub async fn session_suggest_titles(
 ) -> std::result::Result<Vec<(String, String)>, String> {
     state.sessions.suggest_titles(keys).await.map_err(err_text)
 }
+
+/// 会话存储原始清单：把各平台放会话的文件与文件夹原样列出来，不解析正文。
+pub async fn session_files_scan(
+    state: &AppState,
+) -> std::result::Result<crate::app::session_files::SessionFileReport, String> {
+    let roots = state.sessions.roots().clone();
+    crate::app::runtime::blocking(move || crate::app::session_files::scan(&roots))
+        .await
+        .map_err(err_text)
+}
+
+/// 把选中的会话文件/文件夹移进回收站。路径白名单在业务层校验。
+pub async fn session_files_delete(
+    state: &AppState,
+    paths: Vec<String>,
+) -> std::result::Result<crate::app::session_files::SessionFileDeleteReport, String> {
+    let roots = state.sessions.roots().clone();
+    let data_dir = crate::app::paths::data_dir();
+    let report = crate::app::runtime::blocking(move || {
+        crate::app::session_files::delete(&roots, &paths, &data_dir)
+    })
+    .await
+    .map_err(err_text)?;
+    let level = if report.errors.is_empty() {
+        Level::Info
+    } else if report.deleted.is_empty() {
+        Level::Error
+    } else {
+        Level::Warn
+    };
+    log::log(
+        level,
+        "sessions",
+        format!(
+            "删除会话存储条目：{} 项成功，{} 项失败",
+            report.deleted.len(),
+            report.errors.len()
+        ),
+    );
+    Ok(report)
+}

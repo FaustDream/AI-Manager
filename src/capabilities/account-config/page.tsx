@@ -1,5 +1,6 @@
 // 账号配置：按平台分卡片管理该平台自己的任务总闸、逐号开关与显示开关
-// → 运行参数（签到节奏、请求超时、GET 重试、旅行记录条数与 CodeBuddy 客户端目录）。
+// → 定时任务（按类型各一条，含原内置任务）→ 运行参数（签到节奏、请求超时、
+// GET 重试、旅行记录条数与 CodeBuddy 客户端目录）。
 //
 // 页面名保持宽泛，后续新增配置项不必再改导航；参数卡片叫「运行参数」而不是「账号配置」，
 // 免得以后加东西时名字不够用。保存仍走 config_set（整份覆盖），
@@ -16,6 +17,7 @@ import { queryCmd, runCmd, useBusy } from '@/lib/cmd';
 import { numOr } from '@/lib/num';
 import type { AppConfig } from '@/lib/types';
 import { PlatformConfigCard } from './platform-config-card';
+import { ScheduleCard } from './schedule-card';
 
 export default function AccountConfigPage() {
   const qc = useQueryClient();
@@ -56,6 +58,9 @@ export default function AccountConfigPage() {
   return (
     <div className="flex flex-col gap-3">
     <PlatformConfigCard />
+    <div id="account-task-schedule" className="scroll-mt-6">
+      <ScheduleCard />
+    </div>
     <Section title="运行参数" note="data\config.toml · 越界值保存时按允许范围修正">
       <div className="grid gap-4 md:grid-cols-2">
         <label className="flex items-center gap-4 text-sm">

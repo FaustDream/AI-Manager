@@ -134,6 +134,11 @@ pub struct ScheduleConfig {
     pub checkin_enabled: bool,
     /// 「每日状态刷新」默认时刻（HH:mm），与签到错开
     pub status_at: String,
+    /// 「令牌刷新」（重扫客户端凭据）默认时刻（HH:mm），与状态刷新错开
+    pub token_refresh_at: String,
+    /// 「猫猫旅行」默认探测间隔分钟
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub travel_interval_min: u32,
 }
 
 /// 点主窗口关闭按钮时的行为。存配置文件而不是 kv：它是运行行为，
@@ -187,6 +192,61 @@ pub struct CodebuddyConfig {
     pub idea_dir: String,
 }
 
+/// 订单归集：抓取节奏、超时与登录二维码的参数。
+///
+/// 全部集中在这里，适配器与抓取编排不写死数字——平台改版或风控收紧时，
+/// 用户能在设置里调慢/调长，不用等一次发版。
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export, export_to = "../../src/lib/types/"))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OrdersConfig {
+    /// 京东「全部年份」追溯的年数（含今年）
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub years: u32,
+    /// 翻页之间的间隔毫秒
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub page_delay_ms: u64,
+    /// 单次接口请求超时秒数
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub request_timeout_secs: u64,
+    /// 页面脚本（签名 / SDK 调用）超时秒数
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub page_timeout_secs: u64,
+    /// 单平台安全页数上限
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub max_pages: u32,
+    /// 等页面签名器 / SDK 就绪的时限秒数
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub session_ready_timeout_secs: u64,
+    /// 二维码有效期秒数
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub qr_ttl_secs: u64,
+    /// 登录状态轮询间隔毫秒
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub poll_interval_ms: u64,
+    /// 拼多多每页条数
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub page_size: u32,
+}
+
+impl Default for OrdersConfig {
+    fn default() -> Self {
+        // 与 Reflow 实测参数一致：600ms 间隔不会触发风控，30s 足够等 SPA 挂出签名器
+        Self {
+            years: 5,
+            page_delay_ms: 600,
+            request_timeout_secs: 20,
+            page_timeout_secs: 30,
+            max_pages: 200,
+            session_ready_timeout_secs: 30,
+            qr_ttl_secs: 150,
+            poll_interval_ms: 2000,
+            page_size: 30,
+        }
+    }
+}
+
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(export, export_to = "../../src/lib/types/"))]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -208,6 +268,9 @@ pub struct AppConfig {
     pub accounts: AccountsConfig,
     #[serde(default)]
     pub codebuddy: CodebuddyConfig,
+    /// 订单归集：抓取节奏与登录参数
+    #[serde(default)]
+    pub orders: OrdersConfig,
     #[serde(default)]
     pub window: WindowConfig,
     /// 平台功能开关（设置 → 常规 → 各软件功能）：界面显示什么由用户定，不写死在页面里
@@ -256,6 +319,8 @@ impl Default for ScheduleConfig {
             checkin_enabled: true,
             // 与签到错开：两者都要读账号库，挤在同一分钟只是白排一次队列
             status_at: "09:00".into(),
+            token_refresh_at: "10:00".into(),
+            travel_interval_min: 60,
         }
     }
 }
@@ -333,6 +398,10 @@ checkin_at = "08:30"
 checkin_enabled = true
 # 「每日状态刷新」默认时刻（HH:mm），与签到错开
 status_at = "09:00"
+# 「令牌刷新」（重扫客户端凭据）默认时刻（HH:mm）
+token_refresh_at = "10:00"
+# 「猫猫旅行」默认探测间隔分钟
+travel_interval_min = 60
 
 [activity]
 # 每个账号保留的本机旅行记录条数
@@ -352,6 +421,26 @@ scan_on_startup = true
 ide_dir = ""
 # JetBrains 配置目录（缺省 %APPDATA%\JetBrains，插件与 secret-storage.xml 所在）。
 idea_dir = ""
+
+[orders]
+# 京东「全部年份」追溯的年数（含今年）
+years = 5
+# 翻页之间的间隔毫秒；平台风控收紧时调大
+page_delay_ms = 600
+# 单次接口请求超时秒数
+request_timeout_secs = 20
+# 页面脚本（签名 / SDK 调用）超时秒数
+page_timeout_secs = 30
+# 单平台安全页数上限
+max_pages = 200
+# 等页面签名器 / SDK 就绪的时限秒数
+session_ready_timeout_secs = 30
+# 二维码有效期秒数
+qr_ttl_secs = 150
+# 登录状态轮询间隔毫秒
+poll_interval_ms = 2000
+# 拼多多每页条数
+page_size = 30
 
 [window]
 # 点关闭按钮：tray = 收进托盘继续常驻；exit = 直接退出

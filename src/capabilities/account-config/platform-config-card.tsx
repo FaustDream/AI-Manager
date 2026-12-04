@@ -1,7 +1,7 @@
 // 平台配置卡片：一张「平台 → 账号」表管完任务总闸与逐号细调。
 //
 // 整张卡片从账号任务页搬来；顶部只留搜索、筛选与恢复默认——添加账号、刷新状态属于
-// 账号中心，定时任务属于账号任务页，都不在这里重复入口。筛选覆盖启停、签到与凭据/查询状态。
+// 账号中心，定时任务在本页下方那张卡片里，都不在这里重复入口。筛选覆盖启停、签到与凭据/查询状态。
 //
 // 旧版把同一件事拆成两块（平台开关板 + 按账号微调），用户得自己在脑子里把
 // 两处状态拼起来。现在平台行是整组总闸（对下面所有账号生效，是否决权），
@@ -22,7 +22,7 @@ import { usePlatformCapabilities } from '@/lib/capabilities';
 import { featurePlatform } from '@/lib/features';
 import { AccountDetailDialog } from '@/capabilities/account-center/detail';
 import { groupAccounts } from '@/capabilities/account-center/platform-presentation';
-import { sameBoard, toggleTask, toStored } from '@/capabilities/account-tasks/board';
+import { sameBoard, toggleTask, toStored } from './board';
 import type {
   AccountView,
   BoardTask,

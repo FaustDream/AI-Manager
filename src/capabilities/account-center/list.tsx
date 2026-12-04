@@ -17,7 +17,7 @@ import { toast } from '@/components/ui/toast';
 import type { CapabilityCheck } from '@/lib/capabilities';
 import { queryCmd, runCmd } from '@/lib/cmd';
 import { featurePlatform } from '@/lib/features';
-import { daysUntil, fmtCountdown, fmtDay } from '@/lib/format';
+import { daysUntil, fmtDay } from '@/lib/format';
 import { errText } from '@/lib/ipc';
 import type { AccountView, EffectiveTask, ModelFreeQuota } from '@/lib/types';
 import {
@@ -36,6 +36,13 @@ import {
   type FeatureGateView,
   type GroupActionKey,
 } from './platform-presentation';
+import {
+  classifyQuotaRefresh,
+  FREE_QUOTA_MODELS,
+  QUOTA_NO_SOURCE_TOAST,
+  quotaLeft,
+  quotaStatusText,
+} from './quota-presentation';
 
 type Badge = { text: string; tone: 'ok' | 'muted' };
 
@@ -566,8 +573,15 @@ export function AccountList(props: AccountListProps) {
   const freeQuotaOf = (iid: string): ModelFreeQuota[] => {
     const at = rows.findIndex((row) => row.iid === iid);
     const snapshot = quotaQueries[at]?.data ?? [];
+    const byLabel = new Map<string, ModelFreeQuota>();
+    for (const item of snapshot) byLabel.set(item.label, item);
     // 实时探测结果优先；本地快照只作参考，不能覆盖服务端刚下发的值。
-    return snapshot.map((item) => liveQuotas[`${iid}|${item.model}`] ?? item);
+    // 国内版本地快照为空，刷新拿到的读数必须自己占一行，否则永远显示不出来。
+    for (const { probeModel } of FREE_QUOTA_MODELS) {
+      const live = liveQuotas[`${iid}|${probeModel}`];
+      if (live) byLabel.set(live.label, live);
+    }
+    return [...byLabel.values()];
   };
   // 主动刷新才发对话取实时读数：本地快照不代表当前用量。
   const [liveQuotas, setLiveQuotas] = useState<Record<string, ModelFreeQuota>>({});
@@ -577,10 +591,11 @@ export function AccountList(props: AccountListProps) {
     setRefreshing(key);
     void runCmd('model_free_quota_refresh', { iid: row.iid, model })
       .then((out) => {
-        if (out) setLiveQuotas((prev) => ({ ...prev, [key]: out }));
-        else toast('这个模型没有返回额度读数');
+        const result = classifyQuotaRefresh(out);
+        if (result.kind === 'ok') setLiveQuotas((prev) => ({ ...prev, [key]: result.quota }));
+        else if (result.kind === 'no-source') toast(QUOTA_NO_SOURCE_TOAST);
+        // failed：runCmd 已经把后端 message 走错误通道 toast 出来，不再补一句含糊提示
       })
-      .catch((e) => toast(errText(e)))
       .finally(() => setRefreshing(null));
   };
   if (loading) {
@@ -736,22 +751,12 @@ export function AccountList(props: AccountListProps) {
                       )}
                       {row.platform === 'workbuddy' && (
                         <div className="flex flex-col gap-1.5">
-                          {[
-                            { label: 'Hy4 flash', probeModel: 'hy4flash-free' },
-                            { label: 'DeepSeek V4.1 Flash', probeModel: 'deepseek-v4.1-flash' },
-                          ].map(({ label, probeModel }) => {
-                            const free = freeQuotaOf(row.iid).find(
-                              (q) => q.label === label,
-                            );
+                          {FREE_QUOTA_MODELS.map(({ label, probeModel }) => {
+                            const now = Date.now();
+                            const free = freeQuotaOf(row.iid).find((q) => q.label === label);
                             const isLive = !!liveQuotas[`${row.iid}|${probeModel}`];
-                            // 服务端 percent 是已用百分比；本地快照只作参考，不能验证当前用量。
-                            // reset_at 已过的快照属于上一周期，百分比无效，不能显示成当前用量。
-                            const stale =
-                              !!free?.resets_at && free.resets_at <= Date.now();
-                            const left =
-                              free && (free.exhausted || !stale)
-                                ? Math.max(0, Math.min(100, 100 - free.percent))
-                                : null;
+                            const left = quotaLeft(free, now);
+                            const text = quotaStatusText({ free, left, now });
                             const tone =
                               left === null ? 'ok' : left <= 10 ? 'bad' : left <= 30 ? 'warn' : 'ok';
                             const busy = refreshing === `${row.iid}|${probeModel}`;
@@ -768,9 +773,7 @@ export function AccountList(props: AccountListProps) {
                                     )}
                                   </span>
                                   <span className="flex shrink-0 items-center gap-2 tabular-nums text-muted">
-                                    {left !== null && free
-                                      ? `剩余 ${left.toFixed(0)}%${free.exhausted ? '（已用完）' : ` · ${fmtCountdown(free.resets_at)}`}`
-                                      : '点刷新获取实时额度'}
+                                    {text}
                                     <button
                                       type="button"
                                       className="rounded p-0.5 text-muted hover:text-fg"
@@ -783,15 +786,17 @@ export function AccountList(props: AccountListProps) {
                                     </button>
                                   </span>
                                 </div>
-                                <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-line">
-                                  <div
-                                    className={cn(
-                                      'quota-bar h-full rounded-full',
-                                      `quota-bar-${tone}`,
-                                    )}
-                                    style={{ width: `${left ?? 0}%` }}
-                                  />
-                                </div>
+                                {left !== null && (
+                                  <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-line">
+                                    <div
+                                      className={cn(
+                                        'quota-bar h-full rounded-full',
+                                        `quota-bar-${tone}`,
+                                      )}
+                                      style={{ width: `${left}%` }}
+                                    />
+                                  </div>
+                                )}
                               </div>
                             );
                           })}

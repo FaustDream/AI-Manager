@@ -6,6 +6,6 @@ export const manifest: Manifest = {
   icon: 'hub',
   order: 3,
   group: '账号',
-  note: '技能与 MCP 导入一次，分发到本机所有软件',
+  note: '技能与 MCP 分发、会话查看都在这一页',
   fluid: true,
 };

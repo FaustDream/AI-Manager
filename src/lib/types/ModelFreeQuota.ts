@@ -2,7 +2,7 @@
 
 export type ModelFreeQuota = { 
 /**
- * 模型 id；服务端口径（hy4-flash-free / hy4-flash / deepseek-v4.1-flash …）
+ * 模型 id；服务端口径（hy4flash-free / hy4-flash / deepseek-v4.1-flash …）
  */
 model: string, 
 /**

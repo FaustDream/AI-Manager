@@ -128,6 +128,37 @@ pub async fn hub_skill_remove(
     Ok(report)
 }
 
+/// 统一删除技能：库和全部平台的同名副本一起删。
+pub async fn hub_skill_delete(
+    state: &AppState,
+    name: String,
+) -> std::result::Result<crate::app::hub::DeployReport, String> {
+    let hub = state.hub.clone();
+    let job_name = name.clone();
+    let report =
+        crate::app::runtime::blocking(move || crate::app::hub::skills::delete(&hub, &job_name))
+            .await
+            .map_err(err_text)?
+            .map_err(err_text)?;
+    let level = if report.failed() == 0 {
+        Level::Info
+    } else if report.done() == 0 {
+        Level::Error
+    } else {
+        Level::Warn
+    };
+    let detail = report
+        .first_error()
+        .map(|e| format!(" · 首个失败={e}"))
+        .unwrap_or_default();
+    log::log(
+        level,
+        "hub",
+        format!("统一删除技能：{name} · {}{detail}", report.summary()),
+    );
+    Ok(report)
+}
+
 /// 从某个平台把技能导入库。
 pub async fn hub_skill_import(
     state: &AppState,
@@ -273,6 +304,36 @@ pub async fn hub_mcp_remove(
     crate::app::runtime::blocking(move || crate::app::hub::mcp_remove(&hub, &name, &keys))
         .await
         .map_err(err_text)
+}
+
+/// 统一删除 MCP：所有平台的同名条目一起删，含非本工具写的。
+pub async fn hub_mcp_delete(
+    state: &AppState,
+    name: String,
+) -> std::result::Result<crate::app::hub::DeployReport, String> {
+    let hub = state.hub.clone();
+    let job_name = name.clone();
+    let report =
+        crate::app::runtime::blocking(move || crate::app::hub::mcp_delete(&hub, &job_name))
+            .await
+            .map_err(err_text)?;
+    let level = if report.failed() == 0 {
+        Level::Info
+    } else if report.done() == 0 {
+        Level::Error
+    } else {
+        Level::Warn
+    };
+    let detail = report
+        .first_error()
+        .map(|e| format!(" · 首个失败={e}"))
+        .unwrap_or_default();
+    log::log(
+        level,
+        "hub",
+        format!("统一删除 MCP：{name} · {}{detail}", report.summary()),
+    );
+    Ok(report)
 }
 
 /// 把一条已存在的 MCP 条目写到更多平台（MCP 表每行的「部署」）。

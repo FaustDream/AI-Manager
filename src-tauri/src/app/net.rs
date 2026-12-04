@@ -17,6 +17,21 @@ use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 pub struct HttpResponse {
     pub status: u16,
     pub body: String,
+    /// 响应头（小写名）。淘宝 mtop 的 `_m_h5_tk` 引导依赖 `set-cookie`，
+    /// 没有它就只能把「令牌过期」当成普通失败。
+    pub headers: Vec<(String, String)>,
+}
+
+impl HttpResponse {
+    /// 取某个响应头（同名多行时全部返回）。
+    pub fn headers_of(&self, name: &str) -> Vec<&str> {
+        let name = name.to_ascii_lowercase();
+        self.headers
+            .iter()
+            .filter(|(key, _)| key.to_ascii_lowercase() == name)
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
 }
 
 impl HttpResponse {
@@ -262,8 +277,22 @@ impl RealHttp {
             (net_error(&e), retry)
         })?;
         let status = resp.status().as_u16();
+        let headers: Vec<(String, String)> = resp
+            .headers()
+            .iter()
+            .filter_map(|(key, value)| {
+                value
+                    .to_str()
+                    .ok()
+                    .map(|text| (key.as_str().to_string(), text.to_string()))
+            })
+            .collect();
         let body = resp.text().await.unwrap_or_default();
-        Ok(HttpResponse { status, body })
+        Ok(HttpResponse {
+            status,
+            body,
+            headers,
+        })
     }
 }
 
@@ -433,7 +462,11 @@ fn respond(
     } else {
         queue.front().cloned().unwrap_or((200, "{}".to_string()))
     };
-    Ok(HttpResponse { status, body })
+    Ok(HttpResponse {
+        status,
+        body,
+        headers: Vec::new(),
+    })
 }
 
 #[cfg(test)]
@@ -510,6 +543,7 @@ mod tests {
         let resp = HttpResponse {
             status: 200,
             body: "<html>".into(),
+            headers: Vec::new(),
         };
         assert_eq!(
             resp.json().unwrap_err().kind,

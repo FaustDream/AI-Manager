@@ -48,6 +48,22 @@ pub fn app_db() -> PathBuf {
     data_dir().join("app.db")
 }
 
+/// 订单库：独立于 app.db。订单可单独备份/清空，不影响账号、会话与签到记录。
+pub fn orders_db() -> PathBuf {
+    data_dir().join("orders.db")
+}
+
+/// 各平台的浏览器会话目录（持久 Cookie）。这是凭据载体：
+/// 不进 Git、不进诊断包、不随订单清空删除；重新登录才会换掉。
+pub fn orders_profiles_dir() -> PathBuf {
+    data_dir().join("orders").join("profiles")
+}
+
+/// 订单导出目录。用户可见产物，与其它导出分开。
+pub fn orders_export_dir() -> PathBuf {
+    data_dir().join("exports").join("orders")
+}
+
 /// 前端静态产物目录（由 HTTP 壳托管，vite build 的输出）。
 /// 与 data/ 同一套「开发期指仓库根、生产与 exe 同级」的约定；
 /// 环境变量可覆盖，便于测试与自定义部署。

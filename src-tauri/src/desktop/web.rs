@@ -290,12 +290,46 @@ pub async fn dispatch(state: &AppState, name: &str, v: &Value) -> Result<Value, 
             let config = arg(v, "config")?;
             to_json(cmd::settings::config_set(config))
         }
-        "config_reset_builtin" => to_json(cmd::settings::config_reset_builtin()),
         "network_selfcheck" => to_json(cmd::settings::network_selfcheck().await),
         "log_level" => {
             let level = arg(v, "level")?;
             to_json(cmd::settings::log_level(level))
         }
+
+        // ------------------------------------------------------------ orders
+        "orders_platforms" => to_json(cmd::orders::orders_platforms(state).await),
+        "orders_all" => to_json(cmd::orders::orders_all(state).await),
+        "orders_fetch_start" => {
+            let request = arg(v, "request")?;
+            to_json(cmd::orders::orders_fetch_start(state, request).await)
+        }
+        "orders_fetch_cancel" => {
+            let platform = arg(v, "platform")?;
+            to_json(cmd::orders::orders_fetch_cancel(state, platform).await)
+        }
+        "orders_login_start" => {
+            let platform = arg(v, "platform")?;
+            to_json(cmd::orders::orders_login_start(state, platform).await)
+        }
+        "orders_login_status" => {
+            let platform = arg(v, "platform")?;
+            to_json(cmd::orders::orders_login_status(state, platform).await)
+        }
+        "orders_login_cancel" => {
+            let platform = arg(v, "platform")?;
+            to_json(cmd::orders::orders_login_cancel(state, platform).await)
+        }
+        "orders_logout" => {
+            let platform = arg(v, "platform")?;
+            to_json(cmd::orders::orders_logout(state, platform).await)
+        }
+        "orders_export_columns" => to_json(cmd::orders::orders_export_columns(state).await),
+        "orders_export" => {
+            let request = arg(v, "request")?;
+            to_json(cmd::orders::orders_export(state, request).await)
+        }
+        "orders_clear" => to_json(cmd::orders::orders_clear(state).await),
+        "orders_cache_summary" => to_json(cmd::orders::orders_cache_summary(state).await),
 
         // ------------------------------------------------------------ accounts
         "account_list" => to_json(cmd::accounts::account_list(state).await),
@@ -471,6 +505,10 @@ pub async fn dispatch(state: &AppState, name: &str, v: &Value) -> Result<Value, 
             let (name, targets) = (arg(v, "name")?, arg(v, "targets")?);
             to_json(cmd::hub::hub_skill_remove(state, name, targets).await)
         }
+        "hub_skill_delete" => {
+            let name = arg(v, "name")?;
+            to_json(cmd::hub::hub_skill_delete(state, name).await)
+        }
         "hub_skill_import" => {
             let (target, name) = (arg(v, "target")?, arg(v, "name")?);
             to_json(cmd::hub::hub_skill_import(state, target, name).await)
@@ -483,6 +521,10 @@ pub async fn dispatch(state: &AppState, name: &str, v: &Value) -> Result<Value, 
             let (name, targets) = (arg(v, "name")?, arg(v, "targets")?);
             to_json(cmd::hub::hub_mcp_remove(state, name, targets).await)
         }
+        "hub_mcp_delete" => {
+            let name = arg(v, "name")?;
+            to_json(cmd::hub::hub_mcp_delete(state, name).await)
+        }
         "hub_mcp_deploy" => {
             let (name, targets) = (arg(v, "name")?, arg(v, "targets")?);
             to_json(cmd::hub::hub_mcp_deploy(state, name, targets).await)
@@ -490,6 +532,11 @@ pub async fn dispatch(state: &AppState, name: &str, v: &Value) -> Result<Value, 
 
         // ------------------------------------------------------------ sessions
         "session_scan" => to_json(cmd::sessions::session_scan(state).await),
+        "session_files_scan" => to_json(cmd::sessions::session_files_scan(state).await),
+        "session_files_delete" => {
+            let paths = arg(v, "paths")?;
+            to_json(cmd::sessions::session_files_delete(state, paths).await)
+        }
         "session_page" => {
             let (cursor, limit, filter) = (arg(v, "cursor")?, arg(v, "limit")?, arg(v, "filter")?);
             to_json(cmd::sessions::session_page(state, cursor, limit, filter).await)

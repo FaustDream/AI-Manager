@@ -29,6 +29,10 @@ pub struct AppState {
     pub sessions: Arc<crate::app::sessions::Service>,
     /// 技能与 MCP：只写配置文件，每次写前备份
     pub hub: Arc<crate::app::hub::Hub>,
+    /// 订单归集：独立 orders.db，不碰 app.db
+    pub orders: Arc<crate::app::orders::store::OrderStore>,
+    /// 订单抓取编排（同一平台同一时刻只跑一轮）
+    pub orders_fetch: Arc<crate::app::orders::fetch::FetchManager>,
     /// 单实例句柄必须活到进程结束，Drop 提前释放会让第二次启动挤进来
     _instance: Option<process::SingleInstance>,
 }
@@ -118,6 +122,10 @@ pub fn init_state(
         crate::app::clients::Roots::system(),
     ));
 
+    // 订单库独立于 app.db：订单可单独备份/清空，不影响账号与会话
+    let orders = Arc::new(crate::app::orders::store::OrderStore::open()?);
+    let orders_fetch = Arc::new(crate::app::orders::fetch::FetchManager::new(orders.clone()));
+
     Ok(AppState {
         db,
         checkin,
@@ -126,6 +134,8 @@ pub fn init_state(
         catalog,
         sessions,
         hub: Arc::new(crate::app::hub::Hub::system()),
+        orders,
+        orders_fetch,
         _instance: instance,
     })
 }

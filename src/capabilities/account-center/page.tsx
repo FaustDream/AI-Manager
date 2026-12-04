@@ -79,7 +79,7 @@ export default function AccountCenterPage() {
   const capabilities = usePlatformCapabilities();
 
   // 每项自动任务对这个账号到底跑不跑：卡片的「参与签到」开关读这份结论，
-  // 与「账号任务」页共用同一个查询键，改完一处两边同时失效。
+  // 与「账号配置」页共用同一个查询键，改完一处两边同时失效。
   // 功能开关：平台总闸决定组头按钮显不显示，账号开关决定这个号能不能点。
   const gates = useQuery<FeatureGates>({
     queryKey: ['account-feature-gates'],

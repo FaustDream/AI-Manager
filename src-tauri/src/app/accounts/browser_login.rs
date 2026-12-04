@@ -21,23 +21,20 @@
 
 use crate::app::accounts::credential::Credential;
 use crate::app::accounts::{login, repo, AccountIdentity};
+use crate::app::cdp::{self, CdpClient};
 use crate::app::db::Db;
 use crate::app::error::{AppError, ErrorKind, Result};
 use crate::app::net::{Http, HttpRequest, RealHttp};
 use crate::app::timeutil::now_ms;
-use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
-use tokio::net::TcpStream;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::{client_async, WebSocketStream};
+
+pub use crate::app::cdp::{discover_browsers, BrowserInfo};
 
 /// 登录页（CDP 里只盯这个域）。
 const LOGIN_URL: &str = "https://www.doubao.com/chat/";
@@ -51,17 +48,6 @@ const CLIENT_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/5
 const POLL_MS: u64 = 2000;
 /// 整个登录会话的时限：够用户扫码/输密码
 const TIMEOUT_MS: i64 = 10 * 60 * 1000;
-/// 等浏览器写 `DevToolsActivePort` 的时限
-const PORT_TIMEOUT_MS: i64 = 15 * 1000;
-
-/// 给界面展示浏览器列表用。
-#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(export, export_to = "../../src/lib/types/"))]
-#[derive(Debug, Clone, Serialize)]
-pub struct BrowserInfo {
-    pub id: String,
-    pub name: String,
-}
 
 /// 登录会话的当前状态，前端据此渲染弹窗。事件名 `doubao:login`。
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -253,7 +239,7 @@ async fn run_inner(db: &Db, browser_id: Option<&str>) -> Result<Imported> {
     });
 
     // 拿不到调试端口/连不上 CDP 时，先把浏览器收掉再报错
-    let ws_url = match read_devtools_port(profile.path()).await {
+    let ws_url = match cdp::read_devtools_port(profile.path()).await {
         Ok(url) => url,
         Err(e) => {
             let _ = child.kill();
@@ -456,83 +442,9 @@ fn import(
 
 // ------------------------------------------------------------------ 探测与启动
 
-/// 探测 Chrome / Edge 的安装位置。只看 exe 在不在，绝不碰用户的日常浏览器 profile。
-pub fn discover_browsers() -> Vec<BrowserInfo> {
-    let pf = std::env::var("ProgramFiles").ok().map(PathBuf::from);
-    let pfx86 = std::env::var("ProgramFiles(x86)").ok().map(PathBuf::from);
-    let local = std::env::var("LOCALAPPDATA").ok().map(PathBuf::from);
-
-    let chrome = [
-        pf.as_ref()
-            .map(|p| p.join("Google/Chrome/Application/chrome.exe")),
-        pfx86
-            .as_ref()
-            .map(|p| p.join("Google/Chrome/Application/chrome.exe")),
-        local
-            .as_ref()
-            .map(|p| p.join("Google/Chrome/Application/chrome.exe")),
-    ];
-    let edge = [
-        pfx86
-            .as_ref()
-            .map(|p| p.join("Microsoft/Edge/Application/msedge.exe")),
-        pf.as_ref()
-            .map(|p| p.join("Microsoft/Edge/Application/msedge.exe")),
-    ];
-
-    let mut out = Vec::new();
-    if chrome.into_iter().flatten().any(|p| p.exists()) {
-        out.push(BrowserInfo {
-            id: "chrome".into(),
-            name: "Chrome".into(),
-        });
-    }
-    if edge.into_iter().flatten().any(|p| p.exists()) {
-        out.push(BrowserInfo {
-            id: "edge".into(),
-            name: "Edge".into(),
-        });
-    }
-    out
-}
-
-/// 启动临时会话。`DETACHED_PROCESS`：不继承本进程控制台（见 `process` 的说明）。
+/// 启动临时会话（有头窗口，用户在里面登录）。
 fn launch_browser(browser: &BrowserInfo, profile: &Path) -> Result<std::process::Child> {
-    let exe = browser_exe(&browser.id)
-        .ok_or_else(|| AppError::new(ErrorKind::Io, "没有找到浏览器安装位置"))?;
-    use std::os::windows::process::CommandExt;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
-
-    Command::new(&exe)
-        .arg("--remote-debugging-port=0")
-        .arg(format!("--user-data-dir={}", profile.display()))
-        .arg("--no-first-run")
-        .arg("--no-default-browser-check")
-        .arg("--disable-background-mode")
-        .arg("--remote-allow-origins=*")
-        .arg("--new-window")
-        .arg(LOGIN_URL)
-        .creation_flags(DETACHED_PROCESS)
-        .spawn()
-        .map_err(|e| AppError::new(ErrorKind::Io, format!("启动浏览器失败：{e}")))
-}
-
-fn browser_exe(id: &str) -> Option<PathBuf> {
-    let pf = std::env::var("ProgramFiles").ok().map(PathBuf::from);
-    let pfx86 = std::env::var("ProgramFiles(x86)").ok().map(PathBuf::from);
-    let local = std::env::var("LOCALAPPDATA").ok().map(PathBuf::from);
-    let candidates: Vec<Option<PathBuf>> = match id {
-        "edge" => vec![
-            pfx86.map(|p| p.join("Microsoft/Edge/Application/msedge.exe")),
-            pf.map(|p| p.join("Microsoft/Edge/Application/msedge.exe")),
-        ],
-        _ => vec![
-            pf.map(|p| p.join("Google/Chrome/Application/chrome.exe")),
-            pfx86.map(|p| p.join("Google/Chrome/Application/chrome.exe")),
-            local.map(|p| p.join("Google/Chrome/Application/chrome.exe")),
-        ],
-    };
-    candidates.into_iter().flatten().find(|p| p.exists())
+    cdp::launch_browser(&browser.id, profile, LOGIN_URL, false)
 }
 
 /// 临时 profile 目录：退出即删，绝不留登录残留。
@@ -567,112 +479,7 @@ impl Drop for TempProfile {
 }
 
 fn rand_suffix() -> String {
-    let mut buf = [0u8; 8];
-    let _ = getrandom::getrandom(&mut buf);
-    buf.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-// ------------------------------------------------------------------ CDP over WebSocket
-
-struct CdpClient {
-    ws: WebSocketStream<TcpStream>,
-    next_id: u64,
-}
-
-impl CdpClient {
-    async fn connect(url: &str) -> Result<Self> {
-        let request = url
-            .into_client_request()
-            .map_err(|e| AppError::new(ErrorKind::Io, format!("调试地址无效：{e}")))?;
-        let port = parse_ws_port(url)?;
-        let stream = TcpStream::connect(("127.0.0.1", port))
-            .await
-            .map_err(|e| AppError::new(ErrorKind::Io, format!("连不上浏览器调试端口：{e}")))?;
-        let (ws, _) = client_async(request, stream)
-            .await
-            .map_err(|e| AppError::new(ErrorKind::Io, format!("WebSocket 握手失败：{e}")))?;
-        Ok(Self { ws, next_id: 0 })
-    }
-
-    /// 发一条 CDP 命令并等对应 id 的响应；事件（无 id）直接跳过。
-    async fn call(
-        &mut self,
-        method: &str,
-        params: Value,
-        session_id: Option<&str>,
-    ) -> Result<Value> {
-        self.next_id += 1;
-        let id = self.next_id;
-        let mut msg = json!({ "id": id, "method": method, "params": params });
-        if let Some(sid) = session_id {
-            msg["sessionId"] = json!(sid);
-        }
-        self.ws
-            .send(Message::Text(msg.to_string().into()))
-            .await
-            .map_err(|e| AppError::new(ErrorKind::Io, format!("浏览器连接已断开：{e}")))?;
-
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        loop {
-            let item = tokio::time::timeout_at(deadline, self.ws.next())
-                .await
-                .map_err(|_| AppError::new(ErrorKind::Io, "浏览器响应超时"))?
-                .ok_or_else(|| AppError::new(ErrorKind::Io, "浏览器连接已断开"))?
-                .map_err(|e| AppError::new(ErrorKind::Io, format!("浏览器通信失败：{e}")))?;
-            if let Message::Text(text) = item {
-                let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-                if v.get("id").and_then(Value::as_u64) != Some(id) {
-                    continue;
-                }
-                if let Some(err) = v.get("error") {
-                    let msg = err
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .unwrap_or("CDP 错误");
-                    return Err(AppError::new(
-                        ErrorKind::Io,
-                        format!("浏览器调试失败：{msg}"),
-                    ));
-                }
-                return Ok(v.get("result").cloned().unwrap_or(Value::Null));
-            }
-        }
-    }
-}
-
-fn parse_ws_port(url: &str) -> Result<u16> {
-    let rest = url
-        .strip_prefix("ws://127.0.0.1:")
-        .or_else(|| url.strip_prefix("ws://localhost:"))
-        .ok_or_else(|| AppError::new(ErrorKind::Io, "调试地址不是本机 ws"))?;
-    rest.split('/')
-        .next()
-        .unwrap_or("")
-        .parse::<u16>()
-        .map_err(|_| AppError::new(ErrorKind::Io, "调试端口无效"))
-}
-
-/// 读 `<profile>/DevToolsActivePort`：第一行端口、第二行浏览器 WebSocket 路径。
-async fn read_devtools_port(profile: &Path) -> Result<String> {
-    let path = profile.join("DevToolsActivePort");
-    let deadline = now_ms() + PORT_TIMEOUT_MS;
-    loop {
-        if now_ms() >= deadline {
-            return Err(AppError::new(
-                ErrorKind::Io,
-                "浏览器调试端口一直没就绪，请重试",
-            ));
-        }
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            let mut lines = text.lines();
-            let port = lines.next().unwrap_or("").trim().to_string();
-            let ws_path = lines.next().unwrap_or("").trim().to_string();
-            if !port.is_empty() && !ws_path.is_empty() {
-                return Ok(format!("ws://127.0.0.1:{port}{ws_path}"));
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
+    cdp::rand_suffix()
 }
 
 // ------------------------------------------------------------------ 纯函数

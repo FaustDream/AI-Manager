@@ -281,6 +281,21 @@ fn insert(root: &mut serde_json::Value, container: &[&str], name: &str, body: se
         .insert(name.to_string(), body);
 }
 
+/// 从一份平台配置里摘掉同名条目，不检查归属。返回是否真的删掉。
+fn drop_entry(root: &mut serde_json::Value, key: TargetKey, name: &str) -> bool {
+    let container = mcp::container(key);
+    let mut node = root;
+    for part in container {
+        match node.get_mut(*part) {
+            Some(next) => node = next,
+            None => return false,
+        }
+    }
+    node.as_object_mut()
+        .map(|map| map.remove(name).is_some())
+        .unwrap_or(false)
+}
+
 /// 从配置文件里拿掉一条（只拿本工具写的，别人的不动）。
 pub fn remove_entry(hub: &Hub, name: &str, key: TargetKey) -> Result<bool> {
     hub.check_conflict(name, key)?;
@@ -292,24 +307,13 @@ pub fn remove_entry(hub: &Hub, name: &str, key: TargetKey) -> Result<bool> {
         return Ok(false);
     }
     let mut root = mcp::read_config(&path);
-    let container = mcp::container(key);
-    let mut node = &mut root;
-    for part in container {
-        match node.get_mut(*part) {
-            Some(next) => node = next,
-            None => return Ok(false),
-        }
+    if !drop_entry(&mut root, key, name) {
+        return Ok(false);
     }
-    let removed = node
-        .as_object_mut()
-        .map(|map| map.remove(name).is_some())
-        .unwrap_or(false);
-    if removed {
-        let text = serde_json::to_string_pretty(&root)
-            .map_err(|e| AppError::new(ErrorKind::Io, format!("序列化失败：{e}")))?;
-        crate::app::fsx::write_atomic(&path, text.as_bytes())?;
-    }
-    Ok(removed)
+    let text = serde_json::to_string_pretty(&root)
+        .map_err(|e| AppError::new(ErrorKind::Io, format!("序列化失败：{e}")))?;
+    crate::app::fsx::write_atomic(&path, text.as_bytes())?;
+    Ok(true)
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -594,6 +598,89 @@ pub fn mcp_remove(hub: &Hub, name: &str, keys: &[TargetKey]) -> DeployReport {
     report
 }
 
+/// 统一删除：从所有支持本地配置的平台移除同名 MCP，含不是本工具写的条目。
+///
+/// 与 `mcp_remove` 的区别是这里不做归属检查——用户确认过要删，foreign 条目也在
+/// 范围内。改配置文件前先把原文件复制进回收站：备份失败就跳过该平台，
+/// 绝不在没有退路的情况下动用户配置。
+pub fn mcp_delete(hub: &Hub, name: &str) -> DeployReport {
+    let mut report = DeployReport::default();
+    for target in targets::TARGETS {
+        let key = targets::key_name(target.key);
+        let Some(path) = hub.mcp_path(target.key) else {
+            report.push(true, key, "没有本地 MCP 配置", &std::path::PathBuf::new(), false);
+            continue;
+        };
+        if !path.exists() {
+            report.push(true, key, "本来就没有配置文件", &path, false);
+            continue;
+        }
+        let mut root = mcp::read_config(&path);
+        if !mcp::entries_of(&root, target.key).contains_key(name) {
+            report.push(true, key, "本来就没有", &path, false);
+            continue;
+        }
+        let stamp = chrono::Local::now()
+            .format("%Y%m%d-%H%M%S%.3f")
+            .to_string();
+        let file_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "mcp.json".to_string());
+        let saved = hub
+            .data_dir()
+            .join("trash")
+            .join(format!("mcp-configs-{key}"))
+            .join(stamp)
+            .join(file_name);
+        if let Err(e) = std::fs::create_dir_all(saved.parent().unwrap_or(&saved)) {
+            report.push(
+                false,
+                key,
+                format!("建回收站目录失败，未删除：{e}"),
+                &path,
+                false,
+            );
+            continue;
+        }
+        if let Err(e) = std::fs::copy(&path, &saved) {
+            report.push(
+                false,
+                key,
+                format!("备份原配置失败，未删除：{e}"),
+                &path,
+                false,
+            );
+            continue;
+        }
+        drop_entry(&mut root, target.key, name);
+        let text = match serde_json::to_string_pretty(&root) {
+            Ok(text) => text,
+            Err(e) => {
+                report.push(false, key, format!("序列化失败：{e}"), &path, false);
+                continue;
+            }
+        };
+        match crate::app::fsx::write_atomic(&path, text.as_bytes()) {
+            Ok(()) => report.push(
+                true,
+                key,
+                format!("已移除（原配置备份在 {}）", saved.display()),
+                &path,
+                false,
+            ),
+            Err(e) => report.push(
+                false,
+                key,
+                format!("写回配置失败（备份在 {}）：{}", saved.display(), e.message),
+                &path,
+                false,
+            ),
+        }
+    }
+    report
+}
+
 /// 解析粘贴进来的 MCP 文本。认三种形状：标准 `mcpServers`、ZCode `mcp.servers`、
 /// 单个条目（带 name / command），另外也认数组。
 pub fn parse_text(text: &str) -> Result<Vec<McpEntry>> {
@@ -841,5 +928,46 @@ mod tests {
         let raw = mcp::read_config(&hub.mcp_path(TargetKey::QoderCn).unwrap());
         let parsed = mcp::from_platform(&raw, TargetKey::QoderCn).unwrap();
         assert_eq!(parsed.args, Some(vec!["-y".to_string()]));
+    }
+
+    /// 统一删除连 foreign 条目一起清：那批原本会被 `mcp_remove` 当成冲突拒绝。
+    #[test]
+    fn mcp_delete_takes_foreign_entries_too_and_backs_up_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = hub(dir.path());
+        write_entry(&hub, &entry("github"), TargetKey::QoderCn).unwrap();
+
+        let foreign_path = hub.mcp_path(TargetKey::Trae).unwrap();
+        std::fs::create_dir_all(foreign_path.parent().unwrap()).unwrap();
+        let original = r#"{"mcpServers":{"github":{"command":"uvx"},"keep":{"command":"npx"}}}"#;
+        std::fs::write(&foreign_path, original).unwrap();
+
+        // 原本的 remove 会把它判成冲突
+        assert!(mcp_remove(&hub, "github", &[TargetKey::Trae])
+            .steps
+            .iter()
+            .any(|s| !s.ok));
+
+        let report = mcp_delete(&hub, "github");
+        assert_eq!(report.failed(), 0, "{}", report.summary());
+        let own = mcp::read_config(&hub.mcp_path(TargetKey::QoderCn).unwrap());
+        assert!(!mcp::entries_of(&own, TargetKey::QoderCn).contains_key("github"));
+        let foreign = mcp::read_config(&foreign_path);
+        let left = mcp::entries_of(&foreign, TargetKey::Trae);
+        assert!(!left.contains_key("github"));
+        assert!(left.contains_key("keep"), "同配置里的其他条目不能动");
+
+        let trash = dir
+            .path()
+            .join("data")
+            .join("trash")
+            .join("mcp-configs-trae_intl");
+        let batches: Vec<_> = trash.read_dir().unwrap().flatten().collect();
+        assert_eq!(batches.len(), 1);
+        assert_eq!(
+            std::fs::read_to_string(batches[0].path().join("mcp.json")).unwrap(),
+            original,
+            "原配置原样备份，可捞回"
+        );
     }
 }

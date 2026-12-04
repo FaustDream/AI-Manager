@@ -2,7 +2,6 @@
 // 全部来自 lucide-react（ISC 许可，免费图标库），不与其他图标集混用风格。
 import {
   Blocks,
-  CalendarCheck,
   Clapperboard,
   ListTodo,
   MessagesSquare,
@@ -11,6 +10,7 @@ import {
   Search,
   Settings,
   ServerCog,
+  ShoppingBag,
   SlidersHorizontal,
   Users,
   Wallet,
@@ -20,12 +20,12 @@ import type { LucideIcon } from 'lucide-react';
 const MAP: Record<string, LucideIcon> = {
   'account-center': Wallet,
   'account-config': SlidersHorizontal,
-  'account-tasks': CalendarCheck,
   sessions: MessagesSquare,
   hub: Blocks,
   'model-api': ServerCog,
   dida: ListTodo,
   catalog: Clapperboard,
+  orders: ShoppingBag,
   logs: ScrollText,
   settings: Settings,
   search: Search,

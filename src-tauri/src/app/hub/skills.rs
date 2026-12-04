@@ -95,6 +95,24 @@ pub fn set_origin(hub: &Hub, name: &str, kind: &str, from: &str) {
     }
 }
 
+/// 删一条出身记录。留着会让已删除的技能继续出现在「收录自某软件」的统计里。
+pub fn remove_origin(hub: &Hub, name: &str) {
+    let mut map = origins(hub);
+    if map.remove(name).is_none() {
+        return;
+    }
+    let Ok(text) = serde_json::to_string_pretty(&map) else {
+        return;
+    };
+    if let Err(e) = crate::app::fsx::write_atomic(&origin_file(hub), text.as_bytes()) {
+        crate::app::log::log(
+            crate::app::log::Level::Warn,
+            "hub",
+            format!("清理技能来源失败（{name}）：{}", e.message),
+        );
+    }
+}
+
 /// 技能名要能当目录名用：带路径分隔符或通配符的名字会写到技能库外面去。
 fn check_name(name: &str) -> Result<()> {
     let bad = name.is_empty()
@@ -495,7 +513,7 @@ pub fn deploy(hub: &Hub, name: &str, keys: &[TargetKey], overwrite: bool) -> Res
             // 覆盖前先把旧副本备份进回收站（与 remove 同口径）：万一库里那份不对、
             // 或用户手改过平台副本，直接删掉就再无退路。备份失败就不覆盖——
             // 绝在没有退路的情况下删用户的东西。
-            let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+            let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%.3f").to_string();
             let saved = crate::app::paths::data_dir()
                 .join("trash")
                 .join(format!("platform-skills-{}", targets::key_name(*key)))
@@ -572,7 +590,7 @@ pub fn remove(hub: &Hub, name: &str, keys: &[TargetKey]) -> DeployReport {
         }
         // 先进回收站再删：跨盘符不能 rename，用「复制 + 删除」，
         // 复制失败就直接放弃，绝不在半路上把平台上的副本删掉
-        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%.3f").to_string();
         let saved = crate::app::paths::data_dir()
             .join("trash")
             .join(format!("platform-skills-{}", targets::key_name(*key)))
@@ -611,6 +629,99 @@ pub fn remove(hub: &Hub, name: &str, keys: &[TargetKey]) -> DeployReport {
         }
     }
     report
+}
+
+/// 统一删除：技能库和所有平台的同名技能一起移走。
+///
+/// 与 `remove` 不同，这里不要求「库里有才算我们的」——平台自带、用户自己放的
+/// 副本也在删除范围内。每一份（含库里那份）都先复制进回收站再删：备份失败就
+/// 跳过那一处，绝不在没有退路的情况下删用户的东西。
+pub fn delete(hub: &Hub, name: &str) -> Result<DeployReport> {
+    check_name(name)?;
+    let mut report = DeployReport::default();
+
+    let source = library(hub).join(name);
+    if source.is_dir() {
+        let saved = trash_path(hub, "library", name);
+        match copy_tree(&source, &saved) {
+            Ok(()) => match crate::app::fsx::remove_path(&source) {
+                Ok(()) => report.push(
+                    true,
+                    "分发库",
+                    format!("已移到回收站：{}", saved.display()),
+                    &source,
+                    false,
+                ),
+                Err(e) => report.push(
+                    false,
+                    "分发库",
+                    format!("库中副本删除失败（备份在 {}）：{}", saved.display(), e.message),
+                    &source,
+                    false,
+                ),
+            },
+            Err(e) => report.push(
+                false,
+                "分发库",
+                format!("库中副本备份到回收站失败，未删除：{}", e.message),
+                &source,
+                false,
+            ),
+        }
+    } else {
+        report.push(true, "分发库", "库里没有", &source, false);
+    }
+
+    for target in targets::TARGETS {
+        let key = targets::key_name(target.key);
+        let dest = hub.skill_dir(target.key).join(name);
+        // 只删真正的技能目录：同名但不是技能的文件夹不能顺手带走
+        if !dest.is_dir() || !dest.join("SKILL.md").is_file() {
+            report.push(true, key, "本来就没有", &dest, false);
+            continue;
+        }
+        let saved = trash_path(hub, &format!("platform-skills-{key}"), name);
+        match copy_tree(&dest, &saved) {
+            Ok(()) => match crate::app::fsx::remove_path(&dest) {
+                Ok(()) => report.push(
+                    true,
+                    key,
+                    format!("已移到回收站：{}", saved.display()),
+                    &dest,
+                    false,
+                ),
+                Err(e) => report.push(
+                    false,
+                    key,
+                    format!("平台副本删除失败（备份在 {}）：{}", saved.display(), e.message),
+                    &dest,
+                    false,
+                ),
+            },
+            Err(e) => report.push(
+                false,
+                key,
+                format!("备份到回收站失败，未删除：{}", e.message),
+                &dest,
+                false,
+            ),
+        }
+    }
+
+    // 库副本没删掉时留住出身记录，免得技能还在库里却变成了「个人技能」
+    if !source.exists() {
+        remove_origin(hub, name);
+    }
+    Ok(report)
+}
+
+/// 回收站里一次删除的落点：`data/trash/<tag>/<批次>/<技能名>`。
+/// 批次带毫秒，避免同一秒内连续删除两个同名技能互相覆盖备份。
+fn trash_path(hub: &Hub, tag: &str, name: &str) -> PathBuf {
+    let stamp = chrono::Local::now()
+        .format("%Y%m%d-%H%M%S%.3f")
+        .to_string();
+    hub.data_dir().join("trash").join(tag).join(stamp).join(name)
 }
 
 /// 从平台导入一份技能进库（库里已有同名则报错，不覆盖）。
@@ -1042,5 +1153,59 @@ mod tests {
         // 名字会变成目录名：带路径分隔符的一律拒
         assert!(create(&hub, "../evil", "x").is_err());
         assert!(create(&hub, "dup", "   ").is_err());
+    }
+
+    /// 统一删除：库、已部署副本、平台自带的同名副本一次清掉，出身记录也不留。
+    #[test]
+    fn delete_removes_library_and_every_platform_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = hub(dir.path());
+        seed_skill(&hub, "pdf-reader", "v1");
+        set_origin(&hub, "pdf-reader", "official", "qoder_cn");
+        deploy(
+            &hub,
+            "pdf-reader",
+            &[TargetKey::QoderCn, TargetKey::WorkBuddy],
+            false,
+        )
+        .unwrap();
+        // 平台自带、库里没有的那份也在删除范围内
+        let foreign = hub.skill_dir(TargetKey::TraeCn).join("foreign-skill");
+        std::fs::create_dir_all(&foreign).unwrap();
+        std::fs::write(foreign.join("SKILL.md"), "---\nname: foreign-skill\n---\n").unwrap();
+
+        let report = delete(&hub, "pdf-reader").unwrap();
+        assert_eq!(report.failed(), 0, "{}", report.summary());
+        assert!(!library(&hub).join("pdf-reader").exists());
+        assert!(!hub
+            .skill_dir(TargetKey::QoderCn)
+            .join("pdf-reader")
+            .exists());
+        assert!(!hub
+            .skill_dir(TargetKey::WorkBuddy)
+            .join("pdf-reader")
+            .exists());
+        assert!(!origins(&hub).contains_key("pdf-reader"));
+
+        let report = delete(&hub, "foreign-skill").unwrap();
+        assert_eq!(report.failed(), 0, "{}", report.summary());
+        assert!(!foreign.exists(), "平台自带的副本也要删");
+
+        // 每份被删的副本都能在回收站里捞回
+        let trash = dir.path().join("data").join("trash");
+        for tag in ["library", "platform-skills-qoder_cn", "platform-skills-trae_cn"] {
+            assert!(
+                trash.join(tag).read_dir().unwrap().next().is_some(),
+                "{tag} 下应有回收站副本"
+            );
+        }
+    }
+
+    #[test]
+    fn delete_rejects_traversal_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = hub(dir.path());
+        assert!(delete(&hub, "../evil").is_err());
+        assert!(delete(&hub, "").is_err());
     }
 }

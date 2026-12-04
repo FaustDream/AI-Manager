@@ -2,11 +2,7 @@
 import type { RuleKind } from "./RuleKind";
 import type { ScheduleAction } from "./ScheduleAction";
 
-export type Schedule = { id: string, name: string, action: ScheduleAction, 
-/**
- * None 保留全账号任务；Some 只执行这个账号的旅行。
- */
-account_iid: string | null, kind: RuleKind, 
+export type Schedule = { id: string, name: string, action: ScheduleAction, kind: RuleKind, 
 /**
  * `kind = daily` 时的触发时刻，`HH:mm`
  */
@@ -18,7 +14,6 @@ hours: number | null,
 /**
  * `kind = every` 时的间隔分钟数。与 `hours` 二选一，**分钟优先**：
  * 积分/用量这种要跟得紧的任务按分钟配，签到这种一天一次仍按小时。
- * 老配置只有 `hours`，读出来照旧走小时，行为不变。
  */
 minutes: number | null, enabled: boolean, 
 /**
@@ -26,11 +21,10 @@ minutes: number | null, enabled: boolean,
  */
 last_run: string | null, 
 /**
- * 猫猫旅行专用：下一次唤醒时刻（RFC3339）。
+ * 旅行专用：下一次唤醒时刻（RFC3339）。
  *
  * 由上一轮状态里的「预计到站 + 5 分钟领取冗余」算出：到点直接去领，不再等固定间隔。
  * 有它就按它唤醒，没有（待派出 / 今日上限 / 已领完）才回落到 `every` 规则。
- * 其他动作永远为 `None`，读旧配置时也默认 `None`。
  */
 next_at: string | null, 
 /**

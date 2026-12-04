@@ -77,10 +77,15 @@ pub fn default_enabled(key: &str) -> bool {
     def(key).map(|task| task.default_enabled).unwrap_or(true)
 }
 
-/// 调度动作的展示名。资料库采集没有账号任务，单独给文案。
+/// 调度动作的展示名。账号任务从注册表取，其余按类型各给一条文案——
+/// 合并后的定时任务不再有账号维度，所有类型共用这一张表。
 pub fn action_label(action: &str) -> Option<&'static str> {
     match action {
-        "catalog_sync" => Some("资料库采集"),
+        "catalog_sync" => Some("资料库采集每日上报活跃度"),
+        "token_refresh" => Some("令牌刷新"),
+        "zcode_claim" => Some("iPod 自动领取奖励"),
+        "session_scan" => Some("会话扫描"),
+        "startup_scan" => Some("启动客户端扫描本地登录态"),
         other => TASKS
             .iter()
             .find(|task| task.schedule_action == other)

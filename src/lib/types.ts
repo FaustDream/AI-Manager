@@ -139,6 +139,9 @@ export type { Schedule } from './types/Schedule';
 export type { ScheduleAction } from './types/ScheduleAction';
 export type { ScanReport } from './types/ScanReport';
 export type { SessionScanReport } from './types/SessionScanReport';
+export type { SessionFileEntry } from './types/SessionFileEntry';
+export type { SessionFileReport } from './types/SessionFileReport';
+export type { SessionFileDeleteReport } from './types/SessionFileDeleteReport';
 export type { SessionRow } from './types/SessionRow';
 export type { SessionState } from './types/SessionState';
 export type { FtsStatus } from './types/FtsStatus';
@@ -153,3 +156,16 @@ export type { TravelPrefs } from './types/TravelPrefs';
 export type { TravelRecord } from './types/TravelRecord';
 export type { TravelState } from './types/TravelState';
 export type { TravelStatus } from './types/TravelStatus';
+
+// 订单归集（Reflow 迁移）：独立 orders.db 与 orders 能力页
+export type { Order } from './types/Order';
+export type { OrderState } from './types/OrderState';
+export type { PlatformInfo } from './types/PlatformInfo';
+export type { FetchEvent } from './types/FetchEvent';
+export type { FetchRequest } from './types/FetchRequest';
+export type { LoginStatus } from './types/LoginStatus';
+export type { ExportColumn } from './types/ExportColumn';
+export type { ExportRequest } from './types/ExportRequest';
+export type { CacheSummary } from './types/CacheSummary';
+export type { OrdersExportReport } from './types/OrdersExportReport';
+export type { OrdersConfig } from './types/OrdersConfig';

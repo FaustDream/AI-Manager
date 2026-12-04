@@ -12,4 +12,12 @@ checkin_enabled: boolean,
 /**
  * 「每日状态刷新」默认时刻（HH:mm），与签到错开
  */
-status_at: string, };
+status_at: string, 
+/**
+ * 「令牌刷新」（重扫客户端凭据）默认时刻（HH:mm），与状态刷新错开
+ */
+token_refresh_at: string, 
+/**
+ * 「猫猫旅行」默认探测间隔分钟
+ */
+travel_interval_min: number, };
