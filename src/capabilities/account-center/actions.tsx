@@ -9,7 +9,7 @@ import { type ReactNode } from 'react';
 import { Button, cn } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
 import { ICONS } from '@/components/ui/icons';
-import { Tooltip } from '@/components/ui';
+import { DropdownMenu, type MenuEntry, Tooltip } from '@/components/ui';
 import type { AccountView } from '@/lib/types';
 import { webLoginUsable } from './columns';
 import type { GroupAction } from './platform-presentation';
@@ -44,6 +44,8 @@ export interface GroupActionItem extends GroupAction {
   onClick: () => void;
   /** 组内所有账号都关掉了这类功能：按钮留着但置灰，说明为什么点不动。 */
   disabled?: boolean;
+  /** 有子项时按钮变成下拉菜单：几个相关操作收在同一个入口（如豆包的校验 / 刷新）。 */
+  menu?: MenuEntry[];
 }
 
 /** 平台组头的共有操作：纯图标，紧跟平台名，作用于这一组启用的账号。 */
@@ -59,13 +61,34 @@ export function GroupActions({
     <div className="flex items-center gap-1" data-group-actions>
       {actions.map((action) => {
         const Icon = GROUP_ICONS[action.icon];
+        const off = disabled || action.disabled;
+        if (action.menu) {
+          return (
+            <DropdownMenu
+              key={action.key}
+              label={action.label}
+              tooltip={action.label}
+              entries={action.menu.map((e) => ({ ...e, disabled: off || e.disabled }))}
+              trigger={
+                <Button
+                  size="sm"
+                  aria-label={action.label}
+                  className={GROUP_ACTION_CLASS}
+                  disabled={off}
+                >
+                  <Icon size={14} />
+                </Button>
+              }
+            />
+          );
+        }
         return (
           <Tooltip key={action.key} content={action.label}>
             <Button
               size="sm"
               aria-label={action.label}
               className={GROUP_ACTION_CLASS}
-              disabled={disabled || action.disabled}
+              disabled={off}
               onClick={action.onClick}
             >
               <Icon size={14} />

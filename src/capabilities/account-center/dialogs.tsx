@@ -1,16 +1,13 @@
-// 卡片动作要用到的两个弹窗：更新 Token、ZCode 领取活动。
+// 卡片动作要用到的弹窗：ZCode 领取活动。
 //
 // 从详情页搬出来的：详情只读，凡是「会写库 / 会打接口」的动作都挂在卡片上，
 // 弹窗跟着动作走，状态也由弹窗自己管——页面只负责决定「现在对哪个账号弹哪个窗」。
-import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
-import { Input, Textarea } from '@/components/ui/form';
 import { Tag } from '@/components/ui';
 import { toast } from '@/components/ui/toast';
 import { queryCmd, runCmd, useBusy } from '@/lib/cmd';
-import { fmtDay } from '@/lib/format';
 import { errText } from '@/lib/ipc';
 import type { AccountView, ClaimPlan } from '@/lib/types';
 
@@ -21,106 +18,6 @@ function useRefreshAccount() {
     qc.invalidateQueries({ queryKey: ['accounts'] });
     qc.invalidateQueries({ queryKey: ['detail', iid] });
   };
-}
-
-export function TokenDialog({
-  target,
-  onClose,
-  onSaved,
-}: {
-  target: AccountView | null;
-  onClose: () => void;
-  /** 平台流程逐号推进：保存成功与用户取消必须走不同回调 */
-  onSaved?: () => void;
-}) {
-  const qc = useQueryClient();
-  const [token, setToken] = useState('');
-  const [expiry, setExpiry] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const { busy, run } = useBusy();
-  const refresh = useRefreshAccount();
-
-  useEffect(() => {
-    if (!target) return;
-    setToken('');
-    setExpiry('');
-    setError(null);
-  }, [target]);
-
-  // 后端会按平台规整粘贴内容、拒绝明显不是令牌的输入，并把失败原因原样回给弹窗——
-  // 失败时不关窗，用户手里的令牌不用重新复制一遍。
-  const save = () =>
-    run('token', async () => {
-      if (!target) return;
-      setError(null);
-      const trimmed = expiry.trim();
-      // 到期日按本地当天结束算：用户填的是「哪一天过期」，不是某个精确时刻
-      const at = trimmed ? new Date(`${trimmed}T23:59:59`).getTime() : null;
-      const out = await runCmd(
-        'account_update_token',
-        {
-          iid: target.iid,
-          token,
-          expires_at: at !== null && Number.isFinite(at) ? at : null,
-        },
-        { onError: (e) => setError(errText(e)) },
-      );
-      if (out === undefined) return;
-      toast(out.expires_at ? `${out.message} · 有效期至 ${fmtDay(out.expires_at)}` : out.message);
-      refresh(target.iid);
-      void qc.invalidateQueries({ queryKey: ['token-expiry', target.iid] });
-      if (onSaved) onSaved();
-      else onClose();
-    });
-
-  return (
-    <Dialog
-      open={!!target}
-      title="更新 Token"
-      subtitle={`只替换「${target?.name ?? ''}」的访问令牌，凭据包里的其他字段（refresh token、设备信息）保持不动`}
-      onClose={onClose}
-      footer={
-        <>
-          <Button onClick={onClose}>取消</Button>
-          <Button
-            variant="primary"
-            onClick={save}
-            loading={busy === 'token'}
-            disabled={!!busy || token.trim().length === 0}
-          >
-            保存并生效
-          </Button>
-        </>
-      }
-    >
-      <div className="flex flex-col gap-3">
-        <label className="flex flex-col gap-1.5">
-          <span className="text-xs text-muted">新 Token</span>
-          <Textarea
-            value={token}
-            autoFocus
-            rows={3}
-            spellCheck={false}
-            className="font-mono text-xs"
-            placeholder="粘贴令牌本身；带 Bearer 前缀也能识别"
-            onChange={(e) => setToken(e.target.value)}
-          />
-        </label>
-        <label className="flex flex-col gap-1.5">
-          <span className="text-xs text-muted">到期日（可选）</span>
-          <Input type="date" value={expiry} onChange={(e) => setExpiry(e.target.value)} />
-          <span className="text-[11px] text-muted">
-            留空时按 Token 自带的 exp 识别；不是 JWT 的令牌建议手动填，否则保留原来的到期时间。
-          </span>
-        </label>
-        {error && <p className="rounded-md bg-bad/10 px-3 py-2 text-xs text-bad">{error}</p>}
-        <p className="text-xs text-muted">
-          保存后立刻用于后续接口调用与签到，并清掉旧的失败标记。豆包的 Cookie、ima 这类靠
-          refresh token 换访问令牌的账号，令牌被平台再次刷新后可能被覆盖——真失效时仍需重新授权。
-        </p>
-      </div>
-    </Dialog>
-  );
 }
 
 /** ZCode 活动领取：领取会开浏览器过验证码，所以只在用户点了才拉列表、点了才提交。 */

@@ -6,6 +6,13 @@
 import { fmtCountdown } from '@/lib/format';
 import type { ModelFreeQuota } from '@/lib/types';
 
+/**
+ * 额度快照的自动刷新间隔。读的是客户端每次对话落盘的 quota，不发额外对话，
+ * 所以零消耗；用户在客户端说完话后最多等这么久就能在这里看到新读数。
+ * 页面切到后台时 react-query 不轮询，关掉页面也就不刷新。
+ */
+export const QUOTA_POLL_MS = 15_000;
+
 /** 探测 id 与后端一致：hy4flash-free 无连字符。 */
 export const HY4_PROBE_MODEL = 'hy4flash-free';
 export const DEEPSEEK_PROBE_MODEL = 'deepseek-v4.1-flash';
@@ -15,6 +22,26 @@ export const FREE_QUOTA_MODELS: ReadonlyArray<{ label: string; probeModel: strin
   { label: 'Hy4 flash', probeModel: HY4_PROBE_MODEL },
   { label: 'DeepSeek V4.1 Flash', probeModel: DEEPSEEK_PROBE_MODEL },
 ];
+
+/**
+ * SSE 推送按 iid 分组，界面按 `iid|模型` 索引，这里做一次转换。
+ * 用 label 而不是 model 对齐：后端 model 口径有 hy4flash-free / hy4-flash-free /
+ * hy4-flash 多种写法，而 label 始终收敛到 FREE_QUOTA_MODELS 的两类，不会因换口径漏读。
+ */
+export function quotaPayloadToLiveMap(
+  payload: Record<string, ModelFreeQuota[]>,
+): Record<string, ModelFreeQuota> {
+  const out: Record<string, ModelFreeQuota> = {};
+  for (const [iid, rows] of Object.entries(payload)) {
+    if (!Array.isArray(rows)) continue;
+    for (const quota of rows) {
+      const probe = FREE_QUOTA_MODELS.find((m) => m.label === quota?.label)?.probeModel;
+      if (!probe) continue;
+      out[`${iid}|${probe}`] = quota;
+    }
+  }
+  return out;
+}
 
 /**
  * 服务端 percent 是「已用」百分比，界面显示剩余，所以用 100 减它。
@@ -36,27 +63,17 @@ export function quotaStatusText(args: {
 }): string {
   const { free, left, now } = args;
   if (free && left !== null) {
-    const tail = free.exhausted ? '（已用完）' : ` · ${fmtCountdown(free.resets_at, now)}`;
-    return `剩余 ${left.toFixed(0)}%${tail}`;
+    // 429 用完也要告诉用户什么时候恢复；只有服务端没带 resetAt 时才只剩「已用完」。
+    if (free.exhausted) {
+      const tail =
+        free.resets_at !== null
+          ? `（已用完 · ${fmtCountdown(free.resets_at, now)}）`
+          : '（已用完）';
+      return `剩余 ${left.toFixed(0)}%${tail}`;
+    }
+    return `剩余 ${left.toFixed(0)}% · ${fmtCountdown(free.resets_at, now)}`;
   }
   return '点刷新获取实时额度';
-}
-
-/**
- * 刷新返回三态：有值写读数；null 是服务端明确无数据；undefined 是 runCmd 已 toast
- * 过的失败（后端 message 在既有错误通道里），这里不能再补一句含糊提示。
- */
-export type QuotaRefreshOutcome =
-  | { kind: 'ok'; quota: ModelFreeQuota }
-  | { kind: 'no-source' }
-  | { kind: 'failed' };
-
-export function classifyQuotaRefresh(
-  out: ModelFreeQuota | null | undefined,
-): QuotaRefreshOutcome {
-  if (out === undefined) return { kind: 'failed' };
-  if (out === null) return { kind: 'no-source' };
-  return { kind: 'ok', quota: out };
 }
 
 /** 明确说平台未提供，不再让用户反复点一个真正拿不到数的按钮。 */

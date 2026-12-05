@@ -40,7 +40,6 @@ type Flags = Record<string, boolean>;
  * 能力键用于「平台到底支不支持」，功能键用于读写开关本身（同一套键）。
  */
 const GATE_FEATURES = [
-  { key: 'token', label: '更新 Token', capability: 'renew' },
   { key: 'renew', label: '重扫客户端', capability: 'renew' },
   { key: 'reauth', label: '重新授权', capability: 'login' },
   { key: 'claim', label: '领取活动', capability: 'claim' },

@@ -17,12 +17,12 @@ pub mod login_state;
 pub mod profile;
 pub mod refresh;
 pub mod repo;
+pub mod rotation;
 pub mod scan;
 pub mod switch;
 pub mod task_resolver;
 pub mod taskboard;
 pub mod taskflags;
-pub mod token;
 pub mod view;
 
 use crate::app::db::Db;
@@ -84,6 +84,7 @@ pub async fn emit_account(db: Arc<Db>, iid: &str) {
     }
     crate::app::events::emit("account:updated", &row);
 }
+pub use rotation::{preview as rotation_preview, rotate, RotationItem, RotationOptions, RotationPreview, RotationReport, RotationState};
 pub use scan::{scan_all, scan_platform, ScanReport};
 pub use switch::{current_iids, is_current, switch, switch_codebuddy, SwitchResult};
 pub use view::{AccountIdentity, AccountTable, AccountView};

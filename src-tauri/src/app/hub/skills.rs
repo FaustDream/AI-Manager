@@ -416,7 +416,22 @@ fn digest_dir_cached(folder: &Path) -> String {
 }
 
 /// 廉价指纹：不读文件内容，只哈希「相对路径 + 大小 + mtime」。
-fn fingerprint(folder: &Path) -> u64 {
+///
+/// 同时给「目录摘要缓存」和「实时变更签名」用：前者判断副本是否落后，
+/// 后者判断文件有没有被改过，两者要的口径一致。
+pub(crate) fn fingerprint(folder: &Path) -> u64 {
+    fingerprint_with(folder, false)
+}
+
+/// 技能树的指纹：跳过 `.git`。
+///
+/// 技能库里的技能是 git 仓库，`.git/index` 会随任何 `git status` 变动——
+/// 那不代表技能内容变了，不能拿来触发界面刷新与自动分发。
+pub(crate) fn fingerprint_skill_tree(folder: &Path) -> u64 {
+    fingerprint_with(folder, true)
+}
+
+fn fingerprint_with(folder: &Path, skip_git: bool) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut items: Vec<(String, u64, u64)> = Vec::new();
     let mut stack = vec![folder.to_path_buf()];
@@ -427,7 +442,13 @@ fn fingerprint(folder: &Path) -> u64 {
         for entry in entries.flatten() {
             let path = entry.path();
             match entry.file_type() {
-                Ok(kind) if kind.is_dir() => stack.push(path),
+                Ok(kind) if kind.is_dir() => {
+                    let is_git = entry.file_name().to_string_lossy().as_ref() == ".git";
+                    if skip_git && is_git {
+                        continue;
+                    }
+                    stack.push(path);
+                }
                 Ok(_) => {
                     let Ok(meta) = entry.metadata() else { continue };
                     let rel = path

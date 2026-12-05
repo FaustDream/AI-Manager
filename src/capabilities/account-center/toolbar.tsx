@@ -12,7 +12,7 @@ import { queryCmd, runCmd } from '@/lib/cmd';
 import { listen } from '@/lib/events';
 import { Check, Copy, ExternalLink, Link } from 'lucide-react';
 import { Button, cn } from '@/components/ui/button';
-import { IconAdd, IconKey, IconMoney } from '@/components/ui/icons';
+import { IconAdd, IconKey, IconMoney, ICONS } from '@/components/ui/icons';
 import { Dialog } from '@/components/ui/dialog';
 import { Input, Textarea } from '@/components/ui/form';
 import { Hint, Picker } from '@/components/ui';
@@ -59,6 +59,7 @@ export function AccountToolbar({
   onCheckin,
   onRefreshCredits,
   onRefreshCredentials,
+  onRotation,
 }: {
   busy: string | null;
   /** 当前列表涉及的能力平台键（WorkBuddy 国内 / 国际已拆开） */
@@ -70,6 +71,8 @@ export function AccountToolbar({
   onRefreshCredits: () => void;
   /** 重扫客户端并写回最新凭据、到期时间与当前登录标记 */
   onRefreshCredentials: () => void;
+  /** 逐个切号续期并重扫写回；确认弹窗由页面层负责 */
+  onRotation: () => void;
 }) {
   // 三个动作各读各的格子：一个平台没有签到能力，不该连积分按钮也一起藏掉。
   const features = usePlatformFeatures();
@@ -125,6 +128,17 @@ export function AccountToolbar({
           刷新凭据
         </Button>
       )}
+      {/* 轮换会关客户端并改写登录态，确认放在页面层；这里只留一个带读屏名的图标入口 */}
+      <Button
+        className="account-toolbar-action"
+        aria-label="批量轮换凭据"
+        title="批量轮换凭据"
+        onClick={onRotation}
+        loading={busy === 'rotation'}
+        disabled={!!busy}
+      >
+        <ICONS.switch size={16} />
+      </Button>
     </div>
   );
 }

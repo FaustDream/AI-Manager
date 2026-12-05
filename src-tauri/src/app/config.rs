@@ -247,6 +247,30 @@ impl Default for OrdersConfig {
     }
 }
 
+/// 技能 / MCP 的变更检测参数。
+///
+/// 轮询间隔决定「别的客户端或手工改了技能目录、MCP 配置」多久能被界面看到。
+/// 调小更及时但更费 IO（每轮要对技能库与各平台目录做一遍元数据 stat），
+/// 0 = 关闭实时检测，只在启动时同步一次。
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export, export_to = "../../src/lib/types/"))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HubConfig {
+    /// 变更检测的轮询间隔秒数（0-60，0 = 仅启动时同步）
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub watch_interval_secs: u64,
+}
+
+impl Default for HubConfig {
+    fn default() -> Self {
+        // 3 秒：约 4000 个文件只 stat 元数据，实测一轮几十毫秒，改动基本「立刻」可见
+        Self {
+            watch_interval_secs: 3,
+        }
+    }
+}
+
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(export, export_to = "../../src/lib/types/"))]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -268,6 +292,9 @@ pub struct AppConfig {
     pub accounts: AccountsConfig,
     #[serde(default)]
     pub codebuddy: CodebuddyConfig,
+    /// 技能 / MCP 变更检测
+    #[serde(default)]
+    pub hub: HubConfig,
     /// 订单归集：抓取节奏与登录参数
     #[serde(default)]
     pub orders: OrdersConfig,
@@ -422,6 +449,10 @@ ide_dir = ""
 # JetBrains 配置目录（缺省 %APPDATA%\JetBrains，插件与 secret-storage.xml 所在）。
 idea_dir = ""
 
+[hub]
+# 技能 / MCP 变更检测的轮询间隔秒数（0-60）。调小更及时、更费 IO；0 = 仅启动时同步一次。
+watch_interval_secs = 3
+
 [orders]
 # 京东「全部年份」追溯的年数（含今年）
 years = 5
@@ -571,6 +602,17 @@ mod tests {
         assert_eq!(config.network.timeout_secs, 42);
         assert_eq!(config.network.get_retry, 1, "缺字段应回默认");
         assert_eq!(config.checkin.max_concurrent, 3);
+    }
+
+    // 技能 / MCP 的轮询间隔：缺省 3 秒，配置文件可覆盖，0 = 仅启动时同步
+    #[test]
+    fn hub_watch_interval_defaults_and_overrides() {
+        let config: AppConfig = toml::from_str("").unwrap();
+        assert_eq!(config.hub.watch_interval_secs, 3);
+        let config: AppConfig = toml::from_str("[hub]\nwatch_interval_secs = 10").unwrap();
+        assert_eq!(config.hub.watch_interval_secs, 10);
+        let config: AppConfig = toml::from_str("[hub]\nwatch_interval_secs = 0").unwrap();
+        assert_eq!(config.hub.watch_interval_secs, 0, "0 表示关闭实时检测");
     }
 
     #[test]

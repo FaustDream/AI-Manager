@@ -2,9 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { ModelFreeQuota } from '@/lib/types';
 import {
   DEEPSEEK_PROBE_MODEL,
-  QUOTA_NO_SOURCE_TOAST,
-  classifyQuotaRefresh,
   quotaLeft,
+  quotaPayloadToLiveMap,
   quotaStatusText,
 } from './quota-presentation';
 
@@ -52,8 +51,13 @@ describe('quotaStatusText：按有无读数判断，不按模型预设', () => {
     expect(quotaStatusText({ free: q, left: 60, now })).toBe('剩余 60% · 1小时0分钟后重置');
   });
 
-  it('已用完标注（已用完）', () => {
-    const q = quota({ percent: 100, exhausted: true });
+  it('已用完且带重置时刻：文案含倒计时', () => {
+    const q = quota({ percent: 100, exhausted: true, resets_at: now + 3_600_000 });
+    expect(quotaStatusText({ free: q, left: 0, now })).toBe('剩余 0%（已用完 · 1小时0分钟后重置）');
+  });
+
+  it('已用完但 429 没带重置时刻：只标注（已用完）', () => {
+    const q = quota({ percent: 100, exhausted: true, resets_at: null });
     expect(quotaStatusText({ free: q, left: 0, now })).toBe('剩余 0%（已用完）');
   });
 
@@ -78,18 +82,27 @@ describe('quotaStatusText：按有无读数判断，不按模型预设', () => {
   });
 });
 
-describe('classifyQuotaRefresh', () => {
-  it('有值写读数', () => {
-    const q = quota();
-    expect(classifyQuotaRefresh(q)).toEqual({ kind: 'ok', quota: q });
+describe('quotaPayloadToLiveMap：SSE 分组载荷 → 界面按 iid|模型索引', () => {
+  it('按 label 映射到 probeModel，同一账号两个模型各占一行', () => {
+    const hy4 = quota({ model: 'hy4-flash-free', label: 'Hy4 flash', percent: 20 });
+    const ds = quota({
+      model: 'deepseek-v4.1-flash',
+      label: 'DeepSeek V4.1 Flash',
+      percent: 40,
+    });
+    expect(quotaPayloadToLiveMap({ iid1: [hy4, ds] })).toEqual({
+      'iid1|hy4flash-free': hy4,
+      'iid1|deepseek-v4.1-flash': ds,
+    });
   });
 
-  it('null 是服务端明确无数据，提示平台未提供', () => {
-    expect(classifyQuotaRefresh(null)).toEqual({ kind: 'no-source' });
-    expect(QUOTA_NO_SOURCE_TOAST).toBe('该模型平台未提供额度数据');
+  it('只产出 payload 里出现的账号，不出现的账号不留键', () => {
+    const hy4 = quota({ label: 'Hy4 flash' });
+    expect(quotaPayloadToLiveMap({ iid2: [hy4] })).toEqual({ 'iid2|hy4flash-free': hy4 });
   });
 
-  it('undefined 是请求失败，runCmd 已走错误通道，不重复 toast', () => {
-    expect(classifyQuotaRefresh(undefined)).toEqual({ kind: 'failed' });
+  it('未知 label 与脏数据不写入也不抛错', () => {
+    expect(quotaPayloadToLiveMap({ iid1: [quota({ label: '其它模型' })] })).toEqual({});
+    expect(quotaPayloadToLiveMap({ iid1: null as never })).toEqual({});
   });
 });

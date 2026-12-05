@@ -4,13 +4,14 @@
 //   1. 备齐两个槽位（工具条 / 内容），数据口径与查询键保持原样；
 //   2. 按当前主题从 skins 注册表取骨架，页面不写死区块顺序。
 //
-// 技能 MCP / 会话 / 接口反代已是底部导航的一级页，不再由本页嵌入。
+// 技能 MCP / 会话已是底部导航的一级页，不再由本页嵌入。
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { confirmAction } from '@/components/ui/confirm';
 import { usePlatformCapabilities } from '@/lib/capabilities';
 import { queryCmd, runCmd, useBusy } from '@/lib/cmd';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { errKind, errText } from '@/lib/ipc';
+import { listen } from '@/lib/events';
 import { StateBlock } from '@/components/ui/form';
 import { toast } from '@/components/ui/toast';
 import { fmtMs } from '@/lib/format';
@@ -22,10 +23,10 @@ import {
   featurePlatform,
   usePlatformFeatures,
 } from '@/lib/features';
-import type { AccountView, EffectiveTask, FeatureGates } from '@/lib/types';
+import type { AccountView, EffectiveTask, FeatureGates, RotationReport } from '@/lib/types';
 import { AccountDetailDialog } from './detail';
 import { RestoreDialog, SwitchDialog } from './actions';
-import { ClaimPlansDialog, TokenDialog } from './dialogs';
+import { ClaimPlansDialog } from './dialogs';
 import { AccountList } from './list';
 import { AddAccountDialog, AccountToolbar, ReauthDialog } from './toolbar';
 import { moveBy, useRowDrag } from './use-row-drag';
@@ -33,6 +34,14 @@ import { moveGroupBy, useGroupDrag } from './use-group-drag';
 import { groupAccounts, type AccountGroup } from './platform-presentation';
 import { getAccountLayout } from '@/app/skins/registry';
 import { useThemeChoice } from '@/lib/theme';
+
+/** 轮换结果只给一句汇总：逐号的明细留在日志里，提示不铺列表。 */
+function rotationSummary(r: RotationReport): string {
+  return (
+    `轮换完成：共 ${r.total} · 切换 ${r.switched} · 失败 ${r.failed} · 跳过 ${r.skipped}` +
+    `${r.restored ? ' · 已切回原账号' : ''} · ${fmtMs(r.ms)}`
+  );
+}
 
 export default function AccountCenterPage() {
   const qc = useQueryClient();
@@ -54,10 +63,10 @@ export default function AccountCenterPage() {
   const [addOpen, setAddOpen] = useState(false);
   const [switchTarget, setSwitchTarget] = useState<AccountView | null>(null);
   const [restoreTarget, setRestoreTarget] = useState<AccountView | null>(null);
-  // 平台行操作的逐号流程：更新 Token / 重新授权 / 领取活动都只接受单个账号，
+  // 平台行操作的逐号流程：重新授权 / 领取活动都只接受单个账号，
   // 没有批量入口，只能成功一个推进一个；重扫客户端另走真正的批量命令。
   const [groupFlow, setGroupFlow] = useState<{
-    kind: 'token' | 'reauth' | 'claim';
+    kind: 'reauth' | 'claim';
     rows: AccountView[];
   } | null>(null);
   const flowRow = groupFlow?.rows[0] ?? null;
@@ -149,6 +158,22 @@ export default function AccountCenterPage() {
     const timer = window.setTimeout(() => setSwitchedIid(null), 900);
     return () => window.clearTimeout(timer);
   }, [switchedIid]);
+
+  // 轮换完成后端推 rotation:progress：这里只刷新提示与列表，权威结果仍是按钮的 await 返回
+  useEffect(() => {
+    let alive = true;
+    const un = listen<RotationReport>('rotation:progress', (e) => {
+      if (!alive) return;
+      toast(rotationSummary(e.payload));
+      void qc.invalidateQueries({ queryKey: ['accounts'] });
+      void qc.invalidateQueries({ queryKey: ['current'] });
+      void qc.invalidateQueries({ queryKey: ['switchable'] });
+    });
+    return () => {
+      alive = false;
+      void un.then((fn) => fn()).catch(() => {});
+    };
+  }, [qc]);
 
   // ---- 拖动排序：指针逻辑在 use-row-drag，这里只负责持久化 ----
   // 分组与账号共用同一条 account_reorder：前者移动整块，后者移动单个账号。
@@ -282,6 +307,42 @@ export default function AccountCenterPage() {
       'refresh-credentials',
     );
 
+  // 批量轮换是全局动作：逐个切号 → 等续期 → 重扫写回，会关客户端并改写登录态。
+  // 它不复用 groupFlow（那是单账号弹窗队列），确认统一走 confirmAction。
+  const runRotation = () => {
+    void (async () => {
+      const ok = await confirmAction({
+        title: '批量轮换凭据',
+        message:
+          '会对每个可切换账号依次切换 → 等待续期 → 重扫写回凭据。\n' +
+          '过程中会依次关闭并重开客户端、改写登录态；不支持切换的账号会跳过；结束后尝试切回原来的账号。\n' +
+          '请先保存客户端里未提交的工作，再开始。',
+        danger: true,
+        okText: '开始轮换',
+      });
+      if (!ok) return;
+      await runBusy('rotation', async () => {
+        const preview = await runCmd('account_rotation_preview');
+        if (preview === undefined) return;
+        const iids = preview.switchable.map(([iid]) => iid);
+        if (iids.length === 0) {
+          toast(`没有可切换的账号，已跳过${preview.reason ? `：${preview.reason}` : ''}`);
+          return;
+        }
+        const report = await runCmd('account_rotation_run', { iids, restore: true });
+        if (report === undefined) return;
+        toast(rotationSummary(report));
+        // 切号会改写登录态与可切换范围，列表与详情一起重取，不等下次进页面
+        await Promise.all([
+          qc.invalidateQueries({ queryKey: ['accounts'] }),
+          qc.invalidateQueries({ queryKey: ['current'] }),
+          qc.invalidateQueries({ queryKey: ['switchable'] }),
+          qc.invalidateQueries({ queryKey: ['detail'] }),
+        ]);
+      });
+    })();
+  };
+
   // 平台行的重扫：只对这一组启用的账号执行，停用的号不跟着重扫。
   const groupRefreshCredentials = (group: AccountGroup) =>
     refreshCredentials(
@@ -394,11 +455,8 @@ export default function AccountCenterPage() {
 
   // ---- 平台行操作：单账号命令共用一条逐号队列 ----
 
-  const startGroupFlow = (kind: 'token' | 'reauth' | 'claim', group: AccountGroup) => {
-    // 更新 Token 要往已有凭据包里写，得有凭据；重新授权与领取活动不要求
-    const targets = group.rows.filter(
-      (row) => row.enabled && (kind !== 'token' || row.has_secret),
-    );
+  const startGroupFlow = (kind: 'reauth' | 'claim', rows: AccountView[]) => {
+    const targets = rows.filter((row) => row.enabled);
     if (targets.length === 0) {
       toast('这一组没有可操作的启用账号');
       return;
@@ -477,6 +535,7 @@ export default function AccountCenterPage() {
                 onCheckin={runCheckin}
                 onRefreshCredits={runRefreshCredits}
                 onRefreshCredentials={batchRefreshCredentials}
+                onRotation={runRotation}
               />
             </div>
           ),
@@ -536,9 +595,9 @@ export default function AccountCenterPage() {
                     onDelete: (row) => void removeAccount(row),
                     onToggleCheckin: (row) => void toggleCheckin(row),
                     onGroupRenew: (group) => void groupRefreshCredentials(group),
-                    onGroupToken: (group) => startGroupFlow('token', group),
-                    onGroupReauth: (group) => startGroupFlow('reauth', group),
-                    onGroupClaim: (group) => startGroupFlow('claim', group),
+                    onGroupClaim: (group) => startGroupFlow('claim', group.rows),
+                    // 重新授权只针对点中的这个账号，复用同一条单账号弹窗队列
+                    onReauth: (row) => startGroupFlow('reauth', [row]),
                   }}
                   loading={accounts.isLoading}
                 />
@@ -583,11 +642,6 @@ export default function AccountCenterPage() {
       />
 
       {/* 平台行操作的弹窗：队列里当前账号，成功后自动推进下一个 */}
-      <TokenDialog
-        target={groupFlow?.kind === 'token' ? flowRow : null}
-        onClose={closeFlow}
-        onSaved={advanceFlow}
-      />
       <ClaimPlansDialog
         target={groupFlow?.kind === 'claim' ? flowRow : null}
         onClose={closeFlow}

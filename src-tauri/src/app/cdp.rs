@@ -78,19 +78,38 @@ pub fn browser_exe(id: &str) -> Option<PathBuf> {
     candidates.into_iter().flatten().find(|p| p.exists())
 }
 
-/// 启动一个独立浏览器会话。`headless` 为 false 时用户能看到窗口（登录用）。
+/// 浏览器窗口形态。
+///
+/// 订单抓取**不用无头**：京东订单页要页面签名器、闲鱼要页面 SDK、拼多多要
+/// anti_content hook，无头模式在这些站点上会被风控或渲染差异误判。
+/// `Offscreen` 是有头窗口移到屏幕外，行为与 Reflow 的隐藏 BrowserWindow 等价。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowserMode {
+    /// 用户可见（登录、过滑块）
+    Visible,
+    /// 有头但移出屏幕（抓取签名宿主）
+    Offscreen,
+    /// 无头（只留给不依赖页面环境的场景）
+    Headless,
+}
+
+/// 启动一个独立浏览器会话。
 ///
 /// `DETACHED_PROCESS`：不继承本进程控制台，避免关终端时浏览器跟着退出。
 pub fn launch_browser(
     browser_id: &str,
     profile: &Path,
     url: &str,
-    headless: bool,
+    mode: BrowserMode,
 ) -> Result<Child> {
     let exe = browser_exe(browser_id)
         .ok_or_else(|| AppError::new(ErrorKind::Io, "没有找到可用的 Chrome / Edge"))?;
     use std::os::windows::process::CommandExt;
     const DETACHED_PROCESS: u32 = 0x0000_0008;
+
+    // 持久 profile 会留下上一次会话的端口文件：不删就会读到已关闭实例的旧端口，
+    // 表现为「连不上浏览器调试端口（10061）」（2026-12-04 用户实测）。
+    let _ = std::fs::remove_file(profile.join("DevToolsActivePort"));
 
     let mut cmd = Command::new(&exe);
     cmd.arg("--remote-debugging-port=0")
@@ -103,9 +122,15 @@ pub fn launch_browser(
         .arg("--mute-audio")
         .arg("--remote-allow-origins=*")
         .arg("--window-size=1280,960");
-    if headless {
-        // new headless 是完整的 Chromium 渲染栈；旧 headless 会被平台判成爬虫
-        cmd.arg("--headless=new").arg("--disable-gpu");
+    match mode {
+        BrowserMode::Visible => {}
+        BrowserMode::Offscreen => {
+            // 移到屏幕外：仍是真实渲染栈，只是用户看不见
+            cmd.arg("--window-position=-2400,-2400");
+        }
+        BrowserMode::Headless => {
+            cmd.arg("--headless=new").arg("--disable-gpu");
+        }
     }
     cmd.arg(url).creation_flags(DETACHED_PROCESS);
     cmd.spawn()
@@ -149,6 +174,21 @@ pub struct CdpClient {
 
 impl CdpClient {
     pub async fn connect(url: &str) -> Result<Self> {
+        // 端口文件刚写出时监听可能还没起来：短重试几次，别把一次竞态报成「连不上」
+        let mut last = None;
+        for _ in 0..6 {
+            match Self::connect_once(url).await {
+                Ok(cdp) => return Ok(cdp),
+                Err(e) => {
+                    last = Some(e);
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                }
+            }
+        }
+        Err(last.unwrap_or_else(|| AppError::new(ErrorKind::Io, "浏览器调试端口连接失败")))
+    }
+
+    async fn connect_once(url: &str) -> Result<Self> {
         let request = url
             .into_client_request()
             .map_err(|e| AppError::new(ErrorKind::Io, format!("调试地址无效：{e}")))?;

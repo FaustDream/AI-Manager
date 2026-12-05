@@ -5,9 +5,9 @@
 // 组内既可以是行列表，也可以是卡片（额度型平台）。
 // 字段数据仍来自 columns.ts：格式化、健康装饰与排序口径只有一份，不另写一套。
 //
-// **组头 + 卡片是操作面**：平台共有的写操作（重扫 / Token / 授权 / 领取）放组头，
-// 账号专属的切换 / 恢复 / 启停 / 删除收在卡片名一行的图标区，详情弹窗只读。
-import { useMemo, useState } from 'react';
+// **组头 + 卡片是操作面**：平台共有的写操作（重扫 / 领取）放组头，
+// 针对单个账号的切换 / 恢复 / 重新授权 / 启停 / 删除收在卡片名一行的图标区，详情弹窗只读。
+import { useEffect, useMemo, useState } from 'react';
 import { useQueries } from '@tanstack/react-query';
 import { cn } from '@/components/ui/button';
 import { SkeletonBlock } from '@/components/ui/form';
@@ -15,7 +15,8 @@ import { Switch, Tooltip } from '@/components/ui';
 import { ICONS, IconCopy, IconLoading, type IconName } from '@/components/ui/icons';
 import { toast } from '@/components/ui/toast';
 import type { CapabilityCheck } from '@/lib/capabilities';
-import { queryCmd, runCmd } from '@/lib/cmd';
+import { errMsg, queryCmd } from '@/lib/cmd';
+import { listen } from '@/lib/events';
 import { featurePlatform } from '@/lib/features';
 import { daysUntil, fmtDay } from '@/lib/format';
 import { errText } from '@/lib/ipc';
@@ -37,10 +38,11 @@ import {
   type GroupActionKey,
 } from './platform-presentation';
 import {
-  classifyQuotaRefresh,
   FREE_QUOTA_MODELS,
   QUOTA_NO_SOURCE_TOAST,
+  QUOTA_POLL_MS,
   quotaLeft,
+  quotaPayloadToLiveMap,
   quotaStatusText,
 } from './quota-presentation';
 
@@ -204,10 +206,10 @@ export interface CardHandlers {
   onDelete: (row: AccountView) => void;
   /** 参与 / 退出自动签到（账号级开关） */
   onToggleCheckin: (row: AccountView) => void;
+  /** 重新授权针对单个账号：开通浏览器登录的平台才画 */
+  onReauth: (row: AccountView) => void;
   /** 平台行操作：作用于这一组所有启用的账号 */
   onGroupRenew: (group: AccountGroup) => void;
-  onGroupToken: (group: AccountGroup) => void;
-  onGroupReauth: (group: AccountGroup) => void;
   onGroupClaim: (group: AccountGroup) => void;
 }
 
@@ -314,8 +316,6 @@ function GroupHeader({ group, props }: { group: AccountGroup; props: AccountList
   const dropAfter = props.groupDropAt?.key === group.key && !props.groupDropAt.before;
   const handlers: Record<GroupActionKey, (target: AccountGroup) => void> = {
     renew: props.handlers.onGroupRenew,
-    token: props.handlers.onGroupToken,
-    reauth: props.handlers.onGroupReauth,
     claim: props.handlers.onGroupClaim,
   };
   const hasEnabled = group.rows.some((row) => row.enabled);
@@ -328,11 +328,15 @@ function GroupHeader({ group, props }: { group: AccountGroup; props: AccountList
     hasEnabled,
   )
     .filter((action) => platformGate(action.key))
-    .map((action) => ({
-      ...action,
-      disabled: !group.rows.some((row) => row.enabled && rowGate(action.key, row.iid)),
-      onClick: () => handlers[action.key](group),
-    }));
+    .map((action) => {
+      const disabled = !group.rows.some((row) => row.enabled && rowGate(action.key, row.iid));
+      const item: GroupActionItem = {
+        ...action,
+        disabled,
+        onClick: () => handlers[action.key](group),
+      };
+      return item;
+    });
   return (
     <div
       className={cn(
@@ -488,6 +492,20 @@ function cardActions(row: AccountView, props: AccountListProps): CardAction[] {
       onClick: () => h.onRestore(row),
     });
   }
+  // 重新授权补的是这一个账号的凭据：平台总闸控显隐，账号开关控这个号能不能点。
+  if (
+    capable('login') &&
+    gateVisible(props.featureGates, platformOf(row), 'reauth') &&
+    row.enabled
+  ) {
+    actions.push({
+      key: 'reauth',
+      label: '重新授权',
+      icon: <ICONS.link size={15} />,
+      disabled: !!props.busyKey || !gateUsable(props.featureGates, row.iid, 'reauth'),
+      onClick: () => h.onReauth(row),
+    });
+  }
   // 共有操作已提到组头：卡片只留账号专属动作，加上常驻的启停 / 删除图标。
   actions.push({
     key: 'power',
@@ -561,12 +579,16 @@ export function AccountList(props: AccountListProps) {
   };
   // 模型免费额度按账号 uid 过滤本机会话；只对 WorkBuddy 账号发请求，
   // 其它平台不查也不显示（后端同样按 platform 拒绝，双保险）。
+  // 额度只在真实对话时变化，而客户端每次对话都会把读数写进本地会话记录；
+  // 这里轮询的是那份快照（零消耗），不是发对话探测，所以可以自动定时刷新。
+  // 页面切到后台时 react-query 默认暂停轮询，不打扰用户。
   const quotaQueries = useQueries({
     queries: rows.map((row) => ({
       queryKey: ['model-free-quota', row.iid],
       queryFn: () => queryCmd('model_free_quota', { iid: row.iid }),
       enabled: row.platform === 'workbuddy' && row.enabled,
-      staleTime: 60_000,
+      staleTime: QUOTA_POLL_MS,
+      refetchInterval: QUOTA_POLL_MS,
       retry: false,
     })),
   });
@@ -583,20 +605,73 @@ export function AccountList(props: AccountListProps) {
     }
     return [...byLabel.values()];
   };
-  // 主动刷新才发对话取实时读数：本地快照不代表当前用量。
-  const [liveQuotas, setLiveQuotas] = useState<Record<string, ModelFreeQuota>>({});
-  const [refreshing, setRefreshing] = useState<string | null>(null);
+  // 实时额度探测：挂载时取一次让首屏有读数，此后不再定时发会话——
+  // 刷新改由后端定时任务通过 quota:refreshed 推送，前端不自开探测消耗额度。
+  // 每个账号 × 每个模型一条查询；失败交给 react-query 静默处理（retry:false），
+  // 不弹 toast 打扰——只有用户主动点刷新时才给「平台未提供」提示。
+  const liveTargets = useMemo(
+    () =>
+      rows
+        .filter((row) => row.platform === 'workbuddy' && row.enabled)
+        .flatMap((row) => FREE_QUOTA_MODELS.map((m) => ({ iid: row.iid, model: m.probeModel }))),
+    [rows],
+  );
+  const liveQueries = useQueries({
+    queries: liveTargets.map((t) => ({
+      queryKey: ['model-free-quota-live', t.iid, t.model],
+      queryFn: () => queryCmd('model_free_quota_refresh', { iid: t.iid, model: t.model }),
+      // staleTime 拉满并关掉聚焦重取，切走再回来也不会偷偷再探测一次。
+      staleTime: Infinity,
+      refetchInterval: false,
+      refetchOnWindowFocus: false,
+      retry: false,
+    })),
+  });
+  // 后端定时任务的推送读数：按 iid 合并，只覆盖本次真的下发的账号。
+  const [pushedQuotas, setPushedQuotas] = useState<Record<string, ModelFreeQuota>>({});
+  useEffect(() => {
+    let disposed = false;
+    let unbind: (() => void) | undefined;
+    void listen<Record<string, ModelFreeQuota[]>>('quota:refreshed', ({ payload }) => {
+      if (disposed || !payload || typeof payload !== 'object') return;
+      setPushedQuotas((prev) => ({ ...prev, ...quotaPayloadToLiveMap(payload) }));
+    }).then((off) => {
+      // StrictMode 下 effect 可能先卸载后 resolve，避免解绑函数泄漏
+      if (disposed) off();
+      else unbind = off;
+    });
+    return () => {
+      disposed = true;
+      unbind?.();
+    };
+  }, []);
+  const liveQuotas: Record<string, ModelFreeQuota> = {};
+  const liveFetching = new Set<string>();
+  liveTargets.forEach((t, i) => {
+    const key = `${t.iid}|${t.model}`;
+    const q = liveQueries[i];
+    if (q?.data) liveQuotas[key] = q.data;
+    if (q?.isFetching) liveFetching.add(key);
+  });
+  // 推送是后端定时任务刚取到的权威读数，盖掉首屏探测的旧值。
+  Object.assign(liveQuotas, pushedQuotas);
+  // 手动刷新：重新发起对应查询；只在用户主动点时提示「平台未提供」。
   const refreshQuota = (row: AccountView, model: string) => {
+    const i = liveTargets.findIndex((t) => t.iid === row.iid && t.model === model);
+    const q = liveQueries[i];
+    if (!q) return;
+    // 先撤掉这个键上的推送旧值，否则本次探测结果会被它盖住看不见。
     const key = `${row.iid}|${model}`;
-    setRefreshing(key);
-    void runCmd('model_free_quota_refresh', { iid: row.iid, model })
-      .then((out) => {
-        const result = classifyQuotaRefresh(out);
-        if (result.kind === 'ok') setLiveQuotas((prev) => ({ ...prev, [key]: result.quota }));
-        else if (result.kind === 'no-source') toast(QUOTA_NO_SOURCE_TOAST);
-        // failed：runCmd 已经把后端 message 走错误通道 toast 出来，不再补一句含糊提示
-      })
-      .finally(() => setRefreshing(null));
+    setPushedQuotas((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    void q.refetch().then((r) => {
+      if (r.isSuccess && r.data === null) toast(QUOTA_NO_SOURCE_TOAST);
+      else if (r.isError) toast(errMsg(r.error));
+    });
   };
   if (loading) {
     return (
@@ -759,7 +834,7 @@ export function AccountList(props: AccountListProps) {
                             const text = quotaStatusText({ free, left, now });
                             const tone =
                               left === null ? 'ok' : left <= 10 ? 'bad' : left <= 30 ? 'warn' : 'ok';
-                            const busy = refreshing === `${row.iid}|${probeModel}`;
+                            const busy = liveFetching.has(`${row.iid}|${probeModel}`);
                             return (
                               <div
                                 key={label}

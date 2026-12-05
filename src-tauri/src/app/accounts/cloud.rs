@@ -7,14 +7,15 @@
 //!   - 401/403 → 凭据被平台拒绝，只能重新授权（比「本地看着还没过期」可信）；
 //!   - 没网 / 平台没有可查接口 → **回退本机读取**，结论里写明是兜底。
 //!
-//! **不做 token 续期**：各家的 refresh 协议都没有公开文档，自己拼一个请求等于把
-//! 账号交给猜出来的端点。云端能回答的只有「有效 / 失效」；有效期本身仍然来自凭据
-//! （Qoder 那一份取 refresh token 的到期时间，见 `providers/qoder.rs`）。
+//! **不做通用 token 续期**：除 ima 这种有实测 refresh 协议的平台外，各家 refresh
+//! 协议都没有公开文档，自己拼一个请求等于把账号交给猜出来的端点。云端能回答的只有
+//! 「有效 / 失效」；有实测协议的平台（`Provider::refreshes_credential`）会把换到的
+//! 新令牌随 `Valid` 一起交回，由调用方写库。
 //!
 //! 与 `refresh.rs` / `credential_refresh.rs` 的分工：本模块只回答「云端怎么说」，
 //! 写库与用户话术留在调用方，避免两个模块对同一个账号各写一次。
 
-use super::credential::Credential;
+use super::credential::{Credential, CredentialUpdate};
 use crate::app::error::{AppError, ErrorKind, Result};
 use crate::app::net::{Http, RealHttp};
 use crate::app::providers::{self, Provider};
@@ -23,8 +24,8 @@ use crate::types::CreditSnapshot;
 /// 云端对「这份凭据还能不能用」的回答。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CloudVerdict {
-    /// 平台认这份凭据
-    Valid,
+    /// 平台认这份凭据；若刷新接口换到了新令牌，一并带回供调用方写库
+    Valid { update: Option<CredentialUpdate> },
     /// 平台明确拒绝（401/403）：凭据废了，只能重新授权
     Expired { reason: String },
     /// 云端这条路走不通（没网、平台没有可查接口）：回退本机读取
@@ -47,9 +48,9 @@ pub fn probe_with(iid: &str, cred: &Credential, http: &dyn Http) -> CloudVerdict
 }
 
 /// 结论映射：独立成纯函数，测试不必真的发请求。
-fn verdict_of(result: Result<CreditSnapshot>) -> CloudVerdict {
+fn verdict_of(result: Result<(CreditSnapshot, Option<CredentialUpdate>)>) -> CloudVerdict {
     match result {
-        Ok(_) => CloudVerdict::Valid,
+        Ok((_, update)) => CloudVerdict::Valid { update },
         // 只有 AuthExpired 代表「平台说这凭据不行」；其余错误都是「这次问不出来」
         Err(e) if matches!(e.kind, ErrorKind::AuthExpired) => {
             CloudVerdict::Expired { reason: e.message }
@@ -64,17 +65,18 @@ fn run_credits(
     provider: &dyn Provider,
     cred: &Credential,
     http: &dyn Http,
-) -> Result<CreditSnapshot> {
+) -> Result<(CreditSnapshot, Option<CredentialUpdate>)> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| AppError::new(ErrorKind::Io, format!("建云端校验运行时失败：{e}")))?;
-    runtime.block_on(provider.credits(cred, http))
+    runtime.block_on(provider.credits_with_update(cred, http))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::accounts::credential::CredentialUpdate;
 
     fn snapshot() -> CreditSnapshot {
         CreditSnapshot {
@@ -89,7 +91,23 @@ mod tests {
 
     #[test]
     fn accepted_credential_is_valid() {
-        assert_eq!(verdict_of(Ok(snapshot())), CloudVerdict::Valid);
+        assert_eq!(
+            verdict_of(Ok((snapshot(), None))),
+            CloudVerdict::Valid { update: None }
+        );
+    }
+
+    /// 刷新接口换到的新令牌必须随「有效」结论一起交回，否则写库这一步就没数据可用。
+    #[test]
+    fn valid_carries_the_rotated_token() {
+        let update = CredentialUpdate {
+            token: "new".into(),
+            refresh_token: Some("rt2".into()),
+        };
+        match verdict_of(Ok((snapshot(), Some(update.clone())))) {
+            CloudVerdict::Valid { update: Some(got) } => assert_eq!(got, update),
+            other => panic!("应携带 update，实际 {other:?}"),
+        }
     }
 
     #[test]

@@ -5,6 +5,7 @@
 //! token 取 Cookie `_m_h5_tk` 的第一段。token 缺失/过期时网关会在 `set-cookie`
 //! 里下发新的，用它重签一次即可。
 
+use crate::app::cdp::BrowserMode;
 use crate::app::error::{AppError, ErrorKind, Result};
 use crate::app::net::{Http, HttpRequest};
 use crate::app::orders::adapters;
@@ -219,7 +220,7 @@ async fn mtop_page(
 
 pub async fn fetch(ctx: &FetchCtx, _request: &FetchRequest) -> Result<FetchOutcome> {
     // 宿主页预热：mtop 要新鲜的 cookie2/_tb_token_，纯接口调用不会续期
-    let mut session = CdpSession::open("taobao", "https://www.taobao.com", true).await?;
+    let mut session = CdpSession::open("taobao", "https://www.taobao.com", BrowserMode::Offscreen).await?;
     let result = run(ctx, &mut session).await;
     session.close().await;
     result

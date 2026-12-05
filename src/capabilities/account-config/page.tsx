@@ -1,6 +1,6 @@
 // 账号配置：按平台分卡片管理该平台自己的任务总闸、逐号开关与显示开关
 // → 定时任务（按类型各一条，含原内置任务）→ 运行参数（签到节奏、请求超时、
-// GET 重试、旅行记录条数与 CodeBuddy 客户端目录）。
+// GET 重试、旅行记录条数、技能刷新间隔与 CodeBuddy 客户端目录）。
 //
 // 页面名保持宽泛，后续新增配置项不必再改导航；参数卡片叫「运行参数」而不是「账号配置」，
 // 免得以后加东西时名字不够用。保存仍走 config_set（整份覆盖），
@@ -43,6 +43,7 @@ export default function AccountConfigPage() {
         checkin: draft.checkin,
         network: draft.network,
         codebuddy: draft.codebuddy,
+        hub: draft.hub,
         activity: { ...base.activity, travel_events_limit: draft.activity.travel_events_limit },
       };
       if ((await runCmd('config_set', { config: merged })) === undefined) return;
@@ -134,6 +135,21 @@ export default function AccountConfigPage() {
           />
           <span className="text-xs text-muted">每账号保留（10-500）</span>
         </label>
+        <label className="flex items-center gap-4 text-sm">
+          <span className="w-28 shrink-0 text-muted">技能刷新</span>
+          <Picker
+            label="技能刷新"
+            value={String(draft.hub.watch_interval_secs)}
+            onValueChange={(next) =>
+              patch({ hub: { ...draft.hub, watch_interval_secs: numOr(next, 3) } })
+            }
+            options={[0, 1, 2, 3, 5, 10, 30].map((secs) => ({
+              value: String(secs),
+              label: secs === 0 ? '仅启动时' : `${secs} 秒`,
+            }))}
+          />
+          <span className="text-xs text-muted">技能 / MCP 变更检测间隔</span>
+        </label>
       </div>
 
       {/* CodeBuddy 两个客户端的数据目录：改过安装/配置目录才需要填。 */}
@@ -174,6 +190,7 @@ export default function AccountConfigPage() {
             ['请求超时', '单次请求最多等多少秒。走代理或平台慢时调大，能少一些「超时」失败；调太小会把本来能成的请求判成失败。'],
             ['GET 重试', '只读请求（查积分/查状态）失败后再试几次。写动作不重试，避免重复提交。'],
             ['旅行记录条数', '每个账号保留多少条旅行/活动记录。只影响显示与本机存储，不影响平台数据。'],
+            ['技能刷新', '技能库、各平台技能目录与 MCP 配置的变更检测间隔：别的客户端写入或手工拷贝文件后，界面最多等这么久就会自动刷新。调小更及时、更费磁盘 IO；「仅启动时」= 只在启动后同步一次，之后不再检测。'],
             ['CodeBuddy IDE', 'IDE 的数据目录（缺省 %APPDATA%\\CodeBuddy CN）；改过安装目录才需要填，留空用缺省。'],
             ['插件（IDEA）', 'JetBrains 配置目录（缺省 %APPDATA%\\JetBrains）；改过 idea.config.path 才需要填，留空用缺省。'],
           ].map(([name, desc]) => (

@@ -444,7 +444,7 @@ fn import(
 
 /// 启动临时会话（有头窗口，用户在里面登录）。
 fn launch_browser(browser: &BrowserInfo, profile: &Path) -> Result<std::process::Child> {
-    cdp::launch_browser(&browser.id, profile, LOGIN_URL, false)
+    cdp::launch_browser(&browser.id, profile, LOGIN_URL, cdp::BrowserMode::Visible)
 }
 
 /// 临时 profile 目录：退出即删，绝不留登录残留。

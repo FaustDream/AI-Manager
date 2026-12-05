@@ -12,9 +12,11 @@
 //! 红线：不构造带签名的业务请求、不碰系统代理/证书、不读取用户密码；
 //! 登录始终由平台官方页面/官方接口完成。
 
+use crate::app::cdp::BrowserMode;
 use crate::app::events;
 use crate::app::log;
-use crate::app::orders::session::{has_any_cookie, CdpSession};
+use crate::app::net::{Http, HttpRequest, RealHttp};
+use crate::app::orders::session::{cookie_string, has_any_cookie, CdpSession};
 use crate::app::orders::store::{OrderStore, PlatformState};
 use crate::app::orders::types::LoginStatus;
 use crate::app::orders::{platform_name, session};
@@ -22,6 +24,7 @@ use crate::app::runtime;
 use crate::app::timeutil::now_ms;
 use crate::app::{config, error::{AppError, ErrorKind, Result}};
 use serde_json::Value;
+use std::collections::HashSet;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -83,6 +86,17 @@ pub fn status(platform: &str) -> LoginStatus {
         .and_then(|map| map.get(platform).cloned())
         .and_then(|active| active.status.lock().ok().map(|s| s.clone()))
         .unwrap_or_else(|| idle_status(platform))
+}
+
+/// 该平台是否有进行中的登录会话。
+///
+/// 登录与抓取共用同一个持久 profile：同时开两个浏览器会抢文件锁，
+/// 后启动的那个会直接退出，表现为「连不上调试端口」。
+pub fn is_active(platform: &str) -> bool {
+    active_map()
+        .lock()
+        .ok()
+        .is_some_and(|map| map.contains_key(platform))
 }
 
 /// 开始登录。已有进行中的会话时直接返回它（不重复开窗口）。
@@ -189,20 +203,95 @@ async fn run(active: Arc<ActiveLogin>, store: Arc<OrderStore>) {
 // 淘宝：native 二维码
 // ---------------------------------------------------------------------------
 
+const TAOBAO_QR_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
+
+/// 淘宝二维码接口走 Rust 直连：Reflow 用 Electron `net` 绑定 session 发请求，
+/// 页面内 fetch 会被 CORS 拦下（2026-12-04 用户实测取不到码）。
+async fn taobao_qr_http(http: &dyn Http, cookie: &str, url: &str) -> Result<(Value, Vec<String>)> {
+    let mut req = HttpRequest::get(url);
+    req.headers = vec![
+        ("user-agent".into(), TAOBAO_QR_UA.into()),
+        ("cookie".into(), cookie.to_string()),
+        (
+            "referer".into(),
+            "https://login.taobao.com/member/login.jhtml".into(),
+        ),
+        ("accept".into(), "application/json, text/plain, */*".into()),
+    ];
+    let resp = http.send(req).await?;
+    if resp.status != 200 {
+        return Err(AppError::new(
+            ErrorKind::Provider,
+            format!("淘宝二维码接口 HTTP {}", resp.status),
+        ));
+    }
+    let json = resp.json()?;
+    let set_cookie = resp
+        .headers_of("set-cookie")
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    Ok((json, set_cookie))
+}
+
+/// 同名新值顶掉旧值：分区里历史域会各写一份，全拼会让 Cookie 头超长被网关截断。
+fn merge_set_cookie(cookie: &str, lines: &[String]) -> String {
+    let mut fresh: Vec<String> = Vec::new();
+    let mut seen = HashSet::new();
+    for line in lines {
+        if let Some(pair) = line.split(';').next() {
+            let name = pair.split('=').next().unwrap_or("").trim();
+            if name.is_empty() || !seen.insert(name.to_string()) {
+                continue;
+            }
+            fresh.push(pair.trim().to_string());
+        }
+    }
+    let mut out = fresh;
+    for pair in cookie.split(';') {
+        let pair = pair.trim();
+        if pair.is_empty() {
+            continue;
+        }
+        if seen.contains(pair.split('=').next().unwrap_or("")) {
+            continue;
+        }
+        out.push(pair.to_string());
+    }
+    out.join("; ")
+}
+
+fn percent_encode(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
 async fn run_taobao(active: &Arc<ActiveLogin>) -> Result<String> {
     let settings = config::get().orders;
-    // 宿主页用登录页：二维码接口在 qrlogin.taobao.com，同主域下 CORS 才放行
-    let mut session = CdpSession::open(
-        "taobao",
-        "https://login.taobao.com/member/login.jhtml",
-        true,
-    )
-    .await?;
+    // 宿主只提供 Cookie 与扫码后的落地页；二维码走 Rust 直连，不弹网页
+    let mut session =
+        CdpSession::open("taobao", "https://www.taobao.com", BrowserMode::Offscreen).await?;
     let result = async {
-        session.wait_ready(Duration::from_secs(20)).await.ok();
-        let generated = session
-            .evaluate(TAOBAO_QR_GENERATE, Duration::from_secs(15))
+        let cookies = session
+            .cookies(&["https://www.taobao.com", "https://login.taobao.com"])
             .await?;
+        let mut cookie = cookie_string(&cookies, "taobao", &[]);
+        let http = RealHttp::new();
+        let ts = now_ms();
+        let generate_url = format!(
+            "https://qrlogin.taobao.com/qrcodelogin/generateQRCode4Login.do?from=tb&appkey=00000000&_ksTS={ts}_{}",
+            ts % 10000
+        );
+        let (generated, set_cookie) = taobao_qr_http(&http, &cookie, &generate_url).await?;
+        cookie = merge_set_cookie(&cookie, &set_cookie);
         let success = generated
             .get("success")
             .and_then(Value::as_bool)
@@ -234,9 +323,14 @@ async fn run_taobao(active: &Arc<ActiveLogin>) -> Result<String> {
         let mut last_state = "waiting";
         while now_ms() < deadline {
             check_cancel(active)?;
-            let checked = session
-                .evaluate(&taobao_check_script(&ticket), Duration::from_secs(15))
-                .await?;
+            let check_url = format!(
+                "https://qrlogin.taobao.com/qrcodelogin/qrcodeLoginCheck.do?lgToken={}&defaulturl={}&_ksTS={}_1",
+                percent_encode(&ticket),
+                percent_encode("https://www.taobao.com"),
+                now_ms()
+            );
+            let (checked, set_cookie) = taobao_qr_http(&http, &cookie, &check_url).await?;
+            cookie = merge_set_cookie(&cookie, &set_cookie);
             let code = checked.get("code").and_then(Value::as_str).unwrap_or("");
             match code {
                 "10001" => {
@@ -246,8 +340,16 @@ async fn run_taobao(active: &Arc<ActiveLogin>) -> Result<String> {
                     }
                 }
                 "10006" => {
-                    // 先清旧 unb：残留的失效凭据会让「跳转走完」这一步被误判成已登录，
-                    // 这次扫码就白扫了（Reflow 2026-11-11 实测抓取立刻 SESSION_EXPIRED）
+                    // Rust 侧会话 Cookie 先写回浏览器，跳转页才认这次扫码；
+                    // 旧 unb 必须剔除并删除，否则跳转会被误判「已登录」而不再落地新凭据
+                    let for_browser = cookie
+                        .split(';')
+                        .filter(|pair| !pair.trim().starts_with("unb="))
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    let _ = session
+                        .set_cookie_string(&for_browser, "https://www.taobao.com")
+                        .await;
                     let _ = session.delete_cookie("unb", ".taobao.com").await;
                     let redirect = checked
                         .get("url")
@@ -310,7 +412,7 @@ async fn run_taobao(active: &Arc<ActiveLogin>) -> Result<String> {
 }
 
 // ---------------------------------------------------------------------------
-// 闲鱼：有头小窗，用户直接扫
+// 闲鱼：跨域 iframe 里提取二维码，窗口默认不露面
 // ---------------------------------------------------------------------------
 
 async fn run_xianyu(active: &Arc<ActiveLogin>) -> Result<String> {
@@ -318,43 +420,75 @@ async fn run_xianyu(active: &Arc<ActiveLogin>) -> Result<String> {
     let mut session = CdpSession::open(
         "xianyu",
         "https://passport.goofish.com/mini_login.htm?lang=zh_cn&appName=xianyu&appEntrance=web&styleType=vertical",
-        false,
+        BrowserMode::Offscreen,
     )
     .await?;
-    set_status(
-        active,
-        "waiting",
-        "请在弹出的窗口里点「扫码登录」，再用闲鱼 App 扫码",
-        None,
-    );
-    let deadline = now_ms() + (settings.qr_ttl_secs as i64) * 1000;
-    loop {
-        if let Err(e) = check_cancel(active) {
-            session.close().await;
-            return Err(e);
-        }
-        let cookies = session
-            .cookies(&[
-                "https://www.goofish.com",
-                "https://passport.goofish.com",
-                "https://www.taobao.com",
-            ])
-            .await
-            .unwrap_or_default();
-        if has_any_cookie(&cookies, &[("unb", "goofish"), ("unb", "taobao")]) {
-            let nickname = nickname_from(&cookies, &["tracknick", "_nk_"]);
-            session.close().await;
-            return Ok(nickname);
-        }
-        if now_ms() >= deadline {
-            session.close().await;
-            return Err(AppError::new(
-                ErrorKind::Provider,
-                "登录超时，请重新发起登录",
-            ));
-        }
-        tokio::time::sleep(Duration::from_millis(settings.poll_interval_ms)).await;
+    set_status(active, "starting", "正在获取闲鱼登录二维码…", None);
+    session.wait_ready(Duration::from_secs(20)).await.ok();
+    // 旧 unb 是残留的用户标识，不是有效会话：只认它会「扫码还没完成就报成功」，
+    // 后续抓取必然 SESSION_EXPIRED。先清掉，强制等扫码写入的新凭据。
+    for name in ["unb", "cookie2", "_tb_token_", "sgcookie"] {
+        let _ = session.delete_cookie(name, ".goofish.com").await;
+        let _ = session.delete_cookie(name, ".taobao.com").await;
     }
+    // mini_login 在跨域 iframe 里，比主文档晚一点渲染
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    let result = async {
+        match extract_qr(&mut session).await? {
+            Some(qr) => set_status(active, "waiting", "请使用闲鱼 App 扫描二维码", Some(qr)),
+            None => {
+                let _ = session.show_window().await;
+                set_status(
+                    active,
+                    "waiting",
+                    "没能提取到二维码，请在弹出的闲鱼窗口里手动登录",
+                    None,
+                );
+            }
+        }
+        let deadline = now_ms() + (settings.qr_ttl_secs as i64) * 1000;
+        let mut failures = 0u32;
+        loop {
+            if let Err(e) = check_cancel(active) {
+                return Err(e);
+            }
+            let cookies = match session
+                .cookies(&[
+                    "https://www.goofish.com",
+                    "https://passport.goofish.com",
+                    "https://www.taobao.com",
+                ])
+                .await
+            {
+                Ok(cookies) => {
+                    failures = 0;
+                    cookies
+                }
+                Err(e) => {
+                    // 用户手动关掉登录窗口后连接会断开：连续失败就收尾，别把 active 占满整个有效期
+                    failures += 1;
+                    if failures >= 3 {
+                        return Err(e);
+                    }
+                    Vec::new()
+                }
+            };
+            if has_any_cookie(&cookies, &[("unb", "goofish"), ("unb", "taobao")]) {
+                return Ok(nickname_from(&cookies, &["tracknick", "_nk_"]));
+            }
+            if now_ms() >= deadline {
+                return Err(AppError::new(
+                    ErrorKind::Provider,
+                    "登录超时，请重新发起登录",
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(settings.poll_interval_ms)).await;
+        }
+    }
+    .await;
+    session.close().await;
+    result
 }
 
 // ---------------------------------------------------------------------------
@@ -364,15 +498,31 @@ async fn run_xianyu(active: &Arc<ActiveLogin>) -> Result<String> {
 async fn run_jd(active: &Arc<ActiveLogin>) -> Result<String> {
     let settings = config::get().orders;
     let mut session =
-        CdpSession::open("jd", "https://passport.jd.com/new/login.aspx", true).await?;
+        CdpSession::open("jd", "https://passport.jd.com/new/login.aspx", BrowserMode::Offscreen).await?;
     session.wait_ready(Duration::from_secs(20)).await.ok();
+    // 旧 thor/pin 是失效会话的残留：不清会「没扫码就报成功」，抓取再失败
+    for name in ["thor", "pin", "unick", "session"] {
+        let _ = session.delete_cookie(name, ".jd.com").await;
+    }
+    // 京东登录页默认可能停在账号密码页签：先切扫码视图再提取
+    let _ = session
+        .evaluate(SCRIPT_CLICK_QR_TAB, Duration::from_secs(8))
+        .await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
     let mut last_qr = String::new();
     let result = async {
         if let Some(qr) = extract_qr(&mut session).await? {
             last_qr = qr.clone();
             set_status(active, "waiting", "请使用京东 App 扫描二维码", Some(qr));
         } else {
-            set_status(active, "waiting", "请在窗口中完成京东登录", None);
+            // 提取不到码才把隐藏窗口搬回屏幕，让用户能手动完成
+            let _ = session.show_window().await;
+            set_status(
+                active,
+                "waiting",
+                "没能提取到二维码，请在弹出的京东窗口里手动登录",
+                None,
+            );
         }
         let deadline = now_ms() + (settings.qr_ttl_secs as i64) * 1000;
         let mut last_state = "waiting";
@@ -419,8 +569,10 @@ async fn run_jd(active: &Arc<ActiveLogin>) -> Result<String> {
 async fn run_pdd(active: &Arc<ActiveLogin>) -> Result<String> {
     let settings = config::get().orders;
     let mut session =
-        CdpSession::open("pdd", "https://mobile.yangkeduo.com/login.html", true).await?;
+        CdpSession::open("pdd", "https://mobile.yangkeduo.com/login.html", BrowserMode::Offscreen).await?;
     session.wait_ready(Duration::from_secs(20)).await.ok();
+    // 旧 token 是失效会话残留：不清会「没扫码就报成功」
+    let _ = session.delete_cookie("PDDAccessToken", ".yangkeduo.com").await;
     let result = async {
         // 默认可能停在短信页签；点「扫码登录」再提取
         for _ in 0..10 {
@@ -437,7 +589,15 @@ async fn run_pdd(active: &Arc<ActiveLogin>) -> Result<String> {
         }
         match extract_qr(&mut session).await? {
             Some(qr) => set_status(active, "waiting", "请使用拼多多 App 扫描二维码", Some(qr)),
-            None => set_status(active, "waiting", "请在窗口中完成拼多多登录", None),
+            None => {
+                let _ = session.show_window().await;
+                set_status(
+                    active,
+                    "waiting",
+                    "没能提取到二维码，请在弹出的拼多多窗口里手动登录",
+                    None,
+                );
+            }
         }
         let deadline = now_ms() + (settings.qr_ttl_secs as i64) * 1000;
         while now_ms() < deadline {
@@ -462,9 +622,60 @@ async fn run_pdd(active: &Arc<ActiveLogin>) -> Result<String> {
 // ---------------------------------------------------------------------------
 
 async fn extract_qr(session: &mut CdpSession) -> Result<Option<String>> {
-    let found = session
+    let mut found = session
         .evaluate(SCRIPT_FIND_QR, Duration::from_secs(10))
         .await?;
+    if found.is_null() {
+        // 闲鱼登录码在 passport.goofish.com 的跨域 iframe 里：
+        // 逐 frame 建 isolated world 执行同一段提取脚本（Reflow 的 WebFrameMain 等价做法）。
+        let frames = session.frame_ids().await.unwrap_or_default();
+        for frame_id in frames {
+            if let Ok(value) = session
+                .evaluate_in_frame(&frame_id, SCRIPT_FIND_QR, Duration::from_secs(8))
+                .await
+            {
+                if !value.is_null() {
+                    found = value;
+                    break;
+                }
+            }
+        }
+    }
+    if found.is_null() {
+        // 闲鱼 mini_login 默认停在短信页签：先切到「扫码登录」，再重新找一次
+        let _ = session
+            .evaluate(SCRIPT_CLICK_QR_TAB, Duration::from_secs(8))
+            .await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        found = session
+            .evaluate(SCRIPT_FIND_QR, Duration::from_secs(8))
+            .await?;
+        if found.is_null() {
+            let frames = session.frame_ids().await.unwrap_or_default();
+            for frame_id in frames {
+                if let Ok(value) = session
+                    .evaluate_in_frame(&frame_id, SCRIPT_FIND_QR, Duration::from_secs(6))
+                    .await
+                {
+                    if !value.is_null() {
+                        found = value;
+                        break;
+                    }
+                }
+            }
+        }
+        // 元素级提取仍失败（Reflow 也承认闲鱼码取不出来）：截 iframe 区域，
+        // 用户扫截图里的码。窗口保持隐藏，不打断用户。
+        if found.is_null() {
+            for (x, y, width, height) in session.qr_candidate_rects().await.unwrap_or_default() {
+                if let Ok(data_url) = session.screenshot(x, y, width, height).await {
+                    if data_url.len() > 1000 {
+                        return Ok(Some(format!("data:image/png;base64,{data_url}")));
+                    }
+                }
+            }
+        }
+    }
     if found.is_null() {
         return Ok(None);
     }
@@ -526,26 +737,6 @@ fn absolutize(url: &str) -> String {
 // 页面内脚本（自包含；不构造带签名的业务请求）
 // ---------------------------------------------------------------------------
 
-const TAOBAO_QR_GENERATE: &str = r#"(async () => {
-  const ts = Date.now();
-  const url = 'https://qrlogin.taobao.com/qrcodelogin/generateQRCode4Login.do?from=tb&appkey=00000000&_ksTS=' + ts + '_' + (ts % 10000);
-  const res = await fetch(url, { credentials: 'include' });
-  return await res.json();
-})()"#;
-
-fn taobao_check_script(ticket: &str) -> String {
-    let ticket = serde_json::to_string(ticket).unwrap_or_else(|_| "\"\"".into());
-    format!(
-        r#"(async () => {{
-  const lgToken = {ticket};
-  const defaulturl = encodeURIComponent('https://www.taobao.com');
-  const url = 'https://qrlogin.taobao.com/qrcodelogin/qrcodeLoginCheck.do?lgToken=' + encodeURIComponent(lgToken) + '&defaulturl=' + defaulturl + '&_ksTS=' + Date.now() + '_1';
-  const res = await fetch(url, {{ credentials: 'include' }});
-  return await res.json();
-}})()"#
-    )
-}
-
 /// 找最像二维码的元素。移植自 Reflow 的 `SCRIPT_FIND_QR`：
 /// canvas 直接转 dataURL；img 返回区域坐标，由 `Page.captureScreenshot` 截图
 /// （不重新请求图片 —— 京东的码与会话绑定，重取会拿到另一张）。
@@ -600,7 +791,7 @@ const SCRIPT_READ_LOGIN_STATE: &str = r#"(() => {
 const SCRIPT_CLICK_QR_TAB: &str = r#"(() => {
   const target = '扫码登录';
   const els = [...document.querySelectorAll('*')].filter(
-    (e) => e.children.length === 0 && (e.textContent || '').trim() === target
+    (e) => (e.textContent || '').trim() === target && e.children.length <= 2
   );
   if (!els.length) return false;
   els[0].click();

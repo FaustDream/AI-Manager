@@ -8,7 +8,6 @@ import { Info, SlidersHorizontal, Wrench, type LucideIcon } from 'lucide-react';
 import { capabilities } from '@/app/router';
 import { usePageToggles } from '@/lib/ui-state';
 
-import { navigate } from '@/lib/nav';
 import { fmtSize } from '@/lib/format';
 import { numOr } from '@/lib/num';
 import { Button } from '@/components/ui/button';
@@ -58,11 +57,6 @@ export default function SettingsPage() {
       )}
       {tab === 'maintenance' && (
         <>
-          <Section title="本地服务" note="常驻进程不占一级导航格子">
-            <Button variant="soft" size="sm" onClick={() => navigate('model-api')}>
-              打开接口反代
-            </Button>
-          </Section>
           <RuntimePane />
           <MaintenancePane />
         </>

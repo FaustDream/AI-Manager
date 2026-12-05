@@ -4,13 +4,17 @@
 //! 「刷新到了更新的凭据」和「没有取到更新的凭据」。**不再因为「还在有效期内」
 //! 就跳过**，因为平台侧的有效期可能已经被客户端续过，而本地库还停在扫描那一刻。
 //!
-//! 各家平台的 `refresh_token` 续期接口都没有公开协议，自己实现一套等于给自己埋雷
-//! （见 `refresh.rs` 顶部的结论）。所以能走的路只有两条：
+//! 除 ima 这种有实测 refresh 协议的平台外，各家 `refresh_token` 续期接口都没有公开
+//! 协议，自己实现一套等于给自己埋雷（见 `refresh.rs` 顶部的结论）。对这类平台能走的
+//! 路只有两条：
 //!
 //!   - **有本地登录态的平台**：客户端自己会把 token 续掉，重扫就能拿到新凭据；
 //!   - **没有可重扫入口的平台**（豆包这种 Cookie 型）：改问云端——拿保存的凭据
 //!     打一次只读接口，能通就是「已是最新」，401 就直接判定「要重新授权」，
 //!     不再是「这个平台刷新不了」的死胡同（见 `cloud.rs`）。
+//!
+//! ima 走第三条：`Provider::refreshes_credential()` 为真时，直接拿库里的凭据换新
+//! 令牌并写回，不重扫客户端（客户端没装也成立）。
 //!
 //! 判定不靠猜：**凭据真的变了才算刷新到新东西**（token / refresh_token / 到期时间
 //! 任一变化）。没变就是「已是最新」——此时有效期保持原值，不伪造更晚的时间。
@@ -109,13 +113,7 @@ struct Snapshot {
 }
 
 fn snapshot(db: &Db, iid: &str) -> Result<Snapshot> {
-    let bytes = repo::secret_of(db, iid)?.ok_or_else(|| {
-        AppError::new(
-            ErrorKind::AuthExpired,
-            "这个账号没有保存凭据，只能重新授权一次",
-        )
-    })?;
-    let cred = Credential::parse(&bytes)?;
+    let cred = load_cred(db, iid)?;
     // 先取 refresh / expires，再把 token move 出去：`refresh()` 借的是 cred
     let refresh = cred.refresh().to_string();
     let expires = cred.expires_ms();
@@ -124,6 +122,17 @@ fn snapshot(db: &Db, iid: &str) -> Result<Snapshot> {
         refresh,
         expires,
     })
+}
+
+/// 解出这个账号保存的凭据包。缺凭据按「只能重新授权」处理。
+fn load_cred(db: &Db, iid: &str) -> Result<Credential> {
+    let bytes = repo::secret_of(db, iid)?.ok_or_else(|| {
+        AppError::new(
+            ErrorKind::AuthExpired,
+            "这个账号没有保存凭据，只能重新授权一次",
+        )
+    })?;
+    Credential::parse(&bytes)
 }
 
 /// 用刷新后的凭据和刷新前的指纹比对，给出结论。
@@ -235,6 +244,7 @@ fn cloud_only_outcome(
     iid: &str,
     provider: &dyn providers::Provider,
     expires: Option<i64>,
+    probe: &dyn Fn(&str, &Credential) -> CloudVerdict,
 ) -> RefreshCredentialOutcome {
     let parsed = repo::secret_of(db, iid)
         .ok()
@@ -247,8 +257,32 @@ fn cloud_only_outcome(
             expires,
         );
     };
-    match cloud::probe(iid, &cred) {
-        CloudVerdict::Valid => {
+    match probe(iid, &cred) {
+        CloudVerdict::Valid { update } => {
+            // 有更新说明这个平台其实能换令牌（虽然它不可重扫）：落库并如实报告，
+            // 没有更新就只是「云端确认有效」，有效期保持原值。
+            if let Some(update) = update {
+                let mut next = cred.clone();
+                next.apply_update(&update);
+                match next
+                    .to_bytes()
+                    .and_then(|bytes| repo::set_secret(db, iid, &bytes, next.expires_ms()))
+                {
+                    Ok(()) => {
+                        let _ = repo::clear_health_fail(db, iid);
+                        return RefreshCredentialOutcome::new(
+                            RefreshCredentialState::Refreshed,
+                            format!("已用 {} 保存的凭据换到新的访问令牌并写回", provider.label()),
+                            next.expires_ms(),
+                        );
+                    }
+                    Err(e) => crate::app::log::log(
+                        crate::app::log::Level::Warn,
+                        "accounts",
+                        format!("写回新令牌失败：{}", e.message),
+                    ),
+                }
+            }
             if let Err(e) = repo::clear_health_fail(db, iid) {
                 crate::app::log::log(
                     crate::app::log::Level::Warn,
@@ -286,6 +320,15 @@ fn cloud_only_outcome(
 
 /// 刷新一个账号的凭据。会读客户端文件并解密凭据，调用方负责放到阻塞线程里。
 pub fn refresh_credential(db: &Db, iid: &str) -> Result<RefreshCredentialOutcome> {
+    refresh_credential_with(db, iid, &cloud::probe)
+}
+
+/// 同 `refresh_credential`，但允许注入云端探测入口（测试用，不联网）。
+fn refresh_credential_with(
+    db: &Db,
+    iid: &str,
+    probe: &dyn Fn(&str, &Credential) -> CloudVerdict,
+) -> Result<RefreshCredentialOutcome> {
     let before = snapshot(db, iid)?;
     let Some(provider) = providers::for_iid(iid) else {
         return Ok(RefreshCredentialOutcome::new(
@@ -295,6 +338,11 @@ pub fn refresh_credential(db: &Db, iid: &str) -> Result<RefreshCredentialOutcome
             before.expires,
         ));
     };
+    // 保存的凭据自己就能换新令牌（ima）：直接拿库里的凭据问平台并写回，
+    // 不重扫客户端——客户端没装/没开时这条路照样成立。
+    if provider.refreshes_credential() {
+        return refresh_via_probe(db, iid, probe, before.expires);
+    }
     // 「平台压根没有可重扫的入口」和「客户端里就是最新的一份」必须分开说：
     // 前者再点多少次都不会变，后者说明客户端已经续过了。
     if !provider.scannable() {
@@ -303,11 +351,55 @@ pub fn refresh_credential(db: &Db, iid: &str) -> Result<RefreshCredentialOutcome
             iid,
             provider.as_ref(),
             before.expires,
+            probe,
         ));
     }
     let client_key = providers::client_key_of(iid).to_string();
     let report = scan::scan_platform(db, &client_key)?;
     judge(db, iid, &before, report.errors.first().map(String::as_str))
+}
+
+/// 用保存的凭据问一次云端并把新令牌写回。ima 这类「凭据自换令牌」平台走这条。
+fn refresh_via_probe(
+    db: &Db,
+    iid: &str,
+    probe: &dyn Fn(&str, &Credential) -> CloudVerdict,
+    expires: Option<i64>,
+) -> Result<RefreshCredentialOutcome> {
+    let cred = load_cred(db, iid)?;
+    match probe(iid, &cred) {
+        CloudVerdict::Valid { update: Some(update) } => {
+            let mut next = cred.clone();
+            next.apply_update(&update);
+            repo::set_secret(db, iid, &next.to_bytes()?, next.expires_ms())?;
+            // 换到新令牌 = 旧的失败标记作废，否则界面会一直挂着「最近一次查询失败」
+            let _ = repo::clear_health_fail(db, iid);
+            Ok(RefreshCredentialOutcome::new(
+                RefreshCredentialState::Refreshed,
+                "已用 refresh token 换到新的访问令牌并写回".into(),
+                next.expires_ms(),
+            ))
+        }
+        CloudVerdict::Valid { update: None } => Ok(RefreshCredentialOutcome::new(
+            RefreshCredentialState::UpToDate,
+            "云端确认凭据仍有效，但没有换到更新的令牌，有效期保持原值".into(),
+            expires,
+        )),
+        CloudVerdict::Expired { reason } => {
+            let _ = repo::note_health_fail(db, iid, "auth_expired", now_ms());
+            Ok(RefreshCredentialOutcome::new(
+                RefreshCredentialState::NeedReauth,
+                format!("刷新服务已拒绝这份凭据（{reason}），需要重新授权一次"),
+                expires,
+            ))
+        }
+        // 没连上刷新服务不是凭据的错：保持原样，下次再试
+        CloudVerdict::Unavailable { reason } => Ok(RefreshCredentialOutcome::new(
+            RefreshCredentialState::UpToDate,
+            format!("这次没连上刷新服务（{reason}），凭据保持原样"),
+            expires,
+        )),
+    }
 }
 
 /// 批量刷新。**按平台分组，每个平台只重扫一次**——逐个账号扫会把同一家客户端
@@ -319,11 +411,17 @@ pub fn refresh_credentials(db: &Db, iids: &[String]) -> Result<RefreshCredential
         ..Default::default()
     };
 
-    // 1) 刷新前快照，同时按客户端平台键分组
+    // 1) 刷新前快照，同时按客户端平台键分组；
+    //    「凭据自换令牌」的平台（ima）单独挑出来，逐个走云端，不进扫描分组。
     let mut groups: BTreeMap<String, Vec<(String, Snapshot)>> = BTreeMap::new();
+    let mut probe_accounts: Vec<String> = Vec::new();
     for iid in iids {
-        if providers::for_iid(iid).is_none() {
+        let Some(provider) = providers::for_iid(iid) else {
             report.unsupported += 1;
+            continue;
+        };
+        if provider.refreshes_credential() {
+            probe_accounts.push(iid.clone());
             continue;
         }
         match snapshot(db, iid) {
@@ -340,7 +438,23 @@ pub fn refresh_credentials(db: &Db, iids: &[String]) -> Result<RefreshCredential
         }
     }
 
-    // 2) 每个平台扫一次，再逐个比对
+    // 2a) 自换令牌的平台：逐个问云端并写回，不重扫客户端。
+    for iid in probe_accounts {
+        match refresh_credential_with(db, &iid, &cloud::probe) {
+            Ok(out) => match out.state {
+                RefreshCredentialState::Refreshed => report.refreshed += 1,
+                RefreshCredentialState::UpToDate => report.up_to_date += 1,
+                RefreshCredentialState::NeedReauth => report.need_reauth += 1,
+                RefreshCredentialState::Unsupported => report.unsupported += 1,
+            },
+            Err(e) => {
+                report.failed += 1;
+                report.errors.push(format!("{iid}：{}", e.message));
+            }
+        }
+    }
+
+    // 2b) 其余平台：每个平台扫一次，再逐个比对
     for (client_key, items) in groups {
         let scan_error = match scan::scan_platform(db, &client_key) {
             Ok(r) => r.errors.first().cloned(),
@@ -369,7 +483,7 @@ pub fn refresh_credentials(db: &Db, iids: &[String]) -> Result<RefreshCredential
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::accounts::credential::iso_from_ms;
+    use crate::app::accounts::credential::{iso_from_ms, CredentialUpdate};
     use crate::app::accounts::AccountIdentity;
 
     fn setup() -> (tempfile::TempDir, Db) {
@@ -573,5 +687,60 @@ mod tests {
         assert_eq!(report.failed, 1);
         assert_eq!(report.up_to_date, 1);
         assert_eq!(report.errors.len(), 1);
+    }
+
+    /// ima 这类「凭据自换令牌」平台：不重扫客户端，直接拿库里的凭据换新令牌并写回。
+    #[test]
+    fn self_refreshing_platform_writes_back_the_new_token() {
+        let (_dir, db) = setup();
+        seed(&db, "ima:a");
+        save(&db, "ima:a", &cred("old-tk", ""));
+
+        let out = refresh_credential_with(&db, "ima:a", &|_, _| CloudVerdict::Valid {
+            update: Some(CredentialUpdate {
+                token: "new-tk".into(),
+                refresh_token: Some("rt2".into()),
+            }),
+        })
+        .unwrap();
+
+        assert_eq!(out.state, RefreshCredentialState::Refreshed, "{}", out.message);
+        let saved = load_cred(&db, "ima:a").unwrap();
+        assert_eq!(saved.token, "new-tk");
+        assert_eq!(saved.refresh(), "rt2");
+    }
+
+    /// 刷新服务拒绝 → 必须明确要求重新授权，并落下失败标记。
+    #[test]
+    fn self_refreshing_platform_expired_needs_reauth() {
+        let (_dir, db) = setup();
+        seed(&db, "ima:a");
+        save(&db, "ima:a", &cred("old-tk", ""));
+
+        let out = refresh_credential_with(&db, "ima:a", &|_, _| CloudVerdict::Expired {
+            reason: "401".into(),
+        })
+        .unwrap();
+
+        assert_eq!(out.state, RefreshCredentialState::NeedReauth);
+        let row = repo::list(&db).unwrap().remove(0);
+        assert_eq!(row.last_fail_kind.as_deref(), Some("auth_expired"));
+    }
+
+    /// 没连上刷新服务不是凭据的错：结论是「已是最新」，凭据保持原样。
+    #[test]
+    fn self_refreshing_platform_unavailable_keeps_the_credential() {
+        let (_dir, db) = setup();
+        seed(&db, "ima:a");
+        save(&db, "ima:a", &cred("old-tk", ""));
+
+        let out = refresh_credential_with(&db, "ima:a", &|_, _| CloudVerdict::Unavailable {
+            reason: "断网".into(),
+        })
+        .unwrap();
+
+        assert_eq!(out.state, RefreshCredentialState::UpToDate, "{}", out.message);
+        let saved = load_cred(&db, "ima:a").unwrap();
+        assert_eq!(saved.token, "old-tk", "没连上不能改凭据");
     }
 }

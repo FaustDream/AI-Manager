@@ -60,9 +60,9 @@ fn main() {
         catalog.clone(),
         state.sessions.clone(),
     );
-    background::spawn_hub_auto_sync(db.clone(), hub);
+    // 技能 / MCP 实时同步：文件一变就推事件刷新界面，库变了再按开关自动分发
+    background::spawn_hub_watch(db.clone(), hub);
     background::spawn_source_bridges();
-    background::spawn_model_api(db);
     background::spawn_catalog_hot_sync(catalog.clone());
     background::spawn_catalog_dedupe_backfill(catalog);
 

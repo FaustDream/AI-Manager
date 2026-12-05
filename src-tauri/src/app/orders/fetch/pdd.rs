@@ -6,6 +6,7 @@
 //! - 用对游标后不需要 `anti_content`，纯 Cookie 直连可翻全量；
 //! - `anti_content` 通道保留为风控兜底（每页 10 条）。
 
+use crate::app::cdp::BrowserMode;
 use crate::app::error::{AppError, ErrorKind, Result};
 use crate::app::net::{Http, HttpRequest};
 use crate::app::orders::adapters;
@@ -39,7 +40,7 @@ fn request_headers(cookie: &str, token: &str) -> Vec<(String, String)> {
 }
 
 pub async fn fetch(ctx: &FetchCtx, _request: &FetchRequest) -> Result<FetchOutcome> {
-    let mut session = CdpSession::open("pdd", PDD_HOME_URL, true).await?;
+    let mut session = CdpSession::open("pdd", PDD_HOME_URL, BrowserMode::Offscreen).await?;
     let result = run(ctx, &mut session).await;
     session.close().await;
     result
@@ -220,7 +221,7 @@ async fn fetch_with_ac(
 
 /// 打开订单页让拼多多自己发一次订单请求，截获 `anti_content`。
 async fn capture_anti_content() -> Result<Option<String>> {
-    let mut session = CdpSession::open("pdd", PDD_HOME_URL, true).await?;
+    let mut session = CdpSession::open("pdd", PDD_HOME_URL, BrowserMode::Offscreen).await?;
     session.add_init_script(PDD_HOOK).await.ok();
     session.navigate(PDD_HOME_URL).await.ok();
     session.wait_ready(Duration::from_secs(20)).await.ok();

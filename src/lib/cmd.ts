@@ -57,16 +57,14 @@ import type {
   LogContext,
   LogSpan,
   LoginStart,
-  ModelApiInfo,
-  ModelApiProbe,
-  ModelApiStats,
-  ModelEntry,
   Page,
   Preview,
   PurgeReport,
   RefreshReport,
   RefreshCredentialOutcome,
   RefreshCredentialsReport,
+  RotationPreview,
+  RotationReport,
   RestoreOutcome,
   RewardCredits,
   RecentClaim,
@@ -88,7 +86,6 @@ import type {
   StoredBoard,
   TaskBoard,
   EffectiveTask,
-  UpdateTokenOutcome,
   ModelFreeQuota,
   Order,
   PlatformInfo,
@@ -128,6 +125,14 @@ export interface CmdArgs {
   account_refresh_all: void;
   account_refresh_credential: { iid: string };
   account_refresh_credentials: { iids?: string[] | null };
+  account_rotation_preview: void;
+  account_rotation_run: {
+    iids?: string[] | null;
+    settle_secs?: number | null;
+    gap_secs?: number | null;
+    restore?: boolean | null;
+  };
+  account_rotation_status: void;
   account_token_expiry: { iid: string };
   account_task_flags: { iid: string };
   account_task_flags_set: { iid: string; flags: Record<string, boolean> };
@@ -138,7 +143,6 @@ export interface CmdArgs {
   account_task_board: void;
   account_task_board_set: { board: StoredBoard };
   account_task_board_reset: void;
-  account_update_token: { iid: string; token: string; expires_at?: number | null };
   account_switch: { iid: string };
   account_switch_codebuddy: { iid: string; target: 'software' | 'idea' };
   account_codebuddy_targets: void;
@@ -151,15 +155,6 @@ export interface CmdArgs {
   account_open_client: { platform: string };
   open_external: { url: string };
   open_private_browser: { url: string };
-  model_api_info: void;
-  model_api_start: void;
-  model_api_stop: void;
-  model_api_restart: void;
-  model_api_stats: void;
-  model_api_probe: void;
-  model_api_models: void;
-  model_api_set_port: { port: number };
-  model_api_regenerate_key: void;
   app_show_window: void;
   hub_snapshot: void;
   hub_skill_import_many: { target: string; names: string[] };
@@ -333,6 +328,10 @@ export interface CmdReturn {
   account_refresh_all: RefreshReport;
   account_refresh_credential: RefreshCredentialOutcome;
   account_refresh_credentials: RefreshCredentialsReport;
+  account_rotation_preview: RotationPreview;
+  account_rotation_run: RotationReport;
+  // 后端未为状态单独生成类型，按契约内联
+  account_rotation_status: { running: boolean; last: RotationReport | null };
   account_token_expiry: number | null;
   account_task_flags: Record<string, boolean>;
   account_task_flags_set: void;
@@ -343,7 +342,6 @@ export interface CmdReturn {
   account_task_board: TaskBoard;
   account_task_board_set: TaskBoard;
   account_task_board_reset: TaskBoard;
-  account_update_token: UpdateTokenOutcome;
   account_switch: SwitchResult;
   account_switch_codebuddy: SwitchResult;
   account_codebuddy_targets: CodebuddyTargetStatus[];
@@ -356,15 +354,6 @@ export interface CmdReturn {
   account_open_client: boolean;
   open_external: void;
   open_private_browser: string;
-  model_api_info: ModelApiInfo;
-  model_api_start: ModelApiInfo;
-  model_api_stop: ModelApiInfo;
-  model_api_restart: ModelApiInfo;
-  model_api_stats: ModelApiStats;
-  model_api_probe: ModelApiProbe;
-  model_api_models: ModelEntry[];
-  model_api_set_port: ModelApiInfo;
-  model_api_regenerate_key: ModelApiInfo;
   app_show_window: void;
   hub_snapshot: HubSnapshot;
   hub_skill_import_many: ImportReport;
@@ -569,6 +558,9 @@ const CMD_LABELS: Record<string, string> = {
   account_refresh_all: '刷新账号状态',
   account_refresh_credential: '刷新凭据',
   account_refresh_credentials: '批量刷新凭据',
+  account_rotation_preview: '预览凭据轮换',
+  account_rotation_run: '批量轮换凭据',
+  account_rotation_status: '读取轮换状态',
   account_token_expiry: '读取 Token 有效期',
   account_task_flags: '读取账号任务开关',
   account_task_flags_set: '保存账号任务开关',
@@ -579,7 +571,6 @@ const CMD_LABELS: Record<string, string> = {
   account_task_board: '读取平台任务开关',
   account_task_board_set: '保存平台任务开关',
   account_task_board_reset: '恢复默认任务开关',
-  account_update_token: '更新账号 Token',
   account_switch: '切换登录',
   account_switch_codebuddy: '切换 CodeBuddy 登录',
   account_codebuddy_targets: '读取 CodeBuddy 登录状态',
@@ -591,15 +582,6 @@ const CMD_LABELS: Record<string, string> = {
   account_open_client: '打开客户端',
   open_external: '打开外部链接',
   open_private_browser: '打开登录页（无痕）',
-  model_api_info: '读取模型接口状态',
-  model_api_start: '启动模型接口',
-  model_api_stop: '停止模型接口',
-  model_api_restart: '重启模型接口',
-  model_api_stats: '读取接口运行统计',
-  model_api_probe: '接口自检',
-  model_api_models: '获取豆包模型列表',
-  model_api_set_port: '修改模型接口端口',
-  model_api_regenerate_key: '重新生成模型接口 Key',
   hub_snapshot: '读取技能与 MCP',
   hub_skill_import: '导入技能',
   hub_skill_import_many: '批量导入技能',
@@ -772,7 +754,6 @@ const KEY_ACTIONS = new Set<string>([
   'hub_mcp_delete',
   'hub_mcp_claim',
   'settings_set',
-  'model_api_regenerate_key',
   'dida_token_set',
   'dida_token_clear',
   'dida_task_create',
@@ -789,11 +770,6 @@ const KEY_ACTIONS = new Set<string>([
   'catalog_refresh',
   'catalog_source_set',
   'catalog_retry',
-  'model_api_set_port',
-  'model_api_start',
-  'model_api_stop',
-  'model_api_restart',
-  'model_api_probe',
   'log_level',
   'log_export',
   'log_clear',

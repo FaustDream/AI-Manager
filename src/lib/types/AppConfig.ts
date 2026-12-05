@@ -4,6 +4,7 @@ import type { ActivityConfig } from "./ActivityConfig";
 import type { CatalogConfig } from "./CatalogConfig";
 import type { CheckinConfig } from "./CheckinConfig";
 import type { CodebuddyConfig } from "./CodebuddyConfig";
+import type { HubConfig } from "./HubConfig";
 import type { NetworkConfig } from "./NetworkConfig";
 import type { OrdersConfig } from "./OrdersConfig";
 import type { ScheduleConfig } from "./ScheduleConfig";
@@ -11,6 +12,10 @@ import type { SessionsConfig } from "./SessionsConfig";
 import type { WindowConfig } from "./WindowConfig";
 
 export type AppConfig = { checkin: CheckinConfig, network: NetworkConfig, catalog: CatalogConfig, sessions: SessionsConfig, schedule: ScheduleConfig, activity: ActivityConfig, accounts: AccountsConfig, codebuddy: CodebuddyConfig, 
+/**
+ * 技能 / MCP 变更检测
+ */
+hub: HubConfig, 
 /**
  * 订单归集：抓取节奏与登录参数
  */

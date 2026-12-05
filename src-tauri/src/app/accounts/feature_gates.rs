@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 const KV_KEY: &str = "account_feature_gates";
 
 /// 功能键：与账号中心的动作一一对应，不复用能力表列名（能力表回答「能不能」，这里回答「让不让」）。
-pub const FEATURES: [&str; 4] = ["token", "renew", "reauth", "claim"];
+pub const FEATURES: [&str; 3] = ["renew", "reauth", "claim"];
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(export, export_to = "../../src/lib/types/"))]
@@ -105,20 +105,20 @@ mod tests {
     fn missing_entries_default_to_on() {
         let (_dir, db) = db();
         let gates = view(&db).unwrap();
-        assert!(platform_on(&gates, "workbuddy", "token"));
+        assert!(platform_on(&gates, "workbuddy", "renew"));
         assert!(account_on(&gates, "workbuddy:a", "claim"));
     }
 
     #[test]
     fn platform_gate_and_account_gate_are_independent() {
         let (_dir, db) = db();
-        set_platform(&db, "workbuddy", "token", false).unwrap();
-        set_account(&db, "workbuddy:a", "token", false).unwrap();
+        set_platform(&db, "workbuddy", "renew", false).unwrap();
+        set_account(&db, "workbuddy:a", "renew", false).unwrap();
         let gates = view(&db).unwrap();
-        assert!(!platform_on(&gates, "workbuddy", "token"));
-        assert!(platform_on(&gates, "zcode", "token"));
-        assert!(!account_on(&gates, "workbuddy:a", "token"));
-        assert!(account_on(&gates, "workbuddy:b", "token"));
+        assert!(!platform_on(&gates, "workbuddy", "renew"));
+        assert!(platform_on(&gates, "zcode", "renew"));
+        assert!(!account_on(&gates, "workbuddy:a", "renew"));
+        assert!(account_on(&gates, "workbuddy:b", "renew"));
     }
 
     #[test]
@@ -130,6 +130,6 @@ mod tests {
             assert!(!account_on(&gates, "workbuddy:a", feature));
             assert!(account_on(&gates, "workbuddy:b", feature));
         }
-        assert!(platform_on(&gates, "workbuddy", "token"));
+        assert!(platform_on(&gates, "workbuddy", "renew"));
     }
 }

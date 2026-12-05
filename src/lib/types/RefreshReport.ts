@@ -42,6 +42,10 @@ current: number,
  */
 cloud_ok: number, 
 /**
+ * 本轮用保存的凭据换到并写回新令牌的账号数
+ */
+rotated: number, 
+/**
  * 云端明确判定凭据失效（401/403）：只能重新授权
  */
 cloud_expired: number, 

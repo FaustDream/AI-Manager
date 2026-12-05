@@ -25,7 +25,6 @@ pub mod health;
 pub mod hub;
 pub mod log;
 pub mod maintenance;
-pub mod model_api;
 pub mod model_quota;
 pub mod net;
 pub mod orders;

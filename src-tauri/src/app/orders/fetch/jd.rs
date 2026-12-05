@@ -4,6 +4,7 @@
 //! （`window.PSign.sign`），逆向成本高且随版本变化。所以签名交给页面算：
 //! 宿主页加载订单中心，之后每页只是一次页面内 `fetch`。
 
+use crate::app::cdp::BrowserMode;
 use crate::app::error::{AppError, ErrorKind, Result};
 use crate::app::orders::adapters;
 use crate::app::orders::fetch::{FetchCtx, FetchOutcome, FetchProgress};
@@ -123,7 +124,7 @@ fn classify(body: &Value, pages_so_far: u64, raw: &str) -> JdVerdict {
 }
 
 pub async fn fetch(ctx: &FetchCtx, request: &FetchRequest) -> Result<FetchOutcome> {
-    let mut session = CdpSession::open("jd", JD_ORDER_CENTER_URL, true).await?;
+    let mut session = CdpSession::open("jd", JD_ORDER_CENTER_URL, BrowserMode::Offscreen).await?;
     let result = run(ctx, request, &mut session).await;
     session.close().await;
     result

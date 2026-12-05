@@ -349,9 +349,31 @@ impl Service {
     /// 平台若在这一发里**顺带**给出了签到结论（`CreditSnapshot::checked_in`），
     /// 一并落到本地去重表——不多打任何接口。接口分离的平台留 `None`，行为不变。
     pub async fn credits(&self, iid: &str) -> Result<CreditSnapshot> {
+        self.credits_with_rescan(iid, false).await
+    }
+
+    /// 手动刷新允许「客户端已续过票据 → 重扫一次再试」；定时轮询不重扫，
+    /// 后台不替用户改写账号库（与「启动扫描客户端」开关同一口径）。
+    async fn credits_with_rescan(&self, iid: &str, allow_rescan: bool) -> Result<CreditSnapshot> {
         let (_, cred) = self.load(iid).await?;
         let provider = Self::provider_of(iid)?;
-        let snapshot = provider.credits(&cred, self.http.as_ref()).await?;
+        let snapshot = match provider.credits(&cred, self.http.as_ref()).await {
+            Ok(snapshot) => snapshot,
+            Err(e) if allow_rescan
+                && matches!(e.kind, ErrorKind::AuthExpired)
+                && provider.scannable() =>
+            {
+                let db = self.db.clone();
+                let key = crate::app::providers::client_key_of(iid).to_string();
+                crate::app::runtime::blocking(move || {
+                    crate::app::accounts::scan::scan_platform(&db, &key)
+                })
+                .await??;
+                let (_, fresh) = self.load(iid).await?;
+                provider.credits(&fresh, self.http.as_ref()).await?
+            }
+            Err(e) => return Err(e),
+        };
         if let Some(balance) = snapshot.balance {
             self.note_balance(iid, balance).await;
         }
@@ -401,6 +423,7 @@ impl Service {
         }
         progress::start("checkin_refresh", &batch_id, total);
 
+        let allow_rescan = trigger != "schedule";
         let semaphore = Arc::new(Semaphore::new(max_concurrent));
         let mut tasks = tokio::task::JoinSet::new();
         for (index, iid) in wanted.iter().enumerate() {
@@ -417,7 +440,7 @@ impl Service {
                 let _permit = permit.acquire_owned().await.ok();
                 let account_started = std::time::Instant::now();
                 // ① 积分（ima 这类平台的签到结论也在这一发里落地）
-                let snapshot = match service.refresh_snapshot(&iid).await {
+                let snapshot = match service.refresh_snapshot(&iid, allow_rescan).await {
                     Ok(snapshot) => {
                         service.health_ok(&iid).await;
                         snapshot
@@ -544,6 +567,7 @@ impl Service {
             progress::start("checkin_credits", &batch_id, total);
         }
 
+        let allow_rescan = trigger != "schedule";
         let semaphore = Arc::new(Semaphore::new(3));
         let mut tasks = tokio::task::JoinSet::new();
         for iid in iids {
@@ -555,7 +579,7 @@ impl Service {
             tasks.spawn(async move {
                 let _permit = permit.acquire_owned().await.ok();
                 let account_started = std::time::Instant::now();
-                let snapshot = match service.refresh_snapshot(&iid).await {
+                let snapshot = match service.refresh_snapshot(&iid, allow_rescan).await {
                     Ok(snapshot) => {
                         service.health_ok(&iid).await;
                         snapshot
@@ -706,8 +730,8 @@ impl Service {
     /// 现在按平台隔离：接口分离的平台（Trae / Qoder / WorkBuddy）签到结论只由本地
     /// `daily_marks` 与真实签到回答；而像 ima 这样算力与签到本来就由同一发活动面板
     /// 回答的平台，结论顺带带回来（`CreditSnapshot::checked_in`），零新增请求。
-    async fn refresh_snapshot(&self, iid: &str) -> Result<CreditSnapshot> {
-        self.credits(iid).await
+    async fn refresh_snapshot(&self, iid: &str, allow_rescan: bool) -> Result<CreditSnapshot> {
+        self.credits_with_rescan(iid, allow_rescan).await
     }
 
     /// 定时积分刷新：全部有凭据的账号刷一遍余额。返回 (总数, 失败数)。

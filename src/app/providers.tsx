@@ -15,7 +15,7 @@ const queryClient = new QueryClient({
 });
 
 /** 事件桥：后端推 log:line / session:scan / checkin:round / credits:round /
- *  claim:recorded / activity:round / zcode:claim / account:login，
+ *  claim:recorded / activity:round / zcode:claim / account:login / hub:changed，
  *  前端在这里统一接住，按能力失效对应查询——页面不用自己 listen。 */
 function EventBridges() {
   const qc = useQueryClient();
@@ -109,6 +109,11 @@ function EventBridges() {
       }),
       listen<LogLine>('log:line', (e) => {
         qc.setQueryData<LogLine[]>(['log-live'], (old) => [...(old ?? []).slice(-299), e.payload]);
+      }),
+      // 技能库 / 平台技能目录 / MCP 配置被改动（应用内动作、别的客户端或手工拷贝）：
+      // 后端轮询到变化就推一条，这里重取快照——不必重启，也不用用户点刷新
+      listen<unknown>('hub:changed', () => {
+        qc.invalidateQueries({ queryKey: ['hub'] });
       }),
     ];
     // 启动就把唯一一个「重」查询预热掉：技能库要遍历各软件的技能目录（实测 ~0.85s），

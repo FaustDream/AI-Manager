@@ -11,6 +11,34 @@ use crate::app::error::{AppError, ErrorKind, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+/// 刷新接口换回来的新令牌。
+///
+/// `refresh_token` 用 `Option` 而不是空串表达「平台没下发」：轮换（rotation）型
+/// 客户端只在真的换发了新 refresh token 时才给，缺字段时必须保留旧值，否则下一次
+/// 刷新就会拿一个被平台作废的 refresh token 去换。
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct CredentialUpdate {
+    pub token: String,
+    pub refresh_token: Option<String>,
+}
+
+impl std::fmt::Debug for CredentialUpdate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // 与 Credential 同一口径：派生 Debug 会让 {:?}（含 unwrap_err 的 panic 消息）
+        // 带出明文令牌，这里只暴露长度
+        f.debug_struct("CredentialUpdate")
+            .field("token", &format!("[redacted:{}]", self.token.len()))
+            .field(
+                "refresh_token",
+                &self
+                    .refresh_token
+                    .as_ref()
+                    .map(|t| format!("[redacted:{}]", t.len())),
+            )
+            .finish()
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Credential {
     #[serde(default)]
@@ -88,6 +116,22 @@ impl Credential {
 
     pub fn put(&mut self, key: &str, value: impl Into<Value>) {
         self.meta.insert(key.to_string(), value.into());
+    }
+
+    /// 把刷新接口换回的新令牌合并进凭据包。
+    ///
+    /// 空 token / 缺省（或空）refresh_token 一律视为「平台没给新值」，保持旧字段——
+    /// 这是 rotation 客户端合并新令牌的标准写法：拿不到就当没发生，绝不把旧值抹成空。
+    pub fn apply_update(&mut self, update: &CredentialUpdate) {
+        if !update.token.is_empty() {
+            self.token = update.token.clone();
+        }
+        if let Some(refresh_token) = update.refresh_token.as_deref() {
+            let refresh_token = refresh_token.trim();
+            if !refresh_token.is_empty() {
+                self.refresh_token = refresh_token.to_string();
+            }
+        }
     }
 }
 
@@ -185,5 +229,62 @@ mod tests {
 
         cred.put("ua", json!("  "));
         assert_eq!(cred.user_agent("const"), "const", "空白 ua 视为未保存");
+    }
+
+    fn base_cred() -> Credential {
+        Credential {
+            token: "old".into(),
+            refresh_token: "rt-old".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn empty_update_keeps_every_field() {
+        let mut cred = base_cred();
+        cred.apply_update(&CredentialUpdate::default());
+        assert_eq!(cred.token, "old");
+        assert_eq!(cred.refresh_token, "rt-old");
+    }
+
+    #[test]
+    fn update_replaces_token_and_refresh_token() {
+        let mut cred = base_cred();
+        cred.apply_update(&CredentialUpdate {
+            token: "new".into(),
+            refresh_token: Some("rt-new".into()),
+        });
+        assert_eq!(cred.token, "new");
+        assert_eq!(cred.refresh_token, "rt-new");
+    }
+
+    #[test]
+    fn missing_refresh_token_keeps_the_old_one() {
+        let mut cred = base_cred();
+        // 平台没下发新 refresh token（None 或空串）都不能清掉旧值，
+        // 否则下一次刷新就拿不到可用的 refresh token 了
+        cred.apply_update(&CredentialUpdate {
+            token: "new".into(),
+            refresh_token: None,
+        });
+        assert_eq!(cred.token, "new");
+        assert_eq!(cred.refresh_token, "rt-old");
+
+        cred.apply_update(&CredentialUpdate {
+            token: "newer".into(),
+            refresh_token: Some("   ".into()),
+        });
+        assert_eq!(cred.refresh_token, "rt-old", "空白 refresh_token 同样不覆盖");
+    }
+
+    #[test]
+    fn blank_token_does_not_wipe_the_saved_one() {
+        let mut cred = base_cred();
+        cred.apply_update(&CredentialUpdate {
+            token: String::new(),
+            refresh_token: Some("rt-new".into()),
+        });
+        assert_eq!(cred.token, "old", "空 token 不能把已保存的令牌抹掉");
+        assert_eq!(cred.refresh_token, "rt-new");
     }
 }

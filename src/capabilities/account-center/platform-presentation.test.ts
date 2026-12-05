@@ -52,7 +52,7 @@ describe('平台行操作口径', () => {
   const labels = (platform: string) =>
     groupActionsFor(platform, allOn, true).map((action) => action.label);
 
-  it('设备绑定型只有重扫客户端，没有更新 Token 与重新授权', () => {
+  it('设备绑定型只有重扫客户端，没有重新授权', () => {
     expect(keys('trae')).toEqual(['renew']);
   });
 
@@ -61,27 +61,34 @@ describe('平台行操作口径', () => {
     expect(keys('qoder_intl')).toEqual(['renew']);
   });
 
-  it('豆包是校验 Cookie + 刷新 Token，没有重扫客户端', () => {
-    expect(labels('doubao')).toEqual(['校验 Cookie', '刷新 Token']);
+  it('重新授权不在组头：任何平台都不产生 reauth 组操作', () => {
+    for (const platform of ['workbuddy', 'workbuddy_intl', 'zcode', 'qoder', 'doubao']) {
+      expect(keys(platform)).not.toContain('reauth');
+    }
   });
 
-  it('ima 是重扫客户端 + 更新 Token', () => {
-    expect(labels('ima')).toEqual(['重扫客户端', '更新 Token']);
+  it('豆包只有云端只读校验（校验 Cookie），没有重扫客户端', () => {
+    expect(keys('doubao')).toEqual(['renew']);
+    expect(labels('doubao')).toEqual(['校验 Cookie']);
   });
 
-  it('ZCode 是重扫 + 重新授权 + 领取活动，不需要更新 Token', () => {
+  it('ima 只有重扫客户端', () => {
+    expect(keys('ima')).toEqual(['renew']);
+    expect(labels('ima')).toEqual(['重扫客户端']);
+  });
+
+  it('ZCode 组头只有重扫 + 领取活动（重新授权归账号卡片）', () => {
     const withClaim = (platform: string, feature: string) =>
       feature === 'claim' ? platform === 'zcode' : true;
     expect(groupActionsFor('zcode', withClaim, true).map((a) => a.key)).toEqual([
       'renew',
-      'reauth',
       'claim',
     ]);
   });
 
-  it('WorkBuddy 两版把能上平台的操作都放上去', () => {
-    expect(keys('workbuddy')).toEqual(['renew', 'token', 'reauth']);
-    expect(keys('workbuddy_intl')).toEqual(['renew', 'token', 'reauth']);
+  it('WorkBuddy 两版组头只有重扫', () => {
+    expect(keys('workbuddy')).toEqual(['renew']);
+    expect(keys('workbuddy_intl')).toEqual(['renew']);
   });
 
   it('整组没有启用账号时不画任何操作', () => {
@@ -91,8 +98,8 @@ describe('平台行操作口径', () => {
   it('与能力矩阵取交集：平台关掉的能力不画', () => {
     const noRenew = (platform: string, feature: string) =>
       feature !== 'claim' && !(platform === 'ima' && feature === 'renew');
-    expect(keys('ima')).toEqual(['renew', 'token']);
-    expect(groupActionsFor('ima', noRenew, true).map((a) => a.key)).toEqual(['token']);
+    expect(keys('ima')).toEqual(['renew']);
+    expect(groupActionsFor('ima', noRenew, true).map((a) => a.key)).toEqual([]);
   });
 
   it('领取活动只由能力矩阵决定，新平台开了就自动出现', () => {
@@ -104,24 +111,24 @@ describe('平台行操作口径', () => {
 
 describe('功能开关两层判据', () => {
   const gates = {
-    platforms: { workbuddy: { token: false } },
-    accounts: { 'workbuddy:a': { token: false } },
+    platforms: { workbuddy: { renew: false } },
+    accounts: { 'workbuddy:a': { renew: false } },
   };
 
   it('平台总闸关掉：入口不显示，但账号开关仍独立保存', () => {
-    expect(gateVisible(gates, 'workbuddy', 'token')).toBe(false);
-    expect(gateVisible(gates, 'workbuddy', 'renew')).toBe(true);
-    expect(gateVisible(gates, 'zcode', 'token')).toBe(true);
+    expect(gateVisible(gates, 'workbuddy', 'renew')).toBe(false);
+    expect(gateVisible(gates, 'workbuddy', 'reauth')).toBe(true);
+    expect(gateVisible(gates, 'zcode', 'renew')).toBe(true);
   });
 
   it('账号开关关掉：只影响这个账号，别的账号照常可用', () => {
-    expect(gateUsable(gates, 'workbuddy:a', 'token')).toBe(false);
-    expect(gateUsable(gates, 'workbuddy:b', 'token')).toBe(true);
-    expect(gateUsable(gates, 'workbuddy:a', 'renew')).toBe(true);
+    expect(gateUsable(gates, 'workbuddy:a', 'renew')).toBe(false);
+    expect(gateUsable(gates, 'workbuddy:b', 'renew')).toBe(true);
+    expect(gateUsable(gates, 'workbuddy:a', 'reauth')).toBe(true);
   });
 
   it('没写过开关时按开处理', () => {
-    expect(gateVisible(undefined, 'workbuddy', 'token')).toBe(true);
-    expect(gateUsable(undefined, 'workbuddy:a', 'token')).toBe(true);
+    expect(gateVisible(undefined, 'workbuddy', 'renew')).toBe(true);
+    expect(gateUsable(undefined, 'workbuddy:a', 'renew')).toBe(true);
   });
 });

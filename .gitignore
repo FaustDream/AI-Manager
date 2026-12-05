@@ -1,5 +1,8 @@
 data/
 
+# 外部调研用的参考项目（只读学习，不入库、不上传）
+reference-projects/
+
 # 可再生构建产物
 node_modules/
 dist/

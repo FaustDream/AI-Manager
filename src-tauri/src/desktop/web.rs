@@ -263,18 +263,6 @@ pub async fn dispatch(state: &AppState, name: &str, v: &Value) -> Result<Value, 
             let url = arg(v, "url")?;
             to_json(cmd::shell::open_private_browser(url))
         }
-        "model_api_info" => to_json(cmd::shell::model_api_info(state).await),
-        "model_api_start" => to_json(cmd::shell::model_api_start(state).await),
-        "model_api_stop" => to_json(cmd::shell::model_api_stop(state).await),
-        "model_api_restart" => to_json(cmd::shell::model_api_restart(state).await),
-        "model_api_stats" => to_json(Ok(cmd::shell::model_api_stats())),
-        "model_api_probe" => to_json(cmd::shell::model_api_probe().await),
-        "model_api_models" => to_json(cmd::shell::model_api_models(state).await),
-        "model_api_set_port" => {
-            let port = arg(v, "port")?;
-            to_json(cmd::shell::model_api_set_port(state, port).await)
-        }
-        "model_api_regenerate_key" => to_json(cmd::shell::model_api_regenerate_key(state).await),
 
         // ------------------------------------------------------------ settings
         "settings_get" => {
@@ -401,6 +389,21 @@ pub async fn dispatch(state: &AppState, name: &str, v: &Value) -> Result<Value, 
             let iids = arg(v, "iids")?;
             to_json(cmd::accounts::account_refresh_credentials(state, iids).await)
         }
+        "account_rotation_preview" => {
+            to_json(cmd::accounts::account_rotation_preview(state).await)
+        }
+        "account_rotation_run" => {
+            // 全部入参可选：缺键按 None 处理，交给命令层回落默认值
+            let iids: Option<Vec<String>> = arg(v, "iids").ok();
+            let settle_secs: Option<f64> = arg(v, "settle_secs").ok();
+            let gap_secs: Option<f64> = arg(v, "gap_secs").ok();
+            let restore: Option<bool> = arg(v, "restore").ok();
+            to_json(
+                cmd::accounts::account_rotation_run(state, iids, settle_secs, gap_secs, restore)
+                    .await,
+            )
+        }
+        "account_rotation_status" => to_json(cmd::accounts::account_rotation_status().await),
         "account_token_expiry" => {
             let iid = arg(v, "iid")?;
             to_json(cmd::accounts::account_token_expiry(state, iid).await)
@@ -436,11 +439,6 @@ pub async fn dispatch(state: &AppState, name: &str, v: &Value) -> Result<Value, 
             to_json(cmd::accounts::account_task_board_set(state, board).await)
         }
         "account_task_board_reset" => to_json(cmd::accounts::account_task_board_reset(state).await),
-        "account_update_token" => {
-            let (iid, token, expires_at) =
-                (arg(v, "iid")?, arg(v, "token")?, arg(v, "expires_at")?);
-            to_json(cmd::accounts::account_update_token(state, iid, token, expires_at).await)
-        }
         "account_switch" => {
             let iid = arg(v, "iid")?;
             to_json(cmd::accounts::account_switch(state, iid).await)

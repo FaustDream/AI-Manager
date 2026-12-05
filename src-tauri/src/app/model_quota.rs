@@ -178,30 +178,74 @@ fn model_label(model: &str) -> Option<(&'static str, u8)> {
     let m = model.to_ascii_lowercase();
     if m.contains("hy4") && m.contains("flash") {
         Some(("Hy4 flash", 0))
-    } else if m.contains("deepseek") && m.contains("v4.1") && m.contains("flash") {
+    } else if m.contains("deepseek") && m.contains("v4.1") && m.contains("flash") && !m.contains("economy") {
+        // -economy 是另一计费档，与标准 flash 不是同一个额度窗口，不能混进同一行
         Some(("DeepSeek V4.1 Flash", 1))
     } else {
         None
     }
 }
 
-/// 取某个 uid 在该版本客户端里拥有的 session id。jsonl 的文件名就是 session id，
+/// 一份本地快照的来源：会话 jsonl 目录 + 记录 session→uid 的库。
+/// 国内版 CodeBuddy CLI 把会话写在 `~/.codebuddy/projects`、归属在 `codebuddy.db`
+/// 的 `conversations` 表；WorkBuddy 桌面版是 `~/.workbuddy/projects` + `workbuddy.db`
+/// 的 `sessions` 表。两者都得认，否则国内版额度一直读不到。
+struct SnapshotSource {
+    projects: PathBuf,
+    db: PathBuf,
+    table: &'static str,
+}
+
+fn sources(roots: &Roots, intl: bool) -> Vec<SnapshotSource> {
+    if intl {
+        let root = roots.workbuddy(true);
+        vec![SnapshotSource {
+            projects: root.join("projects"),
+            db: root.join("workbuddy.db"),
+            table: "sessions",
+        }]
+    } else {
+        let cli = roots.codebuddy_home();
+        let desk = roots.workbuddy(false);
+        vec![
+            SnapshotSource {
+                projects: cli.join("projects"),
+                db: cli.join("codebuddy.db"),
+                table: "conversations",
+            },
+            SnapshotSource {
+                projects: desk.join("projects"),
+                db: desk.join("workbuddy.db"),
+                table: "sessions",
+            },
+        ]
+    }
+}
+
+/// 取某个 uid 在一份快照来源里拥有的 session id。jsonl 的文件名就是 session id，
 /// 据此把读数分到账号——不这么做的话，同一客户端目录下所有账号会共用一条读数。
-fn session_ids_of(roots: &Roots, intl: bool, uid: &str) -> Result<HashSet<String>> {
-    let db = roots.workbuddy(intl).join("workbuddy.db");
-    let conn = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(|e| AppError::new(ErrorKind::Io, format!("打开会话库失败：{e}")))?;
-    let mut stmt = conn
-        .prepare("SELECT id FROM sessions WHERE user_id = ?1")
-        .map_err(|e| AppError::new(ErrorKind::Io, format!("查询会话库失败：{e}")))?;
-    let rows = stmt
-        .query_map([uid], |row| row.get::<_, String>(0))
-        .map_err(|e| AppError::new(ErrorKind::Io, format!("查询会话库失败：{e}")))?;
+/// 库不存在（该来源没用过）返回空集合，不报错。
+fn session_ids_of(src: &SnapshotSource, uid: &str) -> Result<HashSet<String>> {
     let mut ids = HashSet::new();
-    for row in rows {
-        if let Ok(id) = row {
-            ids.insert(id);
-        }
+    if !src.db.is_file() {
+        return Ok(ids);
+    }
+    let conn = match Connection::open_with_flags(&src.db, OpenFlags::SQLITE_OPEN_READ_ONLY) {
+        Ok(conn) => conn,
+        Err(_) => return Ok(ids),
+    };
+    // 表名来自本模块固定常量，不是外部输入
+    let sql = format!("SELECT id FROM {} WHERE user_id = ?1", src.table);
+    let mut stmt = match conn.prepare(&sql) {
+        Ok(stmt) => stmt,
+        Err(_) => return Ok(ids),
+    };
+    let rows = match stmt.query_map([uid], |row| row.get::<_, String>(0)) {
+        Ok(rows) => rows,
+        Err(_) => return Ok(ids),
+    };
+    for row in rows.flatten() {
+        ids.insert(row);
     }
     Ok(ids)
 }
@@ -355,38 +399,42 @@ pub async fn probe(
 /// 给 uid 时只认该账号的会话，杜绝同版本账号串读数。
 /// 每个模型只保留最新一条；顺序固定为 Hy4 flash → DeepSeek V4.1 Flash。
 pub fn latest(roots: &Roots, intl: bool, uid: Option<&str>) -> Result<Vec<ModelFreeQuota>> {
-    let root = roots.workbuddy(intl);
-    let projects = root.join("projects");
-    let session_ids = match uid {
-        Some(uid) if !uid.is_empty() => Some(session_ids_of(roots, intl, uid)?),
-        _ => None,
-    };
     // key 是模型 id，保证免费档（hy4flash-free）与付费档（hy4-flash）不会互相覆盖
     let mut newest: BTreeMap<String, (i64, ModelFreeQuota)> = BTreeMap::new();
-    for path in jsonl_files(&projects) {
-        if let Some(ids) = &session_ids {
-            let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            if !ids.contains(name) {
-                continue;
-            }
+    for src in sources(roots, intl) {
+        if !src.projects.is_dir() {
+            continue;
         }
-        let text = fs::read_to_string(&path).map_err(|e| {
-            AppError::new(ErrorKind::Io, format!("读取会话记录失败：{e}"))
-        })?;
-        for line in text.lines() {
-            if !line.contains("\"quota\"") {
-                continue;
-            }
-            if let Some((at, mut quota)) = quota_of_line(line) {
-                let Some((label, _)) = model_label(&quota.model) else {
+        let session_ids = match uid {
+            Some(uid) if !uid.is_empty() => Some(session_ids_of(&src, uid)?),
+            _ => None,
+        };
+        for path in jsonl_files(&src.projects) {
+            if let Some(ids) = &session_ids {
+                let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+                if !ids.contains(name) {
                     continue;
-                };
-                quota.label = label.to_string();
-                let replace = newest
-                    .get(&quota.model)
-                    .is_none_or(|(current, _)| at > *current);
-                if replace {
-                    newest.insert(quota.model.clone(), (at, quota));
+                }
+            }
+            let text = match fs::read_to_string(&path) {
+                Ok(text) => text,
+                Err(_) => continue,
+            };
+            for line in text.lines() {
+                if !line.contains("\"quota\"") {
+                    continue;
+                }
+                if let Some((at, mut quota)) = quota_of_line(line) {
+                    let Some((label, _)) = model_label(&quota.model) else {
+                        continue;
+                    };
+                    quota.label = label.to_string();
+                    let replace = newest
+                        .get(&quota.model)
+                        .is_none_or(|(current, _)| at > *current);
+                    if replace {
+                        newest.insert(quota.model.clone(), (at, quota));
+                    }
                 }
             }
         }
@@ -468,6 +516,57 @@ mod tests {
         let roots = Roots::at(base.path(), ".", ".");
         assert_eq!(latest(&roots, false, None).unwrap()[0].model, "hy4flash-free");
         assert_eq!(latest(&roots, true, None).unwrap()[0].model, "deepseek-v4.1-flash");
+    }
+
+    /// 国内版客户端把会话写在 ~/.codebuddy/projects，不在 ~/.workbuddy/projects。
+    /// 这里必须能读到，否则国内版额度永远显示不出来。
+    #[test]
+    fn cn_reads_codebuddy_cli_snapshot() {
+        let base = tempfile::tempdir().unwrap();
+        let cli = base.path().join(".codebuddy").join("projects").join("demo");
+        fs::create_dir_all(&cli).unwrap();
+        let hy4 = r#"{"timestamp":3000,"providerData":{"rawUsage":{"quota":{"model":"hy4flash-free","percent":12,"reset_at":"4000"}}}}"#;
+        let ds = r#"{"timestamp":2500,"providerData":{"rawUsage":{"quota":{"model":"deepseek-v4.1-flash","percent":30,"reset_at":"4000"}}}}"#;
+        fs::write(cli.join("chat.jsonl"), format!("{hy4}\n{ds}")).unwrap();
+        let roots = Roots::at(base.path(), ".", ".");
+        let rows = latest(&roots, false, None).unwrap();
+        assert_eq!(rows.len(), 2, "国内版从 codebuddy CLI 快照读到两个模型");
+        assert_eq!(rows[0].model, "hy4flash-free");
+        assert_eq!(rows[0].percent, 12.0);
+        assert_eq!(rows[1].model, "deepseek-v4.1-flash");
+    }
+
+    /// 两个来源都有同一模型时取读数更新的一条，不能因为遍历顺序被旧值覆盖。
+    #[test]
+    fn cn_merges_both_sources_by_newest_read() {
+        let base = tempfile::tempdir().unwrap();
+        let cli = base.path().join(".codebuddy").join("projects").join("demo");
+        let desk = base.path().join(".workbuddy").join("projects").join("demo");
+        fs::create_dir_all(&cli).unwrap();
+        fs::create_dir_all(&desk).unwrap();
+        let old = r#"{"timestamp":1000,"providerData":{"rawUsage":{"quota":{"model":"hy4flash-free","percent":90,"reset_at":"2000"}}}}"#;
+        let new = r#"{"timestamp":5000,"providerData":{"rawUsage":{"quota":{"model":"hy4flash-free","percent":20,"reset_at":"6000"}}}}"#;
+        fs::write(cli.join("old.jsonl"), old).unwrap();
+        fs::write(desk.join("new.jsonl"), new).unwrap();
+        let roots = Roots::at(base.path(), ".", ".");
+        let rows = latest(&roots, false, None).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].percent, 20.0, "两个来源取最新读数");
+    }
+
+    /// -economy 是另一计费档，不进免费额度展示。
+    #[test]
+    fn economy_tier_is_not_mixed_into_free_quota() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join(".workbuddy-ai").join("projects").join("demo");
+        fs::create_dir_all(&dir).unwrap();
+        let normal = r#"{"timestamp":3000,"providerData":{"rawUsage":{"quota":{"model":"deepseek-v4.1-flash","percent":30,"reset_at":"4000"}}}}"#;
+        let economy = r#"{"timestamp":9000,"providerData":{"rawUsage":{"quota":{"model":"deepseek-v4.1-flash-economy","percent":5,"reset_at":"9000"}}}}"#;
+        fs::write(dir.join("chat.jsonl"), format!("{normal}\n{economy}")).unwrap();
+        let roots = Roots::at(base.path(), ".", ".");
+        let rows = latest(&roots, true, None).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].model, "deepseek-v4.1-flash");
     }
 
     #[test]

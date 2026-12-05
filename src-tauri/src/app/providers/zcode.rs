@@ -752,9 +752,11 @@ impl ZCodeProvider {
                 last = "额度接口限流（HTTP 429）".into();
                 continue;
             }
+            // 401/403 是「令牌被平台拒绝」，不是平台故障：必须映射成 AuthExpired，
+            // 云端探测据此判「凭据失效」；映射成 Provider 会被当成「问不出来」而一直显示有效。
             if resp.status == 401 || resp.status == 403 {
                 return Err(AppError::new(
-                    ErrorKind::Provider,
+                    ErrorKind::AuthExpired,
                     format!("登录态已失效（HTTP {}）", resp.status),
                 ));
             }
@@ -824,7 +826,9 @@ impl ZCodeProvider {
                     });
                 }
                 Err(e) => {
-                    if e.message.contains("401") {
+                    // get() 已把 HTTP 401/403 归成 AuthExpired；旧路径的 401 也可能只体现在
+                    // 文案里（业务码 401 走的是 Ok 分支），两种口径都算一次鉴权失败。
+                    if matches!(e.kind, ErrorKind::AuthExpired) || e.message.contains("401") {
                         auth_fail += 1;
                     }
                     errors.push(e.message);
@@ -832,20 +836,26 @@ impl ZCodeProvider {
             }
         }
 
-        let all_auth_failed = auth_fail >= tokens.len() && !no_plan;
         // BigModel 401 ≠ z.ai 失效：两套体系独立（实测同一个 token 在监控接口
         // 「令牌已过期」、在余额接口返回完整套餐）。所以无条件再试余额通道——
         // 真·过期的账号在余额接口也只是 401/空数据，落回下面的兜底结论，行为不变。
-        if let Ok(view) = self.quota_from_balance_channel(cred, http, &tokens).await {
-            return Ok(view);
+        let balance_auth_failed = match self.quota_from_balance_channel(cred, http, &tokens).await {
+            Ok(view) => return Ok(view),
+            // 只记「鉴权失败」这一种，网络/限流类错误不能升级成 AuthExpired
+            Err(e) => matches!(e.kind, ErrorKind::AuthExpired),
+        };
+        // 两套通道都被拒才敢判失效：BigModel 全 401 但余额通道只是网络错误时，
+        // 说明不了令牌一定过期，落回 Provider 让用户重试而不是误标失效。
+        let all_auth_failed = auth_fail >= tokens.len() && !no_plan && balance_auth_failed;
+        if all_auth_failed {
+            return Err(AppError::new(
+                ErrorKind::AuthExpired,
+                "登录态已失效：所有候选令牌都被平台拒绝",
+            ));
         }
-        if no_plan || all_auth_failed {
+        if no_plan {
             return Ok(QuotaView {
-                summary: if all_auth_failed {
-                    "无额度数据（登录态可能已过期）".into()
-                } else {
-                    "Free · 无额度数据".into()
-                },
+                summary: "Free · 无额度数据".into(),
                 windows: std::collections::HashMap::new(),
             });
         }
@@ -866,6 +876,7 @@ impl ZCodeProvider {
         tokens: &[String],
     ) -> Result<QuotaView> {
         let mut errors: Vec<String> = Vec::new();
+        let mut auth_fail = 0;
         for token in tokens {
             let url = format!("{BALANCE_URL}?app_version={APP_VERSION}");
             match self
@@ -873,9 +884,26 @@ impl ZCodeProvider {
                 .await
             {
                 Ok(data) if business_ok(&data) => return Ok(quota_from_balance(&data)),
-                Ok(_) => {}
-                Err(e) => errors.push(e.message),
+                // 业务码 401 走的是 Ok 分支（HTTP 200 + code:401），也要算鉴权失败
+                Ok(data) => {
+                    if data.get("code").and_then(|v| v.as_i64()) == Some(401) {
+                        auth_fail += 1;
+                    }
+                }
+                Err(e) => {
+                    if matches!(e.kind, ErrorKind::AuthExpired) || e.message.contains("401") {
+                        auth_fail += 1;
+                    }
+                    errors.push(e.message);
+                }
             }
+        }
+        // 余额接口也把所有令牌拒了，才算真·登录态失效
+        if !tokens.is_empty() && auth_fail >= tokens.len() {
+            return Err(AppError::new(
+                ErrorKind::AuthExpired,
+                "登录态已失效：余额接口拒绝所有候选令牌",
+            ));
         }
         Err(AppError::new(
             ErrorKind::Provider,
@@ -1609,5 +1637,69 @@ mod tests {
         let provider = ZCodeProvider::at(dir.path().to_path_buf(), None);
         let err = switch_to(&provider, "1", "n", &Credential::default()).unwrap_err();
         assert!(matches!(err.kind, crate::app::error::ErrorKind::Invalid));
+    }
+
+    /// 401/403 必须归成 AuthExpired：云端探测只认这一种判「凭据失效」，
+    /// 归成 Provider 会被当成「问不出来」而一直显示有效。
+    #[tokio::test]
+    async fn get_maps_401_to_auth_expired() {
+        let http = crate::app::net::MockHttp::new();
+        http.on(LIMIT_URL, 401, "");
+        let err = ZCodeProvider::new()
+            .get(&http, LIMIT_URL, &[])
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::AuthExpired);
+    }
+
+    /// 所有候选 token 在监控接口和余额接口都被 401 时，必须报 AuthExpired，
+    /// 不能再包装成 Ok("无额度数据") 让探测以为登录态还有效。
+    #[tokio::test]
+    async fn quota_all_tokens_unauthorized_is_auth_expired() {
+        let http = crate::app::net::MockHttp::new();
+        http.on(LIMIT_URL, 401, "");
+        http.on(&format!("{BALANCE_URL}?app_version={APP_VERSION}"), 401, "");
+        let mut cred = Credential {
+            token: "tok-0123456789-abcdefghijklmnop".into(),
+            ..Default::default()
+        };
+        cred.put(
+            "credentials",
+            json!({
+                "zcodejwttoken": "tok-0123456789-abcdefghijklmnop",
+                "oauth:bigmodel:access_token": "tok-0123456789-zyxwvutsrqponml",
+            }),
+        );
+
+        let err = ZCodeProvider::new().credits(&cred, &http).await.unwrap_err();
+        assert_eq!(err.kind, ErrorKind::AuthExpired);
+    }
+
+    /// no_plan（监控接口说没有 coding plan）是「免费账号」而非「登录失效」：
+    /// 即便业务码是 401，只要不是两套通道全鉴权失败，仍应显示「无额度数据」。
+    #[tokio::test]
+    async fn no_plan_stays_ok_even_when_balance_rejects() {
+        let http = crate::app::net::MockHttp::new();
+        // HTTP 200 + 业务码 401 + 「没有 coding plan」：BigModel 侧无资格，不是令牌过期
+        http.on(
+            LIMIT_URL,
+            200,
+            r#"{"code":401,"msg":"当前账号没有 coding plan 资格","success":false}"#,
+        );
+        http.on(&format!("{BALANCE_URL}?app_version={APP_VERSION}"), 401, "");
+        let mut cred = Credential {
+            token: "tok-0123456789-abcdefghijklmnop".into(),
+            ..Default::default()
+        };
+        cred.put(
+            "credentials",
+            json!({
+                "zcodejwttoken": "tok-0123456789-abcdefghijklmnop",
+                "oauth:bigmodel:access_token": "tok-0123456789-zyxwvutsrqponml",
+            }),
+        );
+
+        let quota = ZCodeProvider::new().credits(&cred, &http).await.unwrap();
+        assert_eq!(quota.summary, "Free · 无额度数据");
     }
 }

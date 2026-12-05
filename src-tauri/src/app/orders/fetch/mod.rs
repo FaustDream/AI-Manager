@@ -126,6 +126,16 @@ impl FetchManager {
                 format!("未知平台：{platform}"),
             ));
         }
+        // 登录与抓取共用同一个浏览器 profile：登录窗口还开着时再起一个会抢锁
+        if crate::app::orders::login::is_active(&platform) {
+            return Err(AppError::new(
+                ErrorKind::Conflict,
+                format!(
+                    "{}正在登录，请先完成扫码（或关闭登录窗口）再抓取",
+                    platform_name(&platform)
+                ),
+            ));
+        }
         {
             let mut active = self
                 .active
@@ -278,6 +288,17 @@ impl FetchManager {
                         outcome.orders
                     ),
                 );
+                if outcome.orders == 0 {
+                    // 0 单不是错误，但排障时最需要知道：是接口返回空、登录态没落盘，还是解析没命中
+                    log::log(
+                        log::Level::Warn,
+                        "orders",
+                        format!(
+                            "{}抓取完成但 0 单：检查登录态是否落盘、接口是否返回空数组",
+                            platform_name(&platform)
+                        ),
+                    );
+                }
             }
             Err(e) if e.is_cancelled() => {
                 events::emit(

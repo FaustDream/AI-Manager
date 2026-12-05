@@ -8,9 +8,10 @@
 //!   3. 云端问不出来（没网、平台没有可查接口）才回退读本机文件——**兜底有计数**，
 //!      界面能说清这一轮有几个账号是靠本机数据判的（`cloud_fallback`）。
 //!
-//! **不做 token 续期**：各家 refresh 协议都没有公开，自己拼请求等于把账号交给
-//! 猜出来的端点；凭据真过期了就重新授权（详情页的「重新授权」），那条路走的是
-//! 平台自己的登录页。
+//! **通用 token 续期不做**：除 ima 这种有实测 refresh 协议的平台外，各家 refresh
+//! 协议都没有公开，自己拼请求等于把账号交给猜出来的端点；凭据真过期了就重新授权
+//! （详情页的「重新授权」），那条路走的是平台自己的登录页。有实测协议的平台在云端
+//! 校验时顺带换到新令牌并写回（`RefreshReport::rotated`）。
 
 use super::cloud::{self, CloudVerdict};
 use super::{credential::Credential, repo, scan};
@@ -56,6 +57,9 @@ pub struct RefreshReport {
     /// 云端确认凭据有效（本地给不出可用期的账号才会去问）
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub cloud_ok: usize,
+    /// 本轮用保存的凭据换到并写回新令牌的账号数
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub rotated: usize,
     /// 云端明确判定凭据失效（401/403）：只能重新授权
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub cloud_expired: usize,
@@ -182,8 +186,34 @@ fn sync_with_filtered(
         let needs_cloud = expires_at.is_none_or(|ms| ms - now <= EXPIRING_DAYS * DAY_MS);
         let cloud_valid = if needs_cloud {
             match probe(&row.iid, &cred) {
-                CloudVerdict::Valid => {
+                CloudVerdict::Valid { update } => {
                     report.cloud_ok += 1;
+                    // 平台换发了新令牌就写回凭据包——否则「刷新」只在内存里用一次，
+                    // 下次还得再换，等于白刷。写回失败只记这一条，不中断整批。
+                    if let Some(update) = update {
+                        let mut next = cred.clone();
+                        next.apply_update(&update);
+                        match next.to_bytes() {
+                            Ok(bytes) => {
+                                match repo::set_secret(db, &row.iid, &bytes, next.expires_ms()) {
+                                    Ok(()) => {
+                                        report.rotated += 1;
+                                        let _ = repo::clear_health_fail(db, &row.iid);
+                                    }
+                                    Err(e) => report.errors.push(format!(
+                                        "{}：写回新令牌失败（{}）",
+                                        row.display_name(),
+                                        e.message
+                                    )),
+                                }
+                            }
+                            Err(e) => report.errors.push(format!(
+                                "{}：序列化新凭据失败（{}）",
+                                row.display_name(),
+                                e.message
+                            )),
+                        }
+                    }
                     true
                 }
                 CloudVerdict::Expired { .. } => {
@@ -460,11 +490,46 @@ mod tests {
         )
         .unwrap();
 
-        let report = sync_with(&db, &|_, _| CloudVerdict::Valid).unwrap();
+        let report = sync_with(&db, &|_, _| CloudVerdict::Valid { update: None }).unwrap();
 
         assert_eq!(report.cloud_ok, 1);
         assert_eq!(report.expired, 0, "云端确认有效就不是过期");
         assert_eq!(report.expiring, 1, "但要在界面提醒有效期已到");
+    }
+
+    /// 云端换到新令牌时要写回凭据包：token / refresh_token 都更新，
+    /// 账号行的到期时间不能被 `set_secret` 的 COALESCE 清空。
+    #[test]
+    fn cloud_valid_with_update_writes_the_new_token_back() {
+        let (_dir, db) = setup();
+        seed(&db, "ima:a", Some(5_000));
+        let cred = Credential {
+            token: "old".into(),
+            refresh_token: "rt-old".into(),
+            ..Default::default()
+        };
+        repo::set_secret(&db, "ima:a", &cred.to_bytes().unwrap(), None)
+            .unwrap();
+
+        let report = sync_with(&db, &|_, _| CloudVerdict::Valid {
+            update: Some(crate::app::accounts::credential::CredentialUpdate {
+                token: "new".into(),
+                refresh_token: Some("rt2".into()),
+            }),
+        })
+        .unwrap();
+
+        assert_eq!(report.cloud_ok, 1);
+        assert_eq!(report.rotated, 1, "换到新令牌要单独计数");
+        let bytes = repo::secret_of(&db, "ima:a").unwrap().unwrap();
+        let saved = Credential::parse(&bytes).unwrap();
+        assert_eq!(saved.token, "new");
+        assert_eq!(saved.refresh(), "rt2");
+        assert_eq!(
+            repo::list(&db).unwrap()[0].expires_at,
+            Some(5_000),
+            "set_secret 的 COALESCE 语义：新凭据没给到期时间时不能清空已知值"
+        );
     }
 
     /// 云端 401：明确记一次失败标记，界面据此给出「重新授权」。

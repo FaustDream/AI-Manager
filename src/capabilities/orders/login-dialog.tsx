@@ -61,7 +61,7 @@ export function LoginDialog({
           <img
             src={status.qrImage}
             alt={`${platform.name}登录二维码`}
-            className="h-48 w-48 rounded-lg border border-line bg-white object-contain p-2"
+            className="h-64 w-64 max-w-full rounded-lg border border-line bg-white object-contain p-2"
           />
         ) : (
           <div className="flex h-48 w-48 items-center justify-center rounded-lg border border-dashed border-line bg-sunken text-center text-xs text-muted">
@@ -86,7 +86,7 @@ export function LoginDialog({
         {state === 'failed' && status?.message ? (
           <Notice tone="bad">{status.message}</Notice>
         ) : null}
-        {state === 'waiting' && !pureQr ? (
+        {state === 'waiting' && !status?.qrImage ? (
           <p className="text-center text-xs text-muted">
             登录窗口已经打开；扫码后这个窗口会自动关闭，抓取时会复用同一份登录态。
           </p>

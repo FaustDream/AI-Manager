@@ -10,7 +10,7 @@
 //! 就带不出凭据；改成 `Vec<ScannedAccount>` 又会把全部明文攒在内存里。
 //! 所以扫描改成回调式，签名在这里重定；`status` / `checkin` 留给 P3 在同一个模块里定。
 
-use crate::app::accounts::credential::Credential;
+use crate::app::accounts::credential::{Credential, CredentialUpdate};
 use crate::app::accounts::{is_intl_account, AccountIdentity};
 use crate::app::error::{AppError, ErrorKind, Result};
 use crate::app::net::Http;
@@ -101,6 +101,14 @@ pub trait Provider: Send + Sync {
         true
     }
 
+    /// 保存的凭据本身就能换发新令牌（而不是靠重扫客户端）。
+    ///
+    /// 目前只有 ima：它的 refresh token 可以直接换 access token，且不需要客户端在场。
+    /// 为真时刷新流程会直接拿库里的凭据问平台并写回，不再重扫客户端。
+    fn refreshes_credential(&self) -> bool {
+        false
+    }
+
     /// 没得重扫时给用户的一句话（下一步该做什么）。文案留在平台适配器里，
     /// 业务层不出现平台特有的说法。
     fn refresh_unsupported(&self) -> String {
@@ -149,6 +157,17 @@ pub trait Provider: Send + Sync {
             ErrorKind::Unsupported,
             format!("{} 暂不支持查询积分", self.label()),
         ))
+    }
+    /// 查积分，同时把「刷新接口换到的新令牌」交回调用方写库。
+    ///
+    /// 默认实现没有新令牌（`None`）：绝大多数平台要么靠重扫客户端更新凭据，
+    /// 要么根本不换发令牌。只有 `refreshes_credential()` 为真的平台才覆盖它。
+    async fn credits_with_update(
+        &self,
+        cred: &Credential,
+        http: &dyn Http,
+    ) -> Result<(CreditSnapshot, Option<CredentialUpdate>)> {
+        Ok((self.credits(cred, http).await?, None))
     }
     /// 真正调用签到接口。调用方负责幂等（当日去重表）。
     async fn checkin(&self, _cred: &Credential, _http: &dyn Http) -> Result<ActionResult> {

@@ -76,6 +76,12 @@ impl Roots {
         self.localappdata.join("CodeBuddyExtension").join("Data")
     }
 
+    /// CodeBuddy CLI 的会话根目录：`~/.codebuddy`（国内版 WorkBuddy 的额度快照写这里，
+    /// 与上面 IDE 插件的 `codebuddy()` 是两个不同的东西，别混用）。
+    pub fn codebuddy_home(&self) -> PathBuf {
+        self.home.join(".codebuddy")
+    }
+
     /// Trae 独立版本地目录
     pub fn trae(&self, cn: bool) -> PathBuf {
         self.appdata.join(if cn { "Trae CN" } else { "Trae" })

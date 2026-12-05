@@ -4,6 +4,7 @@
 // 关闭、焦点回归，还要自己接 role=menu/menuitem 的键盘漫游。Radix 把这些做全了，
 // 而且碰撞翻转由 Floating UI 负责，贴近视口边缘时不会翻出屏幕。
 import * as Menu from '@radix-ui/react-dropdown-menu';
+import * as Tip from '@radix-ui/react-tooltip';
 import type { ReactNode } from 'react';
 import { cn } from './button';
 
@@ -24,16 +25,42 @@ export function DropdownMenu({
   align = 'end',
   side = 'bottom',
   label,
+  tooltip,
 }: {
   trigger: ReactNode;
   entries: (MenuEntry | 'separator')[];
   align?: 'start' | 'center' | 'end';
   side?: 'top' | 'right' | 'bottom' | 'left';
   label: string;
+  /** 有值时给触发器加悬停提示；与菜单共用同一个按钮，两层 Trigger 串到它上面。 */
+  tooltip?: string;
 }) {
+  // 两层 asChild 都把事件/ref 合并到 trigger 这个按钮：Radix 支持 Tooltip.Trigger
+  // 与 Menu.Trigger 同时 asChild 同一个节点，disabled 的按钮也照常出提示。
+  const button = <Menu.Trigger asChild>{trigger}</Menu.Trigger>;
   return (
     <Menu.Root>
-      <Menu.Trigger asChild>{trigger}</Menu.Trigger>
+      {tooltip && tooltip.trim() ? (
+        <Tip.Root>
+          <Tip.Trigger asChild>{button}</Tip.Trigger>
+          <Tip.Portal>
+            <Tip.Content
+              side="top"
+              sideOffset={6}
+              collisionPadding={8}
+              className={cn(
+                'z-[70] rounded-xl border border-line/60 bg-card px-3 py-2 text-xs leading-relaxed shadow-pop',
+                'data-[state=open]:animate-[fade-in_var(--dur-2)_ease-out]',
+              )}
+            >
+              {tooltip}
+              <Tip.Arrow className="fill-[var(--color-card)] stroke-[var(--color-line)]" width={9} height={5} />
+            </Tip.Content>
+          </Tip.Portal>
+        </Tip.Root>
+      ) : (
+        button
+      )}
       <Menu.Portal>
         <Menu.Content
           align={align}

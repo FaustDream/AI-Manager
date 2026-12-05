@@ -8,7 +8,7 @@
 //! 凭据边界：refresh token / access token 只在本模块内存里走一次请求，
 //! 不写日志、不进错误文案、不随返回值带出。
 
-use crate::app::accounts::credential::Credential;
+use crate::app::accounts::credential::{Credential, CredentialUpdate};
 use crate::app::error::{AppError, ErrorKind, Result};
 use crate::app::net::{Http, HttpRequest};
 use crate::app::providers::{Provider, ScannedAccount, Sink};
@@ -151,7 +151,14 @@ impl ImaProvider {
     }
 
     /// 用 refresh token 换 access token。code!=0 或没给 token 都算登录失效。
-    async fn refresh_access_token(&self, cred: &Credential, http: &dyn Http) -> Result<String> {
+    ///
+    /// 服务端可能顺带轮换下发新的 refresh token（`refresh_token` / `refreshToken`），
+    /// 有就带回、没有就是 `None`——绝不拿空值覆盖已保存的那一份。
+    async fn refresh_access_token(
+        &self,
+        cred: &Credential,
+        http: &dyn Http,
+    ) -> Result<RefreshedToken> {
         let saved = SavedCredential::from(cred)?;
         let body = json!({
             "userId": json_uid(&saved.ima_uid),
@@ -181,7 +188,17 @@ impl ImaProvider {
         if code != 0 || token.is_empty() {
             return Err(login_expired());
         }
-        Ok(token)
+        let refresh_token = value
+            .get("refresh_token")
+            .or_else(|| value.get("refreshToken"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        Ok(RefreshedToken {
+            token,
+            refresh_token,
+        })
     }
 
     /// 账号快照：签到状态 + **当前可用算力**。
@@ -194,7 +211,7 @@ impl ImaProvider {
         http: &dyn Http,
     ) -> Result<(Activity, Option<f64>)> {
         let saved = SavedCredential::from(cred)?;
-        let token = self.refresh_access_token(cred, http).await?;
+        let token = self.refresh_access_token(cred, http).await?.token;
         let activity = self.activity_with_token(&saved, http, &token).await?;
         let balance = self.balance_with_token(&saved, http, &token).await?;
         Ok((activity, balance))
@@ -348,6 +365,10 @@ impl Provider for ImaProvider {
         0
     }
 
+    fn refreshes_credential(&self) -> bool {
+        true
+    }
+
     async fn status(&self, cred: &Credential, http: &dyn Http) -> Result<StatusResult> {
         let (activity, balance) = self.snapshot(cred, http).await?;
         Ok(StatusResult {
@@ -361,8 +382,27 @@ impl Provider for ImaProvider {
     }
 
     async fn credits(&self, cred: &Credential, http: &dyn Http) -> Result<CreditSnapshot> {
-        let (activity, balance) = self.snapshot(cred, http).await?;
-        Ok(CreditSnapshot {
+        Ok(self.credits_with_update(cred, http).await?.0)
+    }
+
+    /// 一次 refresh → 查活动 → 查余额，把换到的新令牌一并交回调用方写库。
+    ///
+    /// 全程只发一次 refresh：二次换 token 更容易触发风控，而且会把这一发刚拿到的
+    /// access token 作废。
+    async fn credits_with_update(
+        &self,
+        cred: &Credential,
+        http: &dyn Http,
+    ) -> Result<(CreditSnapshot, Option<CredentialUpdate>)> {
+        let saved = SavedCredential::from(cred)?;
+        let refreshed = self.refresh_access_token(cred, http).await?;
+        let activity = self
+            .activity_with_token(&saved, http, &refreshed.token)
+            .await?;
+        let balance = self
+            .balance_with_token(&saved, http, &refreshed.token)
+            .await?;
+        let snapshot = CreditSnapshot {
             summary: activity.summary(balance),
             error: None,
             balance,
@@ -372,14 +412,21 @@ impl Provider for ImaProvider {
             // 活动面板与算力是同一发 snapshot 拉的，签到结论已经在手上：
             // 带下去零新增请求，用户在官方客户端签过也能立刻显示已签。
             checked_in: activity.checked_in,
-        })
+        };
+        Ok((
+            snapshot,
+            Some(CredentialUpdate {
+                token: refreshed.token,
+                refresh_token: refreshed.refresh_token,
+            }),
+        ))
     }
 
     async fn checkin(&self, cred: &Credential, http: &dyn Http) -> Result<ActionResult> {
         let saved = SavedCredential::from(cred)?;
         // 一次刷新换来的 token 贯穿「查活动 → 日签 → 回查 → 满签」，
         // 不重复打 refresh 接口（重复换 token 更容易触发风控）。
-        let token = self.refresh_access_token(cred, http).await?;
+        let token = self.refresh_access_token(cred, http).await?.token;
         let before = self.activity_with_token(&saved, http, &token).await?;
         let today = before.today_status;
 
@@ -509,6 +556,12 @@ impl Provider for ImaProvider {
 }
 
 // ------------------------------------------------------------------ 协议数据结构
+
+/// 一次 refresh 的产物：新 access token + 平台可能轮换下发的 refresh token。
+struct RefreshedToken {
+    token: String,
+    refresh_token: Option<String>,
+}
 
 struct SavedCredential {
     ima_uid: String,
@@ -951,6 +1004,53 @@ mod tests {
             assert!(err.message.contains("重新登录"), "{}", err.message);
             assert!(err.message.contains("重新扫描"), "{}", err.message);
         }
+    }
+
+    /// 刷新接口换到的新 access token 要能交回调用方写库，且只刷新一次。
+    #[tokio::test]
+    async fn credits_with_update_returns_the_new_token_once() {
+        let http = MockHttp::new();
+        http.on(REFRESH_URL, 200, r#"{"code":0,"token":"tk-live"}"#);
+        http.on(ACTIVITY_URL, 200, &activity(2, 4, 5, 120.0));
+        http.on(BALANCE_URL, 200, &balance("650"));
+
+        let (snapshot, update) = provider()
+            .credits_with_update(&cred(), &http)
+            .await
+            .unwrap();
+        assert_eq!(snapshot.balance, Some(650.0));
+        let update = update.expect("换到新令牌就该交回更新");
+        assert_eq!(update.token, "tk-live");
+        assert_eq!(
+            update.refresh_token, None,
+            "响应没带 refresh_token 时保持 None，绝不伪造"
+        );
+        assert_eq!(http.call_count(REFRESH_URL), 1, "只允许刷新一次");
+    }
+
+    /// 服务端轮换下发新的 refresh token 时必须捕获，否则下一次刷新会用旧的。
+    #[tokio::test]
+    async fn credits_with_update_captures_a_rotated_refresh_token() {
+        let http = MockHttp::new();
+        http.on(
+            REFRESH_URL,
+            200,
+            r#"{"code":0,"token":"tk-live","refresh_token":"rt-new"}"#,
+        );
+        http.on(ACTIVITY_URL, 200, &activity(2, 4, 5, 120.0));
+        http.on(BALANCE_URL, 200, &balance("650"));
+
+        let (_, update) = provider()
+            .credits_with_update(&cred(), &http)
+            .await
+            .unwrap();
+        assert_eq!(update.unwrap().refresh_token.as_deref(), Some("rt-new"));
+        assert_eq!(http.call_count(REFRESH_URL), 1);
+    }
+
+    #[test]
+    fn ima_refreshes_credential() {
+        assert!(provider().refreshes_credential());
     }
 
     #[tokio::test]

@@ -83,6 +83,8 @@ pub fn action_label(action: &str) -> Option<&'static str> {
     match action {
         "catalog_sync" => Some("资料库采集每日上报活跃度"),
         "token_refresh" => Some("令牌刷新"),
+        "quota_refresh" => Some("额度刷新"),
+        "rotation_round" => Some("凭据批量轮换"),
         "zcode_claim" => Some("iPod 自动领取奖励"),
         "session_scan" => Some("会话扫描"),
         "startup_scan" => Some("启动客户端扫描本地登录态"),

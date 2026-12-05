@@ -94,6 +94,7 @@ export default function OrdersPage() {
       listen<LoginStatus>('orders:login', (event) => {
         setLoginStatus((current) => ({ ...current, [event.payload.platform]: event.payload }));
         if (event.payload.state === 'success') {
+          setLoginPlatform(null);
           void qc.invalidateQueries({ queryKey: ['orders-platforms'] });
         }
       }),
@@ -390,7 +391,18 @@ export default function OrdersPage() {
           if (loginPlatform) void startLogin(loginPlatform);
         }}
         onCancel={() => void cancelLogin()}
-        onClose={() => setLoginPlatform(null)}
+        onClose={() => {
+          // 关弹窗时若还在等扫码，一并取消：否则登录窗口占着 profile，抓取会一直提示「正在登录」
+          if (
+            loginPlatform &&
+            ['starting', 'waiting', 'scanned'].includes(
+              loginStatus[loginPlatform]?.state ?? '',
+            )
+          ) {
+            void runCmd('orders_login_cancel', { platform: loginPlatform });
+          }
+          setLoginPlatform(null);
+        }}
       />
       <ExportDialog
         open={exportOpen}

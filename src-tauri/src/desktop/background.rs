@@ -146,6 +146,60 @@ pub(crate) struct ScheduleOutcome {
     pub next_wake_ms: Option<i64>,
 }
 
+/// 额度探测的两个模型；顺序即事件数组里的顺序（Hy4 flash 在前）。
+const QUOTA_MODELS: [&str; 2] = ["hy4flash-free", "deepseek-v4.1-flash"];
+
+/// 一轮额度刷新的聚合结果。`payload` 就是 `quota:refreshed` 的 JSON 形状：
+/// iid → 该账号的模型额度数组；没拿到任何额度的账号不进 payload。
+#[derive(Debug, Default)]
+struct QuotaRound {
+    /// 拿到至少一条额度的账号数
+    success: usize,
+    /// 两档都没数据且没有失败的账号数
+    empty: usize,
+    /// 一档额度都没拿到且至少有一次失败的账号数
+    failed: usize,
+    payload: std::collections::HashMap<String, Vec<crate::app::model_quota::ModelFreeQuota>>,
+}
+
+impl QuotaRound {
+    /// 收齐一个账号的两档探测再归类：有数据优先算成功，
+    /// 全空但失败过算失败，否则算无数据。三类相加即账号总数。
+    fn record_account<E>(
+        &mut self,
+        iid: &str,
+        results: Vec<std::result::Result<Option<crate::app::model_quota::ModelFreeQuota>, E>>,
+    ) {
+        let mut rows = Vec::new();
+        let mut had_error = false;
+        for result in results {
+            match result {
+                Ok(Some(quota)) => rows.push(quota),
+                Ok(None) => {}
+                Err(_) => had_error = true,
+            }
+        }
+        if !rows.is_empty() {
+            self.success += 1;
+            self.payload.insert(iid.to_string(), rows);
+        } else if had_error {
+            self.failed += 1;
+        } else {
+            self.empty += 1;
+        }
+    }
+
+    fn detail(&self) -> String {
+        format!(
+            "{} 个账号：成功 {} · 无数据 {} · 失败 {}",
+            self.success + self.empty + self.failed,
+            self.success,
+            self.empty,
+            self.failed
+        )
+    }
+}
+
 pub(crate) async fn execute_schedule(
     db: &Arc<Db>,
     service: &Arc<crate::app::checkin::Service>,
@@ -396,6 +450,117 @@ pub(crate) async fn execute_schedule(
                 },
             }
         }
+        QuotaRefresh => {
+            // 账号清单是同步 DB 读；probe 是 async（内部还会再进 blocking 取凭据），
+            // 必须留在 async 上下文里跑，不能塞进 blocking 闭包里 await。
+            let listed = crate::app::runtime::blocking({
+                let db = db.clone();
+                move || {
+                    Ok::<Vec<String>, crate::app::error::AppError>(
+                        crate::app::accounts::repo::list(&db)?
+                            .into_iter()
+                            .filter(|account| {
+                                account.enabled
+                                    && account.has_secret
+                                    && crate::app::providers::platform_of(&account.iid)
+                                        == Some("workbuddy")
+                            })
+                            .map(|account| account.iid)
+                            .collect::<Vec<_>>(),
+                    )
+                }
+            })
+            .await;
+            let iids = match listed {
+                Ok(Ok(iids)) => iids,
+                Ok(Err(e)) => {
+                    return ScheduleOutcome {
+                        ok: false,
+                        detail: e.message.clone(),
+                        changed: true,
+                        next_wake_ms: None,
+                    }
+                }
+                Err(e) => {
+                    return ScheduleOutcome {
+                        ok: false,
+                        detail: e.to_string(),
+                        changed: true,
+                        next_wake_ms: None,
+                    }
+                }
+            };
+            let mut round = QuotaRound::default();
+            for iid in &iids {
+                let mut results = Vec::with_capacity(QUOTA_MODELS.len());
+                for model in QUOTA_MODELS {
+                    let result = service.probe_model_quota(iid, model).await;
+                    if let Err(err) = &result {
+                        log::fail(
+                            "model_quota",
+                            "quota_refresh_probe",
+                            format!("额度探测失败（{model}）"),
+                            err.message.clone(),
+                        );
+                    }
+                    results.push(result);
+                }
+                round.record_account(iid, results);
+            }
+            // 整轮结束才推：部分账号失败也把已拿到的结果交给界面，
+            // 且不另开 IPC 命令，前端只监听这一条事件。
+            events::emit("quota:refreshed", &round.payload);
+            ScheduleOutcome {
+                ok: round.failed == 0,
+                detail: round.detail(),
+                changed: round.success > 0,
+                next_wake_ms: None,
+            }
+        }
+        RotationRound => {
+            let db = db.clone();
+            // 与命令层同源：轮换要写客户端登录态，roots 必须取会话服务那份。
+            let roots = sessions.roots().clone();
+            let result = crate::app::runtime::blocking(move || {
+                crate::app::accounts::rotation::rotate(
+                    &db,
+                    &roots,
+                    &crate::app::accounts::rotation::RotationOptions::default(),
+                    |d| std::thread::sleep(d),
+                )
+            })
+            .await;
+            match result {
+                Ok(Ok(report)) => {
+                    events::emit("rotation:progress", &report);
+                    ScheduleOutcome {
+                        ok: report.failed == 0,
+                        detail: format!(
+                            "{} 个账号：切换 {} · 失败 {} · 跳过 {} · 恢复 {}",
+                            report.total,
+                            report.switched,
+                            report.failed,
+                            report.skipped,
+                            report.restored
+                        ),
+                        changed: report.switched > 0 || report.failed > 0,
+                        next_wake_ms: None,
+                    }
+                }
+                Ok(Err(e)) => ScheduleOutcome {
+                    ok: false,
+                    detail: e.message.clone(),
+                    changed: true,
+                    next_wake_ms: None,
+                },
+                Err(e) => ScheduleOutcome {
+                    ok: false,
+                    detail: e.to_string(),
+                    changed: true,
+                    next_wake_ms: None,
+                },
+            }
+        }
     }
 }
 
@@ -472,61 +637,92 @@ pub fn spawn_source_bridges() {
     });
 }
 
-/// 启动自动同步技能（STAGES §7.1）。开关在 kv `hub.auto_sync`，缺省视为开。
-/// 挪到启动 20 秒后执行，别跟账号列表抢首屏；MCP 不参与（见 `skills::sync_all` 的注释）。
-pub fn spawn_hub_auto_sync(db: Arc<Db>, hub: Arc<crate::app::hub::Hub>) {
+/// 技能 / MCP 实时同步：文件一变就刷新界面，库变了再按开关自动分发。
+///
+/// 旧行为是「启动 20 秒后跑一次」，用户改了技能库或平台目录要重启才看得到。
+/// 现在常驻轮询变更签名（只 stat 元数据，不读内容）：签名变了推 `hub:changed`，
+/// 前端据此重取快照；库变了且开关开着，顺带把落后于库的平台副本刷新一遍。
+/// 间隔由 `[hub] watch_interval_secs` 决定（账号配置页可改，0 = 仅启动时同步）。
+/// MCP 不参与自动分发（没有中心库，判断不了归属），但它的变化同样会刷新界面。
+pub fn spawn_hub_watch(db: Arc<Db>, hub: Arc<crate::app::hub::Hub>) {
     crate::app::runtime::runtime().spawn(async move {
-        let enabled = crate::app::runtime::blocking(move || {
-            db.kv_get("hub.auto_sync")
-                .ok()
-                .flatten()
-                .and_then(|v| serde_json::from_str::<bool>(&v).ok())
-                .unwrap_or(true)
-        })
-        .await;
-        // 读开关失败按缺省开处理；panic 导致的 Err 也走这一支
-        if !enabled.unwrap_or(true) {
-            return;
-        }
+        // 先按老规矩等 20 秒，别跟首屏抢 IO；这一轮同时补上「应用关着时改的库」
         tokio::time::sleep(std::time::Duration::from_secs(20)).await;
-        let report = crate::app::runtime::blocking(move || crate::app::hub::skills::sync_all(&hub))
-            .await
-            .unwrap_or_default();
-        if report.done() > 0 {
+
+        if auto_sync_enabled(&db).await {
+            let report = sync_now(hub.clone()).await;
+            if report.done() > 0 {
+                log::log(
+                    Level::Info,
+                    "hub",
+                    format!("启动自动同步：{}", report.summary()),
+                );
+            }
+        }
+
+        // 基线取在启动同步之后：同步自己写出来的文件不该算「用户改动」
+        let mut last = hub_signature(hub.clone()).await;
+        loop {
+            // 每轮重读间隔：账号配置页改完立即生效，不用重启
+            let interval = crate::app::config::get().hub.watch_interval_secs.min(60);
+            if interval == 0 {
+                // 关闭实时检测：保持常驻空转（改回非 0 后下一轮生效）
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                continue;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(interval)).await;
+            let now = hub_signature(hub.clone()).await;
+            if now == last {
+                continue;
+            }
+            let library_changed = now.library != last.library;
+            last = now;
+            // 平台侧或库变了：先让界面立刻看到最新状态
+            crate::app::events::emit("hub:changed", ());
+            if !library_changed || !auto_sync_enabled(&db).await {
+                continue;
+            }
+            let report = sync_now(hub.clone()).await;
+            if report.done() == 0 {
+                continue;
+            }
             log::log(
                 Level::Info,
                 "hub",
-                format!("启动自动同步：{}", report.summary()),
+                format!("技能自动同步：{}", report.summary()),
             );
+            // 同步刚写了平台目录：基线推到最新，免得下一轮把这次写入
+            // 当成新的外部改动再刷一遍
+            last = hub_signature(hub.clone()).await;
+            crate::app::events::emit("hub:changed", ());
         }
     });
 }
 
-/// 启动豆包 OpenAI 兼容接口（内嵌 axum，只绑 127.0.0.1）。
-/// 首次启动会自动生成 API Key；端口/Key 都存本地 kv。启动失败只记日志不阻塞主流程。
-/// 用户上次在设置页手动「停止」过就不自动起——那是明确意图，不该被开机流程覆盖。
-pub fn spawn_model_api(db: Arc<Db>) {
-    crate::app::runtime::runtime().spawn(async move {
-        // 等首屏稳定再绑端口，别和账号列表抢资源
-        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-        match crate::app::model_api::autostart(db).await {
-            Ok(Some(info)) => log::log(
-                Level::Info,
-                "model_api",
-                format!("豆包模型接口已启动：127.0.0.1:{}", info.port),
-            ),
-            Ok(None) => log::log(
-                Level::Info,
-                "model_api",
-                "豆包模型接口上次已被手动停止，本次不自动启动",
-            ),
-            Err(e) => log::log(
-                Level::Warn,
-                "model_api",
-                format!("豆包模型接口启动失败：{}", e.message),
-            ),
-        }
-    });
+/// 自动同步开关在 kv `hub.auto_sync`，缺省视为开；读失败也按开处理。
+async fn auto_sync_enabled(db: &Arc<Db>) -> bool {
+    let db = db.clone();
+    crate::app::runtime::blocking(move || {
+        db.kv_get("hub.auto_sync")
+            .ok()
+            .flatten()
+            .and_then(|v| serde_json::from_str::<bool>(&v).ok())
+            .unwrap_or(true)
+    })
+    .await
+    .unwrap_or(true)
+}
+
+async fn hub_signature(hub: Arc<crate::app::hub::Hub>) -> crate::app::hub::Signature {
+    crate::app::runtime::blocking(move || crate::app::hub::signature(&hub))
+        .await
+        .unwrap_or_default()
+}
+
+async fn sync_now(hub: Arc<crate::app::hub::Hub>) -> crate::app::hub::DeployReport {
+    crate::app::runtime::blocking(move || crate::app::hub::skills::sync_all(&hub))
+        .await
+        .unwrap_or_default()
 }
 
 /// 一次性去重回填：升级后的第一轮把存量行补进新口径（归一化标题/人员/逐源信息），
@@ -589,6 +785,70 @@ pub fn spawn_catalog_hot_sync(catalog: Arc<crate::app::catalog::Service>) {
 mod tests {
     use super::*;
     use chrono::{Local, TimeZone};
+
+    /// 事件 payload 的纯聚合测试：不发网络，只验证 iid → 模型数组这一形状，
+    /// 以及部分失败时已拿到的数据仍然整轮推出去。
+    #[test]
+    fn quota_round_payload_shape_is_iid_to_model_rows() {
+        use crate::app::model_quota::ModelFreeQuota;
+
+        let mut round = QuotaRound::default();
+        let hy4 = ModelFreeQuota {
+            model: "hy4flash-free".into(),
+            label: "Hy4 flash".into(),
+            percent: 46.0,
+            resets_at: Some(1_800_000_000_000),
+            read_at: Some(1_800_000_000_000),
+            exhausted: false,
+        };
+        let ds = ModelFreeQuota {
+            model: "deepseek-v4.1-flash".into(),
+            label: "DeepSeek V4.1 Flash".into(),
+            percent: 100.0,
+            resets_at: None,
+            read_at: Some(1_800_000_000_000),
+            exhausted: true,
+        };
+        round.record_account(
+            "workbuddy:u1",
+            vec![Ok::<_, ()>(Some(hy4)), Ok::<_, ()>(Some(ds))],
+        );
+        round.record_account(
+            "workbuddy:u2@intl",
+            vec![Ok::<_, ()>(None), Ok::<_, ()>(None)],
+        );
+        round.record_account(
+            "workbuddy:u3",
+            vec![Err("渠道校验未通过"), Err("渠道校验未通过")],
+        );
+        // 一档成功、一档失败：算成功，已拿到的那档照常进 payload。
+        let partial = ModelFreeQuota {
+            model: "hy4flash-free".into(),
+            label: "Hy4 flash".into(),
+            percent: 7.0,
+            resets_at: None,
+            read_at: None,
+            exhausted: false,
+        };
+        round.record_account(
+            "workbuddy:u4",
+            vec![Ok::<_, ()>(Some(partial)), Err(())],
+        );
+
+        assert_eq!(round.detail(), "4 个账号：成功 2 · 无数据 1 · 失败 1");
+        let value = serde_json::to_value(&round.payload).unwrap();
+        assert_eq!(value.as_object().unwrap().len(), 2, "无数据/全失败的账号不进 payload");
+        let rows = value["workbuddy:u1"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "同账号两个模型按探测顺序聚合");
+        assert_eq!(rows[0]["model"], "hy4flash-free");
+        assert_eq!(rows[0]["label"], "Hy4 flash");
+        assert_eq!(rows[0]["percent"], 46.0);
+        assert_eq!(rows[1]["model"], "deepseek-v4.1-flash");
+        assert_eq!(rows[1]["exhausted"], true);
+        assert_eq!(value["workbuddy:u4"].as_array().unwrap().len(), 1);
+        assert!(value["workbuddy:u2@intl"].is_null());
+        assert!(value["workbuddy:u3"].is_null());
+    }
 
     /// 调度循环的等待必须被夹住：永远 due 的规则最多 5 秒醒一次，
     /// 没有下次时刻时最多睡 30 分钟——两条都是打破死循环的硬约束。

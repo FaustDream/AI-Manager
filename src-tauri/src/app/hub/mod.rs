@@ -474,6 +474,51 @@ pub fn snapshot(hub: &Hub) -> HubSnapshot {
     }
 }
 
+/// 技能 / MCP 的变更签名：文件一变，签名就变。
+///
+/// 为什么不用文件监听：Windows 上网络盘与杀软都可能吞事件，轮询一个只 stat
+/// 不读内容的元数据指纹更简单可靠。拆成两段是为了区分「库里变了」和
+/// 「平台上变了」——前者要重新分发，后者只需要刷新界面。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Signature {
+    /// 技能库 `data/skills` 的指纹
+    pub library: u64,
+    /// 各平台技能目录 + MCP 配置文件的指纹
+    pub targets: u64,
+}
+
+/// 采集一次签名。只做元数据 stat，不读文件内容。
+pub fn signature(hub: &Hub) -> Signature {
+    use std::hash::{Hash, Hasher};
+    let library = skills::fingerprint_skill_tree(&skills::library(hub));
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for target in targets::TARGETS {
+        skills::fingerprint_skill_tree(&hub.skill_dir(target.key)).hash(&mut hasher);
+        // 没有可写 MCP 配置的平台（豆包）跳过：路径缺失本身就是稳定状态
+        if let Some(path) = hub.mcp_path(target.key) {
+            file_fingerprint(&path).hash(&mut hasher);
+        }
+    }
+    Signature {
+        library,
+        targets: hasher.finish(),
+    }
+}
+
+/// 单个文件的廉价指纹：只看长度与修改时间，不读内容。
+fn file_fingerprint(path: &Path) -> (u64, u64) {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return (0, 0);
+    };
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|since| since.as_millis() as u64)
+        .unwrap_or(0);
+    (meta.len(), mtime)
+}
+
 /// 把一条「软件自带」的 MCP 收进分发库。
 ///
 /// 收录 = 在它所在的平台原位补上归属标记（其余字段原样保留），从此它算本工具管的，
@@ -969,5 +1014,78 @@ mod tests {
             original,
             "原配置原样备份，可捞回"
         );
+    }
+
+    // 实时刷新靠签名变化触发：库/平台/MCP 任一处改了都必须被看见，
+    // 而且「平台侧改动」不能冒充「库里改动」，否则会误触发自动分发。
+    #[test]
+    fn signature_tracks_library_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = hub(dir.path());
+        let before = signature(&hub);
+
+        let folder = skills::library(&hub).join("demo");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("SKILL.md"), "---\nname: demo\n---\n").unwrap();
+        let added = signature(&hub);
+        assert_ne!(before.library, added.library, "库里新增技能必须改变库签名");
+
+        // 长度也变：即使 mtime 分辨率不够，指纹也必须能看出内容变了
+        std::fs::write(
+            folder.join("SKILL.md"),
+            "---\nname: demo\ndescription: 改过的描述\n---\n",
+        )
+        .unwrap();
+        let edited = signature(&hub);
+        assert_ne!(
+            added.library, edited.library,
+            "库里技能内容改动必须改变库签名"
+        );
+    }
+
+    #[test]
+    fn signature_separates_platform_side_from_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = hub(dir.path());
+        let before = signature(&hub);
+
+        let folder = hub.skill_dir(TargetKey::WorkBuddy).join("demo");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("SKILL.md"), "# demo\n").unwrap();
+        let after_skill = signature(&hub);
+        assert_eq!(
+            before.library, after_skill.library,
+            "平台侧改动不该动库签名，否则会误触发自动分发"
+        );
+        assert_ne!(
+            before.targets, after_skill.targets,
+            "平台侧新增技能必须改变目标签名"
+        );
+
+        let mcp = hub.mcp_path(TargetKey::WorkBuddy).unwrap();
+        std::fs::create_dir_all(mcp.parent().unwrap()).unwrap();
+        std::fs::write(&mcp, r#"{"mcpServers":{}}"#).unwrap();
+        let after_mcp = signature(&hub);
+        assert_ne!(
+            after_skill.targets, after_mcp.targets,
+            "MCP 配置改动必须改变目标签名"
+        );
+    }
+
+    // 技能库里的技能是 git 仓库：git status 之类只动 .git，不是技能内容变了，
+    // 不能因此刷新界面或触发自动分发。
+    #[test]
+    fn signature_ignores_git_noise() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = hub(dir.path());
+        let folder = skills::library(&hub).join("demo");
+        std::fs::create_dir_all(folder.join(".git")).unwrap();
+        std::fs::write(folder.join("SKILL.md"), "# demo\n").unwrap();
+        std::fs::write(folder.join(".git").join("index"), "v1").unwrap();
+        let before = signature(&hub);
+
+        std::fs::write(folder.join(".git").join("index"), "version-2-longer").unwrap();
+        let after = signature(&hub);
+        assert_eq!(before, after, ".git 变动不是技能内容变动");
     }
 }

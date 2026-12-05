@@ -106,7 +106,7 @@ function LogsPane() {
     return () => window.clearInterval(timer);
   }, []);
 
-  // 从接口反代等页面跳进来时带一次性预设（模块/关键词），读完即删
+  // 从其他页面跳进来时带一次性预设（模块/关键词），读完即删
   useEffect(() => {
     const preset = takePreset<{ module?: string; keyword?: string; view?: View }>('logs');
     if (!preset) return;

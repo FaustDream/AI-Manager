@@ -8,7 +8,7 @@
 //!
 //! 凭据边界：Cookie 只在内存里拼成请求头，不写订单库、不进日志、不进导出文件。
 
-use crate::app::cdp::{self, CdpClient};
+use crate::app::cdp::{self, BrowserMode, CdpClient};
 use crate::app::error::{AppError, ErrorKind, Result};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -61,7 +61,7 @@ pub struct CdpSession {
 
 impl CdpSession {
     /// 打开一个平台会话。`url` 是宿主页（抓取时是订单页，登录时是登录页）。
-    pub async fn open(platform: &str, url: &str, headless: bool) -> Result<Self> {
+    pub async fn open(platform: &str, url: &str, mode: BrowserMode) -> Result<Self> {
         let profile = crate::app::paths::orders_profiles_dir().join(platform);
         std::fs::create_dir_all(&profile)?;
         let browser = cdp::discover_browsers().into_iter().next().ok_or_else(|| {
@@ -70,7 +70,7 @@ impl CdpSession {
                 "没有找到可用的 Chrome / Edge，请安装后再试",
             )
         })?;
-        let mut child = cdp::launch_browser(&browser.id, &profile, url, headless)?;
+        let mut child = cdp::launch_browser(&browser.id, &profile, url, mode)?;
 
         let ws_url = match cdp::read_devtools_port(&profile).await {
             Ok(url) => url,
@@ -189,6 +189,31 @@ impl CdpSession {
         Ok(())
     }
 
+    /// 把一段 `name=value; ...` 写回浏览器 profile。
+    ///
+    /// Rust 侧直连二维码接口时，响应 Set-Cookie 不会自动落进浏览器；
+    /// 扫码确认后的跳转页要走浏览器，必须先把这次会话的 Cookie 写回去。
+    pub async fn set_cookie_string(&mut self, cookie: &str, url: &str) -> Result<()> {
+        for pair in cookie.split(';') {
+            let pair = pair.trim();
+            let Some((name, value)) = pair.split_once('=') else {
+                continue;
+            };
+            if name.is_empty() {
+                continue;
+            }
+            let _ = self
+                .cdp
+                .call(
+                    "Network.setCookie",
+                    json!({ "name": name, "value": value, "url": url }),
+                    Some(&self.session_id),
+                )
+                .await;
+        }
+        Ok(())
+    }
+
     /// 删除一条 Cookie（淘宝「扫码成功后先清旧 unb」用）。
     pub async fn delete_cookie(&mut self, name: &str, domain: &str) -> Result<()> {
         self.cdp
@@ -199,6 +224,173 @@ impl CdpSession {
             )
             .await?;
         Ok(())
+    }
+
+    /// 页面里所有 frame 的 id（含跨域 iframe）。
+    ///
+    /// 闲鱼登录码在 `passport.goofish.com` 的 iframe 里，只扫主文档够不着。
+    pub async fn frame_ids(&mut self) -> Result<Vec<String>> {
+        let tree = self
+            .cdp
+            .call("Page.getFrameTree", json!({}), None)
+            .await?;
+        let mut out = Vec::new();
+        if let Some(root) = tree.get("frameTree") {
+            collect_frame_ids(root, &mut out);
+        }
+        Ok(out)
+    }
+
+    /// 在指定 frame 的 isolated world 里执行脚本。
+    ///
+    /// isolated world 能读跨域 iframe 的 DOM（canvas.toDataURL / img），
+    /// 但不碰页面 JS 变量，正适合只做二维码提取。
+    pub async fn evaluate_in_frame(
+        &mut self,
+        frame_id: &str,
+        expression: &str,
+        timeout: Duration,
+    ) -> Result<Value> {
+        let world = self
+            .cdp
+            .call(
+                "Page.createIsolatedWorld",
+                json!({
+                    "frameId": frame_id,
+                    "worldName": "orders-qr",
+                    "grantUniveralAccess": true
+                }),
+                None,
+            )
+            .await?;
+        let Some(context_id) = world.get("executionContextId").and_then(Value::as_i64) else {
+            return Ok(Value::Null);
+        };
+        let resp = self
+            .cdp
+            .call_with_timeout(
+                "Runtime.evaluate",
+                json!({
+                    "expression": expression,
+                    "awaitPromise": true,
+                    "returnByValue": true,
+                    "contextId": context_id
+                }),
+                None,
+                timeout,
+            )
+            .await?;
+        // frame 导航中抛异常是常态，返回空值让调用方继续找下一个 frame
+        if resp.get("exceptionDetails").is_some() {
+            return Ok(Value::Null);
+        }
+        Ok(resp
+            .get("result")
+            .and_then(|r| r.get("value"))
+            .cloned()
+            .unwrap_or(Value::Null))
+    }
+
+    /// 把原本移出屏幕的窗口搬回可见区域。
+    ///
+    /// 二维码提取失败时的兜底：让用户能在窗口里手动完成登录，
+    /// 而不是对着一个空白弹窗干等。
+    pub async fn show_window(&mut self) -> Result<()> {
+        let targets = self
+            .cdp
+            .call("Target.getTargets", json!({}), None)
+            .await?;
+        let target_id = targets
+            .get("targetInfos")
+            .and_then(Value::as_array)
+            .and_then(|infos| {
+                infos.iter().find(|target| {
+                    target.get("type").and_then(Value::as_str) == Some("page")
+                })
+            })
+            .and_then(|target| target.get("targetId").and_then(Value::as_str));
+        let Some(target_id) = target_id else {
+            return Ok(());
+        };
+        let window = self
+            .cdp
+            .call(
+                "Browser.getWindowForTarget",
+                json!({ "targetId": target_id }),
+                None,
+            )
+            .await?;
+        let Some(window_id) = window.get("windowId").and_then(Value::as_i64) else {
+            return Ok(());
+        };
+        self.cdp
+            .call(
+                "Browser.setWindowBounds",
+                json!({
+                    "windowId": window_id,
+                    "bounds": {
+                        "windowState": "normal",
+                        "left": 120,
+                        "top": 120,
+                        "width": 1280,
+                        "height": 960
+                    }
+                }),
+                None,
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// 二维码候选区域：iframe / canvas / 大尺寸 img 的位置。
+    ///
+    /// 各平台登录页结构不同：闲鱼码在 iframe，京东/拼多多可能是主文档 canvas，
+    /// 元素级脚本都取不到时，把候选区域截图回传，弹窗里至少能显示一张可扫的码图。
+    pub async fn qr_candidate_rects(&mut self) -> Result<Vec<(f64, f64, f64, f64)>> {
+        const SCRIPT: &str = r#"(function () {
+          const out = [];
+          const push = (el) => {
+            const r = el.getBoundingClientRect();
+            if (r.width >= 120 && r.height >= 120) {
+              out.push({ x: r.x, y: r.y, width: r.width, height: r.height });
+            }
+          };
+          document.querySelectorAll('iframe, canvas, img').forEach(push);
+          if (!out.length) {
+            out.push({ x: 0, y: 0, width: window.innerWidth, height: window.innerHeight });
+          }
+          return out;
+        })()"#;
+        let resp = self
+            .cdp
+            .call(
+                "Runtime.evaluate",
+                json!({
+                    "expression": SCRIPT,
+                    "awaitPromise": false,
+                    "returnByValue": true
+                }),
+                Some(&self.session_id),
+            )
+            .await?;
+        let Some(values) = resp
+            .get("result")
+            .and_then(|r| r.get("value"))
+            .and_then(Value::as_array)
+        else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for value in values {
+            let x = value.get("x").and_then(Value::as_f64).unwrap_or(0.0);
+            let y = value.get("y").and_then(Value::as_f64).unwrap_or(0.0);
+            let width = value.get("width").and_then(Value::as_f64).unwrap_or(0.0);
+            let height = value.get("height").and_then(Value::as_f64).unwrap_or(0.0);
+            if width >= 120.0 && height >= 120.0 {
+                out.push((x, y, width, height));
+            }
+        }
+        Ok(out)
     }
 
     /// 截取页面一块区域（二维码是 img/背景图时用：不重新请求图片，
@@ -280,15 +472,33 @@ impl CdpSession {
     }
 
     /// 优雅关闭：`Browser.close` → 等进程退出 → 硬杀兜底。profile 保留。
+    ///
+    /// 多等一会儿再杀：Chrome 正常退出时才把会话 Cookie 刷进 profile，
+    /// 立刻 kill 会让「刚扫码成功、抓取又说没登录」。
     pub async fn close(mut self) {
         let _ = tokio::time::timeout(
             Duration::from_millis(800),
             self.cdp.call("Browser.close", json!({}), None),
         )
         .await;
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        tokio::time::sleep(Duration::from_millis(1200)).await;
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+fn collect_frame_ids(node: &Value, out: &mut Vec<String>) {
+    if let Some(id) = node
+        .get("frame")
+        .and_then(|frame| frame.get("id"))
+        .and_then(Value::as_str)
+    {
+        out.push(id.to_string());
+    }
+    if let Some(children) = node.get("childFrames").and_then(Value::as_array) {
+        for child in children {
+            collect_frame_ids(child, out);
+        }
     }
 }
 

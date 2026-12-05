@@ -581,43 +581,6 @@ pub async fn account_task_board_reset(
     result.map_err(err_text)
 }
 
-/// 更新账号 Token 并立即生效。只记平台与长度，**不记令牌本身**。
-pub async fn account_update_token(
-    state: &AppState,
-    iid: String,
-    token: String,
-    expires_at: Option<i64>,
-) -> std::result::Result<crate::app::accounts::token::UpdateTokenOutcome, String> {
-    let db = state.db.clone();
-    let target = iid.clone();
-    let len = token.chars().count();
-    let started = std::time::Instant::now();
-    let result = crate::app::runtime::blocking(move || {
-        crate::app::accounts::token::update_token(&db, &target, &token, expires_at)
-    })
-    .await
-    .map_err(err_text)?;
-    match &result {
-        Ok(out) => log::action(
-            "account_update_token",
-            "user",
-            true,
-            started.elapsed().as_millis() as u64,
-            format!(
-                "更新 Token {iid}：{} · {len} 字符 · {}",
-                out.platform, out.message
-            ),
-        ),
-        Err(e) => log::fail(
-            "accounts",
-            "account_update_token",
-            format!("更新 Token {iid} 失败：{}", e.message),
-            serde_json::json!({ "kind": e.kind.as_str(), "iid": iid, "len": len }).to_string(),
-        ),
-    }
-    result.map_err(err_text)
-}
-
 /// 批量刷新凭据：按平台分组，每家客户端只重扫一次。
 /// `iids` 为空表示刷新库里全部账号。
 pub async fn account_refresh_credentials(
@@ -823,4 +786,103 @@ pub async fn account_set_note(
     .map_err(|e| err_text(AppError::new(ErrorKind::Io, e.to_string())))?
     .map_err(err_text)?;
     Ok(saved)
+}
+
+// ---------------------------------------------------------------- 批量凭据轮换
+
+use std::sync::{Mutex, OnceLock};
+
+/// 只保存最近一次报告：轮换是同步命令，await 期间界面用 busy 态即可，
+/// 不需要跨命令的 running 标志。
+static LAST_ROTATION: OnceLock<Mutex<Option<crate::app::accounts::rotation::RotationReport>>> =
+    OnceLock::new();
+
+fn last_rotation() -> &'static Mutex<Option<crate::app::accounts::rotation::RotationReport>> {
+    LAST_ROTATION.get_or_init(|| Mutex::new(None))
+}
+
+/// 命令层状态：running 恒为 false（同步命令由前端 busy 态表达），last 是最近一次报告。
+#[derive(serde::Serialize)]
+pub struct RotationStatus {
+    pub running: bool,
+    pub last: Option<crate::app::accounts::rotation::RotationReport>,
+}
+
+/// 轮换前先看能切哪些、切不了的原因；只读，不碰登录态。
+pub async fn account_rotation_preview(
+    state: &AppState,
+) -> std::result::Result<crate::app::accounts::rotation::RotationPreview, String> {
+    let db = state.db.clone();
+    crate::app::runtime::blocking(move || crate::app::accounts::rotation::preview(&db))
+        .await
+        .map_err(|e| err_text(AppError::new(ErrorKind::Io, e.to_string())))?
+        .map_err(err_text)
+}
+
+/// 批量轮换一轮：seconds 在命令层换算成毫秒，缺省项沿用 rotation 模块的默认值。
+pub async fn account_rotation_run(
+    state: &AppState,
+    iids: Option<Vec<String>>,
+    settle_secs: Option<f64>,
+    gap_secs: Option<f64>,
+    restore: Option<bool>,
+) -> std::result::Result<crate::app::accounts::rotation::RotationReport, String> {
+    let db = state.db.clone();
+    // 轮换要写客户端登录态，roots 与 switch 同源
+    let roots = state.sessions.roots().clone();
+    let started = std::time::Instant::now();
+    let mut opts = crate::app::accounts::rotation::RotationOptions::default();
+    // 只覆盖显式传入的项，其余留给 Default：前端不必每次带全参数
+    if let Some(secs) = settle_secs {
+        opts.settle_ms = (secs.max(0.0) * 1000.0).round() as u64;
+    }
+    if let Some(secs) = gap_secs {
+        opts.gap_ms = (secs.max(0.0) * 1000.0).round() as u64;
+    }
+    if let Some(restore) = restore {
+        opts.restore_origin = restore;
+    }
+    opts.iids = iids;
+
+    let report = crate::app::runtime::blocking(move || {
+        crate::app::accounts::rotation::rotate(&db, &roots, &opts, |d| std::thread::sleep(d))
+    })
+    .await
+    .map_err(|e| err_text(AppError::new(ErrorKind::Io, e.to_string())))?
+    .map_err(err_text)?;
+
+    // 只记数字：iid 明细与任何凭据都不进日志
+    log::action(
+        "account_rotation_run",
+        "user",
+        report.failed == 0,
+        started.elapsed().as_millis() as u64,
+        format!(
+            "批量凭据轮换：{} 个账号 · 切换 {} · 失败 {} · 跳过 {} · 恢复 {} · 耗时 {}ms",
+            report.total,
+            report.switched,
+            report.failed,
+            report.skipped,
+            report.restored,
+            report.ms
+        ),
+    );
+    // 同步命令已把完整报告作为返回值交给界面，这里不再发 rotation:progress，
+    // 否则按钮路径会 toast 两次。定时任务在后台跑，才需要由事件通知界面。
+    *last_rotation()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(report.clone());
+    Ok(report)
+}
+
+/// 最近一次轮换报告。命令都是同步的，不存在「正在跑」的跨命令状态。
+pub async fn account_rotation_status() -> std::result::Result<RotationStatus, String> {
+    let last = last_rotation()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    Ok(RotationStatus {
+        running: false,
+        last,
+    })
 }
