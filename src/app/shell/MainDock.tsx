@@ -1,10 +1,10 @@
-// 全局主导航：底部胶囊按 macOS Dock 的方式工作——悬停邻近放大，按住图标拖动时
-// 两侧让位、松手落位，顺序持久化到「导航顺序」这一份偏好里。
+// 全局主导航：底部胶囊按 macOS Dock 的方式工作——指针滑过时以它为中心连续放大、两侧让位；
+// 按住图标拖动排序、松手落位，顺序持久化到「导航顺序」这一份偏好里。
 //
 // 顺序真源只有 `NAV_ORDER_KEY`：Shell 用它排能力清单（同时影响命令面板与快捷键编号），
 // 这里用它排 Dock 全部图标（含搜索 / 日志 / 退出）。新增能力不写存档会自然排在末尾，
 // 存档里下线的能力被忽略，不需要迁移。
-import { Fragment, useCallback, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { LucideIcon } from 'lucide-react';
 import type { Capability } from '@/app/router';
 import { cn } from '@/components/ui/button';
@@ -14,7 +14,7 @@ import { runCmd } from '@/lib/cmd';
 import { trackSheen } from '@/lib/sheen';
 import { orderItems, reorderIds } from '@/lib/ui-state';
 import { navIcon } from './nav-icons';
-import { dockScale, dockShift, dropIndex } from './dock-motion';
+import { dockMagnify, dockShift, dockSpread, dropIndex } from './dock-motion';
 
 type DockItem = {
   id: string;
@@ -51,10 +51,14 @@ export function MainDock({
 }) {
   const [quit, setQuit] = useState(false);
   const [quitting, setQuitting] = useState(false);
-  const [hover, setHover] = useState<string | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
   const [drop, setDrop] = useState<{ id: string; before: boolean } | null>(null);
   const [step, setStep] = useState(44);
+  // 悬停放大：null = 静置。两个数组与 items 的下标一一对应。
+  const [mag, setMag] = useState<{ scales: number[]; shifts: number[] } | null>(null);
+  const navRef = useRef<HTMLElement | null>(null);
+  const frame = useRef(0);
+  const pointerX = useRef(0);
   const dragRef = useRef<DragState | null>(null);
   const dropRef = useRef<{ id: string; before: boolean } | null>(null);
   // 拖完 pointerup 会紧跟一次 click：不该顺手打开刚拖到的那个页面
@@ -119,9 +123,40 @@ export function MainDock({
   );
 
   const ids = useMemo(() => items.map((item) => item.id), [items]);
-  const hoverIndex = hover ? ids.indexOf(hover) : -1;
   const to = dropIndex(ids, dragging, drop?.id ?? null, drop?.before ?? false);
   const from = dragging ? ids.indexOf(dragging) : -1;
+
+  // 放大量按「布局上」的图标中心算（offsetLeft），不读 getBoundingClientRect：
+  // 后者量的是变换后的位置，拿它当中心会变成「放大 → 中心偏移 → 再放大」的反馈环。
+  // 指针事件再密也只在下一帧算一次。
+  const scheduleMagnify = useCallback(() => {
+    if (frame.current) return;
+    frame.current = requestAnimationFrame(() => {
+      frame.current = 0;
+      const nav = navRef.current;
+      const buttons = nav?.querySelectorAll<HTMLElement>('[data-dock-id]');
+      if (!nav || !buttons || buttons.length === 0) return;
+      const base = buttons[0].offsetWidth;
+      const left = nav.getBoundingClientRect().left;
+      const distances = Array.from(
+        buttons,
+        (button) => left + button.offsetLeft + button.offsetWidth / 2 - pointerX.current,
+      );
+      const scales = dockMagnify(distances, base);
+      setMag({ scales, shifts: dockSpread(scales, base) });
+    });
+  }, []);
+
+  useEffect(() => () => cancelAnimationFrame(frame.current), []);
+
+  const onDockMove = (event: React.PointerEvent) => {
+    // 拖拽排序进行中不参与放大：让位要按「一个位宽」算，两个变换会互相干扰。
+    // 系统「减少动画」不在这里拦：放大是指针的直接反馈，照常生效，
+    // 只是全局样式会把过渡压成瞬时（与「回到顶部」改瞬时滚动同一口径）。
+    if (dragRef.current) return;
+    pointerX.current = event.clientX;
+    scheduleMagnify();
+  };
 
   /** 落点语义与 `reorderIds` 一致：插到目标之前或之后。 */
   const move = useCallback(
@@ -143,10 +178,11 @@ export function MainDock({
   const startDrag = (event: React.PointerEvent, id: string) => {
     if (event.button !== 0 || quitting) return;
     const button = event.currentTarget as HTMLButtonElement;
-    // 一个位宽 = 图标宽 + gap；窄屏下按钮变小，这里按实际尺寸取，不让位动画不跳动
-    const rect = button.getBoundingClientRect();
+    // 一个位宽 = 图标宽 + gap。取布局宽度而不是 getBoundingClientRect：按下时图标可能正被放大；
+    // 窄屏下按钮变小，按实际尺寸取，让位动画才不会跳动
     const gap = parseFloat(getComputedStyle(button.parentElement ?? button).gap) || 6;
-    setStep(rect.width + gap);
+    setStep(button.offsetWidth + gap);
+    setMag(null);
 
     const state: DragState = { id, x: event.clientX, y: event.clientY, started: false, ghost: null };
     dragRef.current = state;
@@ -214,15 +250,17 @@ export function MainDock({
     <>
       <div className="pointer-events-none fixed inset-x-0 bottom-0 z-30 flex justify-center">
         <nav
+          ref={navRef}
           aria-label="主导航：拖动图标排序，Alt+方向键也可调整"
           className="module-dock pointer-events-auto"
-          onPointerLeave={() => setHover(null)}
+          onPointerMove={onDockMove}
+          onPointerLeave={() => setMag(null)}
         >
           {items.map((item, index) => {
             const Icon = item.icon;
             const quittingItem = item.id === 'quit' && quitting;
-            const scale = dockScale(index, hoverIndex) + (item.active ? 0.05 : 0);
-            const lift = (scale - 1) * 12;
+            const scale = mag?.scales[index] ?? 1;
+            const shift = dockShift(index, from, to, step) + (mag?.shifts[index] ?? 0);
             return (
               <Fragment key={item.id}>
               {groupStarts.has(item.id) && index > 0 && (
@@ -236,7 +274,6 @@ export function MainDock({
                   aria-current={item.active ? 'page' : undefined}
                   aria-busy={quittingItem || undefined}
                   disabled={quittingItem}
-                  onPointerEnter={() => setHover(item.id)}
                   onPointerMove={(event) => trackSheen(event.currentTarget, event)}
                   onPointerDown={(event) => startDrag(event, item.id)}
                   onKeyDown={(event) => {
@@ -257,10 +294,13 @@ export function MainDock({
                     item.active && 'shadow-[0_0_14px_rgb(199_210_254_/_0.55)]',
                   )}
                   style={{
-                    transform: `translate(${dockShift(index, from, to, step)}px, ${-lift}px) scale(${scale})`,
+                    // 只做横向位移：缩放的原点在底边中点（见样式），放大自然向上长
+                    transform: `translate(${shift}px, 0) scale(${scale})`,
+                    // 放得越大越靠上画，相邻图标叠出来的那一角不会被盖住
+                    zIndex: mag ? Math.round(scale * 100) : undefined,
                   }}
                 >
-                  <Icon size={16} strokeWidth={1.7} />
+                  <Icon size={22} strokeWidth={1.7} />
                 </button>
               </Tooltip>
               </Fragment>

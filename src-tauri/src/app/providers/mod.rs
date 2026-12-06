@@ -191,6 +191,7 @@ pub trait Provider: Send + Sync {
     }
 
     /// 可领取的活动套餐（ZCode）。默认不支持，其他平台不需要实现。
+    /// 领取本身不在 trait 里：它要等界面完成安全验证，编排在 `zcode::claim`。
     async fn claim_plans(
         &self,
         _cred: &Credential,
@@ -199,19 +200,6 @@ pub trait Provider: Send + Sync {
         Err(AppError::new(
             ErrorKind::Unsupported,
             format!("{} 没有可领取的活动套餐", self.label()),
-        ))
-    }
-
-    /// 领取一个活动套餐（ZCode）。默认不支持。
-    async fn claim_plan(
-        &self,
-        _cred: &Credential,
-        _http: &dyn Http,
-        _plan_id: &str,
-    ) -> Result<crate::app::providers::zclaim::ClaimOutcome> {
-        Err(AppError::new(
-            ErrorKind::Unsupported,
-            format!("{} 暂不支持领取活动套餐", self.label()),
         ))
     }
 

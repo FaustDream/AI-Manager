@@ -63,7 +63,7 @@ pub use refresh::{refresh_all, refresh_status, RefreshReport};
 /// 推送**一行**账号的最新视图。批量动作里每完成一个账号就发一次，
 /// 界面据此逐行更新，不必等整批结束才看到变化。
 ///
-/// 口径与 `account_list` 完全一致（hydrate → 脱敏 → 登录态装饰），
+/// 口径与 `account_list` 完全一致（hydrate → ZCode 额度读数 → 脱敏 → 登录态装饰 → CodeBuddy 落位），
 /// 否则实时推来的行和随后整表重取的行会闪一下不一样的值。
 /// 事件是刷新提示不是可靠队列：读不到账号就静默跳过，不影响主流程。
 pub async fn emit_account(db: Arc<Db>, iid: &str) {
@@ -72,6 +72,7 @@ pub async fn emit_account(db: Arc<Db>, iid: &str) {
     let row = blocking(move || {
         let mut rows = repo::list(&read_db)?;
         crate::app::checkin::store::hydrate(&read_db, &mut rows, &crate::app::clock::SystemClock);
+        crate::app::zcode::quota::decorate(&read_db, &mut rows);
         Ok::<_, AppError>(rows.into_iter().find(|row| row.iid == wanted))
     })
     .await;
@@ -82,6 +83,11 @@ pub async fn emit_account(db: Arc<Db>, iid: &str) {
     if login_state::decorate_one(db, &mut row).await.is_err() {
         return;
     }
+    decorate_codebuddy(
+        &crate::app::clients::Roots::system(),
+        std::slice::from_mut(&mut row),
+    )
+    .await;
     crate::app::events::emit("account:updated", &row);
 }
 pub use rotation::{preview as rotation_preview, rotate, RotationItem, RotationOptions, RotationPreview, RotationReport, RotationState};
@@ -106,5 +112,29 @@ pub fn edition_of(key: &str) -> &'static str {
         "intl"
     } else {
         "cn"
+    }
+}
+
+/// 给账号行补上 CodeBuddy 落位（`AccountView.codebuddy`）：账号列表与单行推送共用，
+/// 两条路径给出的行才长得一样。
+///
+/// 两端登录态**每次调用只读一遍**，再按 uid 对到各行——逐行各读一遍等于把同一份
+/// 客户端文件读 N 遍。没有国内版行时不读盘。
+/// 读失败就整批留 `None`：落位读不到不该连账号列表一起拖垮，界面也不猜。
+pub async fn decorate_codebuddy(
+    roots: &crate::app::clients::Roots,
+    rows: &mut [view::AccountView],
+) {
+    if !rows.iter().any(|row| row.codebuddy_uid().is_some()) {
+        return;
+    }
+    let roots = roots.clone();
+    match blocking(move || crate::app::providers::codebuddy::statuses(&roots)).await {
+        Ok(statuses) => view::apply_codebuddy(rows, &statuses),
+        Err(e) => crate::app::log::log(
+            crate::app::log::Level::Warn,
+            "accounts",
+            format!("读取 CodeBuddy 登录态失败，账号行不带落位：{}", e.message),
+        ),
     }
 }

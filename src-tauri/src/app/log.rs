@@ -1343,6 +1343,10 @@ mod tests {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::TempDir::new().unwrap();
         init_at(Level::Debug, dir.path()).unwrap();
+        // 写样本到读首尾之间，别的模块的用例可能往这份全局日志里追加一行（末行就成了「现在」）。
+        // 占住写入入口的锁把它们挡在门外；不能占落盘锁 `slot()`——`span` 经 `logs_dir` 也要取它，
+        // 而 Mutex 不可重入，会把本用例自己锁死
+        let _gate = pending().lock().unwrap_or_else(|e| e.into_inner());
         std::fs::write(
             dir.path().join("app.jsonl"),
             concat!(
@@ -1364,6 +1368,8 @@ mod tests {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::TempDir::new().unwrap();
         init_at(Level::Debug, dir.path()).unwrap();
+        // 同 span_reads_first_and_last_line：读之前不能让别的用例的日志行插进来
+        let _gate = pending().lock().unwrap_or_else(|e| e.into_inner());
 
         let span = span().unwrap();
         assert!(span.earliest.is_none() && span.latest.is_none());
@@ -1382,6 +1388,8 @@ mod tests {
                 "{{\"ts\":\"2026-11-17T10:0{index}:00+08:00\",\"level\":\"info\",\"module\":\"a\",\"message\":\"第{index}行\"}}\n"
             ));
         }
+        // 同 span_reads_first_and_last_line：写样本到读上下文之间占住写入入口
+        let _gate = pending().lock().unwrap_or_else(|e| e.into_inner());
         std::fs::write(dir.path().join("app.jsonl"), rows).unwrap();
 
         let ctx = context(Some(2), Some("2026-11-17T10:02:00+08:00"), 1, 1).unwrap();

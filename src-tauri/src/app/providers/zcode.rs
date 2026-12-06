@@ -72,7 +72,7 @@ impl ZCodeProvider {
     }
 
     /// 客户端是否在运行。生产路径走真实探测，测试由 `assume_alive` 覆盖。
-    fn client_running(&self) -> bool {
+    pub(crate) fn client_running(&self) -> bool {
         self.alive
             .unwrap_or_else(|| process::process_running(&["ZCode.exe", "zcode.exe"]))
     }
@@ -87,6 +87,12 @@ impl ZCodeProvider {
 
     pub fn config_path(&self) -> PathBuf {
         self.v2().join("config.json")
+    }
+
+    /// 新代际客户端的标记：有 `provider_config.json` 就不再读写 `config.json` 的 provider 段
+    /// （coding-plan 的 apiKey 挪进了 credentials.json）。
+    pub fn new_gen(&self) -> bool {
+        self.v2().join("provider_config.json").exists()
     }
 
     fn telemetry_path(&self) -> PathBuf {
@@ -367,7 +373,7 @@ fn jwt_payload(token: &str) -> Map<String, Value> {
         .unwrap_or_default()
 }
 
-fn is_logged_in(creds: &Value) -> bool {
+pub(crate) fn is_logged_in(creds: &Value) -> bool {
     let Some(obj) = creds.as_object() else {
         return false;
     };
@@ -618,15 +624,6 @@ impl Provider for ZCodeProvider {
         http: &dyn Http,
     ) -> Result<Vec<crate::app::providers::zclaim::ClaimPlan>> {
         super::zclaim::claimable(cred, http, None).await
-    }
-
-    async fn claim_plan(
-        &self,
-        cred: &Credential,
-        http: &dyn Http,
-        plan_id: &str,
-    ) -> Result<crate::app::providers::zclaim::ClaimOutcome> {
-        super::zclaim::claim(cred, http, None, plan_id).await
     }
 }
 
@@ -1156,49 +1153,50 @@ pub fn request_id() -> String {
 
 // ------------------------------------------------------------------ 切换
 
-/// 把一份档案写回客户端。调用方负责先确认客户端已关闭。
-pub fn switch_to(
-    provider: &ZCodeProvider,
-    account_id: &str,
-    name: &str,
-    cred: &Credential,
-) -> Result<SwitchOutcome> {
-    let Some(creds) = cred.meta_json("credentials").filter(|v| v.is_object()) else {
-        return Err(AppError::new(
+/// 账号库里存的登录凭据能不能写回客户端：得有一份已登录的 credentials.json。
+pub(crate) fn login_credentials(cred: &Credential) -> Result<Value> {
+    let creds = cred.meta_json("credentials").filter(|v| v.is_object()).cloned().ok_or_else(|| {
+        AppError::new(
             ErrorKind::Invalid,
             "这条账号里没有 ZCode 登录凭据，无法切换",
-        ));
-    };
-    if !is_logged_in(creds) {
+        )
+    })?;
+    if !is_logged_in(&creds) {
         return Err(AppError::new(
             ErrorKind::Invalid,
             "登录凭据已经失效，请重新授权一次该账号",
         ));
     }
-    if provider.current_id().as_deref() == Some(account_id) {
-        return Err(AppError::new(
-            ErrorKind::Invalid,
-            "这个账号就是客户端当前登录的账号，不需要切换",
-        ));
-    }
-    if provider.client_running() {
-        return Err(AppError::new(
-            ErrorKind::ClientRunning,
-            "请先关闭 ZCode 客户端再切换",
-        ));
-    }
+    Ok(creds)
+}
 
+/// 写入面：把一份登录写进客户端，**不做任何前置判断**（关客户端、目标是否已是当前登录
+/// 等卫语句由调用方负责）。账号库的切换与旧入口共用这一处，设备身份、套餐缓存、
+/// 域名族这些副作用才不会两边各做一半。
+///
+/// `apply_arms`：客户端运行中（热切换）不写 ARMS 指纹文件——它会被客户端内存里的状态盖回去。
+pub(crate) fn write_login(
+    provider: &ZCodeProvider,
+    creds: &Value,
+    config: Option<&Value>,
+    device_mid: Option<&str>,
+    arms_uid: Option<&str>,
+    apply_arms: bool,
+) -> Result<()> {
     let target = provider.credentials_path();
     // 写的是原始密文，不是解密后的明文：密钥由机器推导，重新加密反而可能与客户端不一致
     fsx::write_atomic(&target, &serde_json::to_vec_pretty(creds)?)?;
 
-    if let Some(config) = cred.meta_json("config").filter(|v| v.is_object()) {
-        let path = provider.config_path();
-        fsx::write_atomic(&path, &serde_json::to_vec_pretty(config)?)?;
+    // 新代际客户端不读 config.json 的 provider 段：拿旧快照盖上去只会把它的配置冲掉
+    if !provider.new_gen() {
+        if let Some(config) = config.filter(|v| v.is_object()) {
+            let path = provider.config_path();
+            fsx::write_atomic(&path, &serde_json::to_vec_pretty(config)?)?;
+        }
     }
 
     // 设备身份与账号绑定：不换的话两个账号在服务端是同一台设备，额度会串
-    if let Some(mid) = cred.meta_str("device_mid").filter(|s| !s.is_empty()) {
+    if let Some(mid) = device_mid.filter(|s| !s.is_empty()) {
         let path = provider.telemetry_path();
         let mut data = ZCodeProvider::read_json(&path).unwrap_or_else(|| json!({}));
         if let Some(obj) = data.as_object_mut() {
@@ -1206,8 +1204,10 @@ pub fn switch_to(
             fsx::write_atomic(&path, &serde_json::to_vec_pretty(&data)?)?;
         }
     }
-    if let Some(arms) = cred.meta_str("arms_uid").filter(|s| !s.is_empty()) {
-        write_arms_uid(provider, arms)?;
+    if apply_arms {
+        if let Some(arms) = arms_uid.filter(|s| !s.is_empty()) {
+            write_arms_uid(provider, arms)?;
+        }
     }
 
     // 套餐缓存里是上一个账号的额度，留着会让界面显示错人的剩余量
@@ -1221,6 +1221,38 @@ pub fn switch_to(
         }
     }
     align_family_domain(provider, creds);
+    Ok(())
+}
+
+/// 把一份档案写回客户端。调用方负责先确认客户端已关闭。
+pub fn switch_to(
+    provider: &ZCodeProvider,
+    account_id: &str,
+    name: &str,
+    cred: &Credential,
+) -> Result<SwitchOutcome> {
+    let creds = login_credentials(cred)?;
+    if provider.current_id().as_deref() == Some(account_id) {
+        return Err(AppError::new(
+            ErrorKind::Invalid,
+            "这个账号就是客户端当前登录的账号，不需要切换",
+        ));
+    }
+    if provider.client_running() {
+        return Err(AppError::new(
+            ErrorKind::ClientRunning,
+            "请先关闭 ZCode 客户端再切换",
+        ));
+    }
+
+    write_login(
+        provider,
+        &creds,
+        cred.meta_json("config"),
+        cred.meta_str("device_mid"),
+        cred.meta_str("arms_uid"),
+        true,
+    )?;
 
     Ok(SwitchOutcome {
         message: format!("ZCode 已切换到 {name}"),

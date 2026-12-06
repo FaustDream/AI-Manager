@@ -1,9 +1,8 @@
-//! ZCode 活动套餐的查询与领取。
+//! ZCode 活动套餐的查询与提交。
 //!
-//! 领取必须带阿里云验证码参数（上游强制），验证码只能在浏览器里跑（官方 SDK）：
-//! 起一个只监听 127.0.0.1 随机端口的临时页面 → 用户在浏览器里完成无痕验证 →
-//! 参数 POST 回来 → 关服务。窗口关掉就结束，不留常驻端口——这不是 D3 禁的
-//! 「本机 IPC 端口」，是用户交互的回调通道。
+//! 领取必须带阿里云验证码参数（上游强制），验证码只能在浏览器里跑（官方 SDK）。
+//! 这里只管协议：提交时把参数原样放进请求头；怎么拿到参数（界面完成安全验证）、
+//! 什么时候来领（冷却、到点自动领取）都在 `zcode::claim`。
 //! 活动来源两条：billing/preview（常规）与 marketing/touch（客户端弹窗），都查才不漏。
 
 use crate::app::error::{AppError, ErrorKind, Result};
@@ -11,17 +10,12 @@ use crate::app::net::{Http, HttpRequest};
 use crate::app::providers::zcode::{ZCodeProvider, APP_VERSION};
 use serde::Serialize;
 use serde_json::Value;
-use std::io::{Read, Write};
-use std::net::TcpListener;
 
 const API_BASE: &str = "https://zcode.z.ai";
-/// 验证码页最长等 3 分钟，超时让用户重新发起。
-const CAPTCHA_TIMEOUT_SECS: u64 = 180;
-const DEFAULT_CAPTCHA: (&str, &str, &str) = ("cn", "no8xfe", "11xygtvd");
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(export, export_to = "../../src/lib/types/"))]
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Campaign {
     pub title: String,
     pub position: String,
@@ -30,7 +24,7 @@ pub struct Campaign {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(export, export_to = "../../src/lib/types/"))]
 /// 一个可领取的活动套餐。`grants` 是给人看的明细行，界面直接列出来。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ClaimPlan {
     pub plan_id: String,
     pub name: String,
@@ -56,6 +50,14 @@ pub struct ClaimOutcome {
     pub ends_at: i64,
 }
 
+/// 领取被服务端拒绝。`error` 是统一错误（类别按业务码归好），`next_at_ms` 是
+/// 服务端在 1005 时给的「这个号下次什么时候才能领」（毫秒），没有为 `None`。
+#[derive(Debug, Clone)]
+pub struct ClaimRejected {
+    pub error: AppError,
+    pub next_at_ms: Option<i64>,
+}
+
 // ------------------------------------------------------------------ 查询
 
 /// preview 为主、marketing 补充：同 id 以 preview 为准（字段更全）。
@@ -75,7 +77,7 @@ pub async fn claimable(
     Ok(plans)
 }
 
-fn preview_url(version: &str) -> String {
+pub(crate) fn preview_url(version: &str) -> String {
     format!("{API_BASE}/api/v1/zcode-plan/billing/preview?app_version={version}&platform=win32-x64")
 }
 
@@ -108,19 +110,22 @@ async fn preview(
     mid: Option<&str>,
 ) -> Result<Vec<ClaimPlan>> {
     let data = preview_payload(cred, http, mid).await?;
+    Ok(plans_of_response(&data))
+}
+
+/// `billing/preview` 成功回包里的可领套餐，按优先级从高到低。
+pub(crate) fn plans_of_response(data: &Value) -> Vec<ClaimPlan> {
     // 平台没下发活动时只回 {"code":0,"msg":""}，没有 data 节点——这不是解析失败
-    let data = if data.get("data").is_some() {
-        data
-    } else {
-        return Ok(Vec::new());
-    };
-    let mut plans: Vec<ClaimPlan> = plans_of(&data).into_iter().filter_map(parse_plan).collect();
+    if data.get("data").is_none() {
+        return Vec::new();
+    }
+    let mut plans: Vec<ClaimPlan> = plans_of(data).into_iter().filter_map(parse_plan).collect();
     plans.sort_by(|a, b| {
         b.priority
             .cmp(&a.priority)
             .then_with(|| a.plan_id.cmp(&b.plan_id))
     });
-    Ok(plans)
+    plans
 }
 
 /// 诊断入口：原样返回 `marketing/touch` 的 JSON（真机探针用）。
@@ -163,77 +168,102 @@ async fn marketing_plans(
     out.into_values().collect()
 }
 
-// ------------------------------------------------------------------ 领取
+// ------------------------------------------------------------------ 提交
 
-/// 完整领取：验证码 → 提交。验证码被拒（3007）不自动重试，交给用户重新发起。
-pub async fn claim(
-    cred: &crate::app::accounts::credential::Credential,
-    http: &dyn Http,
-    mid: Option<&str>,
-    plan_id: &str,
-) -> Result<ClaimOutcome> {
-    let (param, region) = captcha_param().await?;
-    submit(cred, http, mid, plan_id, &param, &region).await
+fn rejected(kind: ErrorKind, message: impl Into<String>) -> ClaimRejected {
+    ClaimRejected {
+        error: AppError::new(kind, message),
+        next_at_ms: None,
+    }
 }
 
-async fn submit(
+/// 业务码 → 错误类别（与官方客户端对这组码的归类一致）：
+/// 鉴权失败、已领过（等活动结束）、限流、其余都算平台拒绝。
+fn kind_of_code(code: i64) -> ErrorKind {
+    match code {
+        401 | 1006 => ErrorKind::AuthExpired,
+        1005 => ErrorKind::ActivityClosed,
+        3002 | 3008 | 3009 | 3010 => ErrorKind::RateLimited,
+        _ => ErrorKind::Provider,
+    }
+}
+
+/// 服务端给的时刻是秒还是毫秒不固定：按量级归一成毫秒。
+fn moment_ms(raw: i64) -> Option<i64> {
+    if raw > 1_000_000_000_000 {
+        Some(raw)
+    } else if raw > 1_000_000_000 {
+        Some(raw * 1000)
+    } else {
+        None
+    }
+}
+
+/// 提交一次领取。验证码参数放进 `X-Aliyun-Captcha-Verify-Param`（上游强制）。
+///
+/// 被服务端拒绝时返回 `ClaimRejected`：错误类别按业务码归好，1005 另带「这个号下次
+/// 什么时候才能领」。3007（验证码被拒）不在这里重试——交给用户重新完成验证。
+pub(crate) async fn submit_with_captcha(
     cred: &crate::app::accounts::credential::Credential,
     http: &dyn Http,
     mid: Option<&str>,
     plan_id: &str,
-    param: &str,
-    region: &str,
-) -> Result<ClaimOutcome> {
-    if param.trim().is_empty() {
-        return Err(AppError::new(ErrorKind::Provider, "验证码参数为空"));
-    }
+    captcha_param: &str,
+    captcha_region: &str,
+) -> std::result::Result<ClaimOutcome, ClaimRejected> {
     let tokens = ZCodeProvider::candidate_tokens(cred);
     let Some(token) = tokens.first() else {
-        return Err(AppError::new(
+        return Err(rejected(
             ErrorKind::Provider,
             "没有可用的登录凭据，请先保存该账号的登录",
         ));
     };
     let mut headers = ZCodeProvider::zai_headers(cred, token, mid);
-    headers.push((
-        "X-Aliyun-Captcha-Verify-Param".into(),
-        param.trim().to_string(),
-    ));
-    if !region.trim().is_empty() {
-        headers.push((
-            "X-Aliyun-Captcha-Verify-Region".into(),
-            region.trim().to_string(),
-        ));
+    let param = captcha_param.trim();
+    if !param.is_empty() {
+        headers.push(("X-Aliyun-Captcha-Verify-Param".into(), param.to_string()));
+    }
+    let region = captcha_region.trim();
+    if !region.is_empty() {
+        headers.push(("X-Aliyun-Captcha-Verify-Region".into(), region.to_string()));
     }
     let url = format!("{API_BASE}/api/v1/zcode-plan/billing/claim");
     let req = HttpRequest::post(&url)
         .headers(&headers)
         .json_body(&serde_json::json!({ "plan_id": plan_id }));
-    let resp = http
-        .send(req)
-        .await
-        .map_err(|e| AppError::new(ErrorKind::Provider, format!("领取请求失败：{}", e.message)))?;
+    let resp = http.send(req).await.map_err(|e| {
+        rejected(
+            ErrorKind::Provider,
+            format!("领取请求失败：{}", e.message),
+        )
+    })?;
     if resp.status == 401 || resp.status == 403 {
         // 401/403 也可能是人机校验挑战，不能一律当成登录失效。
-        // 响应头 x-aliyun-captcha-verify-param 我们的 HttpResponse 不带，
-        // 响应头，用 body 判别，实测上游两种都会在 body 里带 captcha 字样。
+        // HttpResponse 不带响应头，用 body 判别：实测上游两种都会在 body 里带 captcha 字样。
         if resp.body.to_lowercase().contains("captcha") {
-            return Err(AppError::new(ErrorKind::Provider, "需要重新完成人机校验"));
+            return Err(rejected(ErrorKind::Provider, "需要重新完成人机校验"));
         }
-        return Err(AppError::new(
-            ErrorKind::Provider,
+        return Err(rejected(
+            ErrorKind::AuthExpired,
             "登录态已失效，请重新授权该账号",
         ));
     }
     let data = resp
         .json()
-        .map_err(|_| AppError::new(ErrorKind::Provider, "领取接口返回的不是 JSON"))?;
+        .map_err(|_| rejected(ErrorKind::Provider, "领取接口返回的不是 JSON"))?;
     let code = data.get("code").and_then(|v| v.as_i64()).unwrap_or(-1);
     if code != 0 && code != 200 {
-        return Err(AppError::new(
-            ErrorKind::Provider,
-            failure_message(code, &data),
-        ));
+        let next_at_ms = (code == 1005)
+            .then(|| {
+                data.pointer("/data/plan/ends_at")
+                    .and_then(|v| v.as_i64())
+            })
+            .flatten()
+            .and_then(moment_ms);
+        return Err(ClaimRejected {
+            error: AppError::new(kind_of_code(code), failure_message(code, &data)),
+            next_at_ms,
+        });
     }
     let plan = data.pointer("/data/plan").cloned().unwrap_or(Value::Null);
     Ok(ClaimOutcome {
@@ -247,7 +277,7 @@ async fn submit(
     })
 }
 
-fn failure_message(code: i64, body: &Value) -> String {
+pub(crate) fn failure_message(code: i64, body: &Value) -> String {
     let base = match code {
         1001 => "活动不存在或已结束",
         1002 => "该活动不支持领取",
@@ -323,7 +353,7 @@ async fn get_ok(
     Ok(data)
 }
 
-fn plans_of(data: &Value) -> Vec<&Value> {
+pub(crate) fn plans_of(data: &Value) -> Vec<&Value> {
     data.pointer("/data/plans")
         .and_then(|v| v.as_array())
         .map(|items| items.iter().filter(|item| item.is_object()).collect())
@@ -392,7 +422,7 @@ fn effective_at(plan: &Value) -> i64 {
     moments.iter().min().map(|m| m * 1000).unwrap_or(0)
 }
 
-fn parse_plan(plan: &Value) -> Option<ClaimPlan> {
+pub(crate) fn parse_plan(plan: &Value) -> Option<ClaimPlan> {
     let plan_id = text_of(plan, &["plan_id", "planId"]);
     if plan_id.is_empty() {
         return None;
@@ -440,229 +470,6 @@ fn parse_plan(plan: &Value) -> Option<ClaimPlan> {
         campaign: None,
     })
 }
-
-// ------------------------------------------------------------------ 验证码
-
-/// 打开浏览器过验证，返回 (验证码参数, region)。阻塞在等 POST 上，调用方放阻塞线程。
-fn captcha_blocking() -> Result<(String, String)> {
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .map_err(|e| AppError::new(ErrorKind::Io, format!("起验证码回调服务失败：{e}")))?;
-    let port = listener
-        .local_addr()
-        .map_err(|e| AppError::new(ErrorKind::Io, format!("读回调端口失败：{e}")))?
-        .port();
-    // 场景参数先按长期观测的默认值；上游下发参数的接口需要再打一次 configs，
-    // 匿名头去取，取不到就用默认，不影响领取本身。
-    let (region, prefix, scene_id) = DEFAULT_CAPTCHA;
-    let page = captcha_page(region, prefix, scene_id);
-    let url = format!("http://127.0.0.1:{port}/");
-
-    let (tx, rx) = std::sync::mpsc::channel::<String>();
-    // 超时后线程必须能自己退（模块头承诺不留常驻端口）：监听转非阻塞轮询
-    // 停止位，主流程超时置位即可，不用发假连接去解阻塞
-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let stop_server = stop.clone();
-    listener
-        .set_nonblocking(true)
-        .map_err(|e| AppError::new(ErrorKind::Io, format!("回调服务设非阻塞失败：{e}")))?;
-    let server = std::thread::spawn(move || {
-        while !stop_server.load(std::sync::atomic::Ordering::Relaxed) {
-            match listener.accept() {
-                Ok((stream, _)) => {
-                    stream.set_nonblocking(false).ok();
-                    let param = handle_connection(stream, &page);
-                    let done = param.is_some();
-                    if let Some(param) = param {
-                        let _ = tx.send(param);
-                    }
-                    if done {
-                        break;
-                    }
-                }
-                // 非阻塞 accept 的「暂时没连接」：睡一小会儿再试
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                }
-                Err(_) => break,
-            }
-        }
-    });
-
-    // 走 explorer 打默认浏览器：与 open_data_dir 同一套路，不产生控制台窗口。
-    // 打不开就把地址还给用户，别让他对着 180 秒超时干等
-    if let Err(e) = crate::app::process::spawn_with_args(
-        &std::path::PathBuf::from("explorer.exe"),
-        &[url.as_str()],
-        true,
-    ) {
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        return Err(AppError::new(
-            ErrorKind::Provider,
-            format!("浏览器打开失败（{}），请手动访问 {url}", e.message),
-        ));
-    }
-
-    let param = rx.recv_timeout(std::time::Duration::from_secs(CAPTCHA_TIMEOUT_SECS));
-    // 无论拿到参数还是超时，都让服务线程停轮询退出，端口随之释放
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    let param =
-        param.map_err(|_| AppError::new(ErrorKind::Provider, "等待验证码超时，请重新发起领取"))?;
-    // detach：线程已在收尾，不等它
-    let _ = server;
-    if param.is_empty() {
-        return Err(AppError::new(
-            ErrorKind::Provider,
-            "验证码参数为空，请重新发起领取",
-        ));
-    }
-    Ok((param, region.to_string()))
-}
-
-/// 异步入口：验证码等待是纯阻塞 IO，必须丢进阻塞池。
-async fn captcha_param() -> Result<(String, String)> {
-    crate::app::runtime::blocking(captcha_blocking).await?
-}
-
-fn handle_connection(mut stream: std::net::TcpStream, page: &str) -> Option<String> {
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 4096];
-    // 读到头结束（\r\n\r\n）为止；POST 的 body 长度单独看 Content-Length
-    let header_end = loop {
-        match stream.read(&mut chunk) {
-            Ok(0) => return None,
-            Ok(n) => {
-                buf.extend_from_slice(&chunk[..n]);
-                if let Some(pos) = find_header_end(&buf) {
-                    break pos;
-                }
-                if buf.len() > 64 * 1024 {
-                    return None;
-                }
-            }
-            Err(_) => return None,
-        }
-    };
-    let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
-    let first_line = head.lines().next().unwrap_or_default();
-    if first_line.starts_with("POST /done") {
-        let length = head
-            .lines()
-            .find_map(|line| {
-                let (key, value) = line.split_once(':')?;
-                key.eq_ignore_ascii_case("content-length")
-                    .then(|| value.trim().parse::<usize>().ok())?
-            })
-            .unwrap_or(0);
-        // 头一结束就停读了，body（captchaVerifyParam 有几 KB）往往还跨着
-        // TCP 段没到齐：必须读满 Content-Length 再解析，否则 JSON 截断、
-        // 领取间歇性失败
-        if length > 1024 * 1024 {
-            return None;
-        }
-        let body_start = header_end + 4;
-        while buf.len() < body_start + length {
-            match stream.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(n) => buf.extend_from_slice(&chunk[..n]),
-                Err(_) => break,
-            }
-        }
-        let body = &buf[body_start..(body_start + length).min(buf.len())];
-        let param = serde_json::from_slice::<Value>(body)
-            .ok()
-            .and_then(|v| v.get("param").and_then(|p| p.as_str()).map(str::to_string))
-            .unwrap_or_default();
-        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"ok\":true}");
-        return Some(param);
-    }
-    let body = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\r\n{}",
-        page.len(),
-        page
-    );
-    let _ = stream.write_all(body.as_bytes());
-    None
-}
-
-fn find_header_end(buf: &[u8]) -> Option<usize> {
-    buf.windows(4).position(|w| w == b"\r\n\r\n")
-}
-
-/// 验证码页：加载官方 SDK → 无痕验证 → 参数 POST 回 /done → 关窗口。
-/// 整页是静态字符串，配置用占位符注入——format! 的花括号转义在这种页面里必出错。
-fn captcha_page(region: &str, prefix: &str, scene_id: &str) -> String {
-    let cfg = serde_json::json!({ "region": region, "prefix": prefix, "scene_id": scene_id });
-    PAGE_TEMPLATE.replace("__CFG__", &cfg.to_string())
-}
-
-const PAGE_TEMPLATE: &str = r##"<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><title>ZCode 领取验证</title>
-<style>
-body{margin:0;background:#0a0a0c;color:#e8e8ee;font:14px/1.6 system-ui,"Microsoft YaHei",sans-serif;
-display:flex;align-items:center;justify-content:center;height:100vh}
-.box{max-width:420px;padding:28px 32px;border:1px solid #24242c;border-radius:14px;background:#131318}
-h1{font-size:16px;margin:0 0 10px}
-#msg{color:#9a9aa8;font-size:13px;min-height:20px}
-#dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#3b82f6;margin-right:8px}
-#dot.ok{background:#22c55e}#dot.err{background:#ef4444}
-button{margin-top:16px;padding:8px 18px;border-radius:8px;border:1px solid #3b82f6;background:#1d4ed8;
-color:#fff;font-size:13px;cursor:pointer}
-#cap-holder{margin-top:14px}
-</style></head>
-<body><div class="box">
-<h1>ZCode 活动领取</h1>
-<div><span id="dot"></span><span id="msg">正在准备验证…</span></div>
-<div id="cap-holder"></div>
-<button id="cap-btn" hidden>点此完成验证</button>
-</div>
-<script>
-var CFG = __CFG__, DONE = false;
-function say(t, tone) {
-  document.getElementById("msg").textContent = t;
-  document.getElementById("dot").className = tone || "";
-}
-function finish(param) {
-  if (DONE || !param) return;
-  DONE = true;
-  say("验证通过，正在提交领取…", "ok");
-  fetch("/done", {method: "POST", headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({param: param})})
-    .then(function () { say("已完成，可以关闭本页", "ok"); setTimeout(function () { window.close(); }, 1200); })
-    .catch(function () { say("回传失败，请回到 AI Manager 查看", "err"); });
-}
-function loadSdk() {
-  return new Promise(function (resolve, reject) {
-    if (typeof window.initAliyunCaptcha === "function") return resolve();
-    var s = document.createElement("script");
-    s.src = "https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js";
-    s.onload = resolve;
-    s.onerror = function () { reject(new Error("验证码组件加载失败")); };
-    document.head.appendChild(s);
-  });
-}
-loadSdk().then(function () {
-  window.AliyunCaptchaConfig = {region: CFG.region, prefix: CFG.prefix};
-  var timer = setTimeout(function () {
-    document.getElementById("cap-btn").hidden = false;
-    say("需要手动完成一次验证", "");
-  }, 8000);
-  window.initAliyunCaptcha({
-    SceneId: CFG.scene_id, mode: "popup", language: "zh-CN", showErrorTip: false,
-    element: "#cap-holder", button: "#cap-btn",
-    getInstance: function (instance) {
-      if (typeof instance.startTracelessVerification === "function") {
-        instance.startTracelessVerification();
-      } else {
-        document.getElementById("cap-btn").hidden = false;
-      }
-    },
-    success: function (p) { clearTimeout(timer); finish(typeof p === "string" ? p : p && p.captchaVerifyParam); },
-    fail: function () { clearTimeout(timer); document.getElementById("cap-btn").hidden = false; say("验证未通过，请重试", "err"); },
-    onError: function (e) { clearTimeout(timer); say("验证出错：" + ((e && e.message) || e), "err"); }
-  });
-}).catch(function (e) { say(e.message, "err"); });
-</script></body></html>
-"##;
 
 #[cfg(test)]
 mod tests {

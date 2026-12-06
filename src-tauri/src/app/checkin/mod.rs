@@ -254,6 +254,12 @@ impl Service {
         &self.db
     }
 
+    /// 网络层：ZCode 账号库的额度 / 资格 / 领取与编排共用同一个 HTTP 客户端
+    /// （同一份超时与系统代理配置），不各自再建。
+    pub fn http(&self) -> &Arc<dyn Http> {
+        &self.http
+    }
+
     /// 取账号视图与凭据包。凭据只在这一次调用里存在，不往外传。
     async fn load(&self, iid: &str) -> Result<(AccountView, accounts::credential::Credential)> {
         accounts::load_credential(self.db.clone(), iid).await
@@ -1415,6 +1421,47 @@ impl Service {
         crate::app::model_quota::probe(&cred, self.http.as_ref(), intl, model).await
     }
 
+    /// 凭据包里的 uid：批量刷新靠它判断「有没有可用凭据」。缺 uid 的凭据拼不出合规的
+    /// 探测请求，与其发出去被拒，不如在发请求之前就跳过。
+    async fn quota_uid(&self, iid: &str) -> Result<Option<String>> {
+        let (_, cred) = self.load(iid).await?;
+        Ok(cred
+            .meta_str("uid")
+            .map(str::trim)
+            .filter(|uid| !uid.is_empty())
+            .map(str::to_string))
+    }
+
+    /// 批量刷新模型免费额度：手动「一键刷新」与定时轮的共用入口。
+    /// 顺序、计数与事件都在 `model_quota::refresh_batch`，这里只接上真实的库、网络与账号行推送。
+    /// 纳入哪些行由调用方决定（定时轮先筛掉停用账号，手动的不筛）。
+    pub async fn refresh_model_quota_batch(
+        &self,
+        rows: &[AccountView],
+        edition: crate::app::model_quota::Edition,
+        batch: &str,
+    ) -> crate::app::model_quota::BatchOutcome {
+        let db = self.db.clone();
+        crate::app::model_quota::refresh_batch(
+            rows,
+            edition,
+            batch,
+            |iid| {
+                let iid = iid.to_string();
+                async move { self.quota_uid(&iid).await }
+            },
+            |iid, model| {
+                let (iid, model) = (iid.to_string(), model.to_string());
+                async move { self.probe_model_quota(&iid, &model).await }
+            },
+            |iid| {
+                let (db, iid) = (db.clone(), iid.to_string());
+                async move { accounts::emit_account(db, &iid).await }
+            },
+        )
+        .await
+    }
+
     /// 可领取的活动套餐列表（preview 为主、marketing 补充）。
     pub async fn zcode_claimable(
         &self,
@@ -1423,75 +1470,6 @@ impl Service {
         let (_, cred) = self.load(iid).await?;
         let provider = Self::provider_of(iid)?;
         provider.claim_plans(&cred, self.http.as_ref()).await
-    }
-
-    /// 领取一个套餐：开浏览器过验证码，拿到参数自动提交。3007 不自动重试。
-    pub async fn zcode_claim(
-        &self,
-        iid: &str,
-        plan_id: &str,
-    ) -> Result<crate::app::providers::zclaim::ClaimOutcome> {
-        let (view, cred) = self.load(iid).await?;
-        let provider = Self::provider_of(iid)?;
-        let outcome = provider
-            .claim_plan(&cred, self.http.as_ref(), plan_id)
-            .await?;
-        let name = if outcome.name.is_empty() {
-            plan_id
-        } else {
-            &outcome.name
-        };
-        store::record_claim(
-            self.db.clone(),
-            iid,
-            store::CreditClaim {
-                event_key: format!(
-                    "activity:{plan_id}:{}:{}",
-                    outcome.effective_at, outcome.ends_at
-                ),
-                source: "activity".into(),
-                amount: None,
-                description: name.to_string(),
-                claimed_at: self.clock.now().timestamp_millis(),
-            },
-        )
-        .await;
-        crate::app::log::log(
-            crate::app::log::Level::Info,
-            "checkin",
-            format!("ZCode 活动领取成功：{} · {name}", view.display_name()),
-        );
-        Ok(outcome)
-    }
-
-    /// 自动领取一轮（开关 `zcode_auto_claim` 默认关）：
-    /// 探测全部 ZCode 账号，找到可领的就领第一个，返回给人看的汇报行。
-    pub async fn zcode_auto_claim_round(&self) -> Option<String> {
-        let accounts = self.accounts().await.ok()?;
-        for account in accounts
-            .into_iter()
-            .filter(|a| a.platform == "zcode" && a.has_secret)
-        {
-            let Ok(plans) = self.zcode_claimable(&account.iid).await else {
-                continue;
-            };
-            let Some(plan) = plans.first() else { continue };
-            let label = plan.name.clone();
-            let line = match self.zcode_claim(&account.iid, &plan.plan_id).await {
-                Ok(outcome) => format!(
-                    "{}：已领取 {}",
-                    account.display_name(),
-                    if outcome.name.is_empty() {
-                        label
-                    } else {
-                        outcome.name
-                    }
-                ),
-                Err(e) => format!("{}：领取失败（{}）", account.display_name(), e.message),
-            };
-            return Some(line);
-        }
-        None
     }
 
     // ---------------------------------------------------------------- 内部

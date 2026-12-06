@@ -146,9 +146,6 @@ pub(crate) struct ScheduleOutcome {
     pub next_wake_ms: Option<i64>,
 }
 
-/// 额度探测的两个模型；顺序即事件数组里的顺序（Hy4 flash 在前）。
-const QUOTA_MODELS: [&str; 2] = ["hy4flash-free", "deepseek-v4.1-flash"];
-
 /// 一轮额度刷新的聚合结果。`payload` 就是 `quota:refreshed` 的 JSON 形状：
 /// iid → 该账号的模型额度数组；没拿到任何额度的账号不进 payload。
 #[derive(Debug, Default)]
@@ -356,23 +353,68 @@ pub(crate) async fn execute_schedule(
                 },
             }
         }
-        ZcodeClaim => match service.zcode_auto_claim_round().await {
-            Some(line) => {
-                events::emit("zcode:claim", &line);
-                ScheduleOutcome {
+        ZcodeClaim => {
+            // 新口径：到点的账号先上报激活再查可领套餐，需要验证时推 `zcode:captcha`
+            // 给界面，提交（带验证码参数）与记账都在 `run_claim`。
+            let line =
+                crate::app::zcode::claim::auto_claim_round(db.clone(), service.http().clone()).await;
+            match line {
+                Some(line) => {
+                    events::emit("zcode:claim", &line);
+                    ScheduleOutcome {
+                        ok: true,
+                        detail: line,
+                        changed: true,
+                        next_wake_ms: None,
+                    }
+                }
+                None => ScheduleOutcome {
                     ok: true,
-                    detail: line,
+                    detail: "没有到点可领的账号".into(),
+                    changed: false,
+                    next_wake_ms: None,
+                },
+            }
+        }
+        ZcodeQuota => {
+            // 账号清单是同步 DB 读；刷新是 async（内部还会再进 blocking 取凭据），
+            // 必须留在 async 上下文里跑，不能塞进 blocking 闭包里 await。
+            let listed = crate::app::runtime::blocking({
+                let db = db.clone();
+                move || crate::app::zcode::store::visible_targets(&db, None, true)
+            })
+            .await
+            .and_then(|rows| rows);
+            match listed {
+                Ok(rows) if rows.is_empty() => ScheduleOutcome {
+                    ok: true,
+                    detail: "没有 ZCode 账号".into(),
+                    changed: false,
+                    next_wake_ms: None,
+                },
+                Ok(rows) => {
+                    let report = crate::app::zcode::quota::refresh_batch(
+                        db.clone(),
+                        service.http().clone(),
+                        &rows,
+                        "schedule",
+                    )
+                    .await;
+                    ScheduleOutcome {
+                        ok: report.failed == 0,
+                        detail: report.message,
+                        changed: report.refreshed > 0,
+                        next_wake_ms: None,
+                    }
+                }
+                Err(e) => ScheduleOutcome {
+                    ok: false,
+                    detail: e.message,
                     changed: true,
                     next_wake_ms: None,
-                }
+                },
             }
-            None => ScheduleOutcome {
-                ok: true,
-                detail: "没有可领的活动".into(),
-                changed: false,
-                next_wake_ms: None,
-            },
-        },
+        }
         StartupScan => {
             let db = db.clone();
             let result =
@@ -456,7 +498,7 @@ pub(crate) async fn execute_schedule(
             let listed = crate::app::runtime::blocking({
                 let db = db.clone();
                 move || {
-                    Ok::<Vec<String>, crate::app::error::AppError>(
+                    Ok::<Vec<crate::app::accounts::AccountView>, crate::app::error::AppError>(
                         crate::app::accounts::repo::list(&db)?
                             .into_iter()
                             .filter(|account| {
@@ -465,14 +507,13 @@ pub(crate) async fn execute_schedule(
                                     && crate::app::providers::platform_of(&account.iid)
                                         == Some("workbuddy")
                             })
-                            .map(|account| account.iid)
                             .collect::<Vec<_>>(),
                     )
                 }
             })
             .await;
-            let iids = match listed {
-                Ok(Ok(iids)) => iids,
+            let rows = match listed {
+                Ok(Ok(rows)) => rows,
                 Ok(Err(e)) => {
                     return ScheduleOutcome {
                         ok: false,
@@ -490,25 +531,20 @@ pub(crate) async fn execute_schedule(
                     }
                 }
             };
+            // 与手动「一键刷新」是同一个函数：逐账号推额度、账号行与进度，两版一起刷。
+            // 定时轮只刷启用账号，所以名单在上面先筛好。
+            let batch = crate::app::model_quota::batch_id();
+            let outcome = service
+                .refresh_model_quota_batch(&rows, crate::app::model_quota::Edition::Both, &batch)
+                .await;
             let mut round = QuotaRound::default();
-            for iid in &iids {
-                let mut results = Vec::with_capacity(QUOTA_MODELS.len());
-                for model in QUOTA_MODELS {
-                    let result = service.probe_model_quota(iid, model).await;
-                    if let Err(err) = &result {
-                        log::fail(
-                            "model_quota",
-                            "quota_refresh_probe",
-                            format!("额度探测失败（{model}）"),
-                            err.message.clone(),
-                        );
-                    }
-                    results.push(result);
-                }
-                round.record_account(iid, results);
+            for account in &outcome.probed {
+                round.record_account(&account.iid, account.results.clone());
             }
-            // 整轮结束才推：部分账号失败也把已拿到的结果交给界面，
-            // 且不另开 IPC 命令，前端只监听这一条事件。
+            // 取不到 uid 而被跳过的账号一次请求都没发：没有数据，也不算失败
+            round.empty += outcome.skipped.len();
+            // 整轮结束仍推一次聚合结果：只认这一条的界面拿得到完整快照，
+            // 逐账号推送只是让读数更早出现（前端按 iid 合并，重复下发幂等）。
             events::emit("quota:refreshed", &round.payload);
             ScheduleOutcome {
                 ok: round.failed == 0,
@@ -776,6 +812,43 @@ pub fn spawn_catalog_hot_sync(catalog: Arc<crate::app::catalog::Service>) {
                 }
                 Ok(None) => {}
                 Err(_) => {} // hot_sync 内部已落失败日志
+            }
+        }
+    });
+}
+
+/// ZCode 运行状态监测：每 5 秒看一次「客户端是否在跑 + 登录文件指纹」，
+/// 有变化才算状态、推 `zcode:state`。界面上的运行胶囊与「当前登录」靠它保持实时。
+///
+/// 与调度器任务（`zcode_quota`）各管一件事：这里只读本机文件，不打平台接口，
+/// 所以不进调度器——调度器的节奏是分钟级，状态胶囊要的是秒级。
+pub fn spawn_zcode_watch(db: Arc<Db>) {
+    crate::app::runtime::runtime().spawn(async move {
+        // 先等首屏稳定（与调度器同一口径），再取基线
+        tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+        // 监测闭包要把它带进阻塞线程：包一层共享，循环里每轮借用同一份
+        let provider = std::sync::Arc::new(crate::app::providers::zcode::ZCodeProvider::new());
+        let mut last = crate::app::zcode::store::sample(&provider);
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            let now = crate::app::zcode::store::sample(&provider);
+            if now == last {
+                continue;
+            }
+            last = now;
+            let read = db.clone();
+            let provider = provider.clone();
+            match crate::app::runtime::blocking(move || {
+                crate::app::zcode::store::state(&read, &provider)
+            })
+            .await
+            {
+                Ok(Ok(state)) => crate::app::events::emit("zcode:state", &state),
+                Ok(Err(e)) | Err(e) => log::log(
+                    Level::Warn,
+                    "zcode",
+                    format!("刷新 ZCode 运行现状失败：{}", e.message),
+                ),
             }
         }
     });

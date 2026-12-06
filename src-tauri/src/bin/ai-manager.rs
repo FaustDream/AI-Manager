@@ -62,6 +62,8 @@ fn main() {
     );
     // 技能 / MCP 实时同步：文件一变就推事件刷新界面，库变了再按开关自动分发
     background::spawn_hub_watch(db.clone(), hub);
+    // ZCode 运行状态监测：客户端启停 / 登录文件变化实时推 `zcode:state`
+    background::spawn_zcode_watch(db.clone());
     background::spawn_source_bridges();
     background::spawn_catalog_hot_sync(catalog.clone());
     background::spawn_catalog_dedupe_backfill(catalog);

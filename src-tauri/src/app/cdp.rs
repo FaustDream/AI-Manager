@@ -102,6 +102,17 @@ pub fn launch_browser(
     url: &str,
     mode: BrowserMode,
 ) -> Result<Child> {
+    launch_browser_with(browser_id, profile, url, mode, &[])
+}
+
+/// 同 `launch_browser`，另加启动参数（登录窗口走代理用 `--proxy-server=…`）。
+pub fn launch_browser_with(
+    browser_id: &str,
+    profile: &Path,
+    url: &str,
+    mode: BrowserMode,
+    extra_args: &[String],
+) -> Result<Child> {
     let exe = browser_exe(browser_id)
         .ok_or_else(|| AppError::new(ErrorKind::Io, "没有找到可用的 Chrome / Edge"))?;
     use std::os::windows::process::CommandExt;
@@ -132,6 +143,8 @@ pub fn launch_browser(
             cmd.arg("--headless=new").arg("--disable-gpu");
         }
     }
+    // 额外参数排在固定参数之后、URL 之前：URL 必须是最后一个位置参数
+    cmd.args(extra_args);
     cmd.arg(url).creation_flags(DETACHED_PROCESS);
     cmd.spawn()
         .map_err(|e| AppError::new(ErrorKind::Io, format!("启动浏览器失败：{e}")))
@@ -221,6 +234,20 @@ impl CdpClient {
         session_id: Option<&str>,
         timeout: Duration,
     ) -> Result<Value> {
+        self.call_with_events(method, params, session_id, timeout, |_| {})
+            .await
+    }
+
+    /// 同 `call_with_timeout`，但等响应期间到达的事件逐条交给 `on_event`
+    /// （需要边等命令边处理事件的地方用，比如拦截页面导航）。
+    pub async fn call_with_events(
+        &mut self,
+        method: &str,
+        params: Value,
+        session_id: Option<&str>,
+        timeout: Duration,
+        mut on_event: impl FnMut(&Value),
+    ) -> Result<Value> {
         self.next_id += 1;
         let id = self.next_id;
         let mut msg = json!({ "id": id, "method": method, "params": params });
@@ -242,6 +269,8 @@ impl CdpClient {
             if let Message::Text(text) = item {
                 let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
                 if v.get("id").and_then(Value::as_u64) != Some(id) {
+                    // 这段时间没有在等别的命令：其余响应不可能出现，到这里的一定是事件
+                    on_event(&v);
                     continue;
                 }
                 if let Some(err) = v.get("error") {
@@ -255,6 +284,24 @@ impl CdpClient {
                     ));
                 }
                 return Ok(v.get("result").cloned().unwrap_or(Value::Null));
+            }
+        }
+    }
+
+    /// 只收不发：在 `duration` 内把到达的事件逐条交给 `on_event`。
+    ///
+    /// 事件只在这条连接被读取时才会送达——没有命令在等的时候，想及时看到导航请求
+    /// 就得有人守着读。浏览器先断开时静默返回，由调用方按进程状态判断「窗口关了」。
+    pub async fn listen(&mut self, duration: Duration, mut on_event: impl FnMut(&Value)) {
+        let deadline = tokio::time::Instant::now() + duration;
+        while let Ok(item) = tokio::time::timeout_at(deadline, self.ws.next()).await {
+            // 流结束（None）与通信出错都按「窗口关了」处理：静默返回，由调用方按进程状态判断
+            let Some(Ok(Message::Text(text))) = item else {
+                return;
+            };
+            let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+            if value.get("id").is_none() {
+                on_event(&value);
             }
         }
     }

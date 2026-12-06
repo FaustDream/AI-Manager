@@ -95,14 +95,29 @@ pub async fn zcode_claim_plans(
     service.zcode_claimable(&iid).await.map_err(err_text)
 }
 
-/// 领取一个 ZCode 活动套餐：**会打开浏览器过验证码**，验证完自动提交。
+/// 领取一个 ZCode 活动套餐。验证码参数由界面完成安全验证后传上来
+/// （阿里云验证码只能在浏览器里跑，后端不再自己开回调页）。
 pub async fn zcode_claim_run(
     state: &AppState,
     iid: String,
     plan_id: String,
+    captcha_param: Option<String>,
+    captcha_region: Option<String>,
+    auto: bool,
 ) -> std::result::Result<crate::app::providers::zclaim::ClaimOutcome, String> {
-    let service = state.checkin.clone();
-    service.zcode_claim(&iid, &plan_id).await.map_err(err_text)
+    let db = state.db.clone();
+    let http = state.checkin.http().clone();
+    crate::app::zcode::claim::run_claim(
+        db,
+        http.as_ref(),
+        &iid,
+        &plan_id,
+        captcha_param.as_deref(),
+        captcha_region.as_deref(),
+        auto,
+    )
+    .await
+    .map_err(err_text)
 }
 
 /// 跨账号最近领取：日志页「最近领取」用。

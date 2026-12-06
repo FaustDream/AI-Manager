@@ -29,6 +29,8 @@ const QUOTA_ADDED_KV: &str = "schedule.quota_added";
 /// 凭据轮换同样后加：老配置要靠一次性补录拿到它，但默认停用——
 /// 它会关客户端并改写本机登录态，不能在用户不知情时自动跑。
 const ROTATION_ADDED_KV: &str = "schedule.rotation_added";
+/// ZCode 额度刷新也是后加的任务类型：同样靠一次性补录进老配置，默认启用（只读额度，不改任何登录态）。
+const ZCODE_QUOTA_ADDED_KV: &str = "schedule.zcode_quota_added";
 /// kv 的单次写入原子，但读改写不是；偏好联动与调度标记必须串行，避免互相覆盖。
 static CONFIG_LOCK: Mutex<()> = Mutex::new(());
 static CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
@@ -68,6 +70,8 @@ pub enum ScheduleAction {
     SessionScan,
     /// iPod / ZCode 活动自动领取
     ZcodeClaim,
+    /// ZCode 账号库的额度总览：逐账号读官方接口的套餐 / 模型用量并推事件
+    ZcodeQuota,
     /// 启动时扫描本地客户端登录态并入库
     StartupScan,
     /// 令牌刷新：重扫客户端已续好的凭据并写回本地库
@@ -92,6 +96,7 @@ impl ScheduleAction {
             Self::CatalogSync => "catalog_sync",
             Self::SessionScan => "session_scan",
             Self::ZcodeClaim => "zcode_claim",
+            Self::ZcodeQuota => "zcode_quota",
             Self::StartupScan => "startup_scan",
             Self::TokenRefresh => "token_refresh",
             Self::QuotaRefresh => "quota_refresh",
@@ -108,6 +113,7 @@ impl ScheduleAction {
             Self::CatalogSync => "catalog",
             Self::SessionScan => "session",
             Self::ZcodeClaim => "zcode",
+            Self::ZcodeQuota => "zcode_quota",
             Self::StartupScan => "startup",
             Self::TokenRefresh => "token",
             Self::QuotaRefresh => "quota",
@@ -387,6 +393,13 @@ fn load(db: &Db, now: DateTime<Local>) -> Result<Vec<Schedule>> {
         }
         let _ = db.kv_set(ROTATION_ADDED_KV, "1");
     }
+    if db.kv_get(ZCODE_QUOTA_ADDED_KV)?.is_none() {
+        if !list.iter().any(|task| task.action == ScheduleAction::ZcodeQuota) {
+            list.push(default_task(ScheduleAction::ZcodeQuota, now));
+            dirty = true;
+        }
+        let _ = db.kv_set(ZCODE_QUOTA_ADDED_KV, "1");
+    }
     if dirty {
         save_all(db, &list)?;
         CHANGED.notify_one();
@@ -511,6 +524,8 @@ fn default_task(action: ScheduleAction, now: DateTime<Local>) -> Schedule {
         ScheduleAction::QuotaRefresh => (RuleKind::Every, None, Some(30), true),
         // 轮换会关客户端、改写登录态：默认停用，时刻只是用户开启后的起点。
         ScheduleAction::RotationRound => (RuleKind::Daily, Some("03:00".into()), None, false),
+        // ZCode 额度是只读查询：默认 5 分钟一次，界面上「实时余额」靠它。
+        ScheduleAction::ZcodeQuota => (RuleKind::Every, None, Some(5), true),
     };
     Schedule {
         id: action.key().to_string(),
@@ -572,6 +587,7 @@ fn seed(now: DateTime<Local>) -> Vec<Schedule> {
         ScheduleAction::TokenRefresh,
         ScheduleAction::QuotaRefresh,
         ScheduleAction::RotationRound,
+        ScheduleAction::ZcodeQuota,
     ]
     .into_iter()
     .map(|action| default_task(action, now))
@@ -805,7 +821,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open_at(&dir.path().join("app.db")).unwrap();
         let tasks = list(&db).unwrap();
-        assert_eq!(tasks.len(), 11);
+        assert_eq!(tasks.len(), 12);
         let mut actions: Vec<_> = tasks.iter().map(|task| task.action).collect();
         actions.sort_by_key(|action| action.as_str());
         let mut expected = vec![
@@ -816,6 +832,7 @@ mod tests {
             ScheduleAction::CatalogSync,
             ScheduleAction::SessionScan,
             ScheduleAction::ZcodeClaim,
+            ScheduleAction::ZcodeQuota,
             ScheduleAction::StartupScan,
             ScheduleAction::TokenRefresh,
             ScheduleAction::QuotaRefresh,
@@ -823,7 +840,26 @@ mod tests {
         ];
         expected.sort_by_key(|action| action.as_str());
         assert_eq!(actions, expected);
-        assert_eq!(list(&db).unwrap().len(), 11, "反复读取不能重复补任务");
+        assert_eq!(list(&db).unwrap().len(), 12, "反复读取不能重复补任务");
+    }
+
+    #[test]
+    fn zcode_quota_seed_defaults_to_5_minutes_enabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open_at(&dir.path().join("app.db")).unwrap();
+        let task = list(&db)
+            .unwrap()
+            .into_iter()
+            .find(|task| task.action == ScheduleAction::ZcodeQuota)
+            .unwrap();
+        assert_eq!(task.kind, RuleKind::Every);
+        assert_eq!(task.minutes, Some(5));
+        assert!(task.enabled);
+        assert_eq!(task.id, "zcode_quota");
+        assert_eq!(task.name, "ZCode 额度刷新");
+        assert_eq!(task.rule_text(), "每 5 分钟");
+        // 与自动领取是两条任务：id 不能撞（领取那条是 `zcode`）
+        assert_ne!(task.id, ScheduleAction::ZcodeClaim.key());
     }
 
     #[test]
@@ -860,13 +896,20 @@ mod tests {
         save_all(&db, &[daily(ScheduleAction::StatusRound, "09:00")]).unwrap();
         // 老配置没有额度刷新：一次性补录，且默认 30 分钟、启用
         let tasks = list(&db).unwrap();
-        assert_eq!(tasks.len(), 3);
+        assert_eq!(tasks.len(), 4);
         let quota = tasks
             .iter()
             .find(|task| task.action == ScheduleAction::QuotaRefresh)
             .unwrap();
         assert_eq!(quota.minutes, Some(30));
         assert!(quota.enabled);
+        // ZCode 额度刷新同样补录：默认 5 分钟、启用
+        let zcode_quota = tasks
+            .iter()
+            .find(|task| task.action == ScheduleAction::ZcodeQuota)
+            .unwrap();
+        assert_eq!(zcode_quota.minutes, Some(5));
+        assert!(zcode_quota.enabled);
         // 轮换同样补录，但必须默认停用：它会关客户端、改写登录态
         let rotation = tasks
             .iter()
@@ -875,6 +918,7 @@ mod tests {
         assert!(!rotation.enabled);
         // 补录只做一次，用户之后删掉就保持删掉
         delete(&db, &quota.id).unwrap();
+        delete(&db, &zcode_quota.id).unwrap();
         assert_eq!(list(&db).unwrap().len(), 2);
     }
 
@@ -903,10 +947,10 @@ mod tests {
         assert_eq!(travel[0].id, "travel-round");
         assert_eq!(travel[0].minutes, Some(90), "用户改过的间隔要保留");
         assert!(travel[0].enabled, "还有一个账号在旅行就不能整条停用");
-        // 迁移只补新类型（旅行 / 会话 / 领奖 / 启动 / 令牌 / 额度刷新 / 凭据轮换），
+        // 迁移只补新类型（旅行 / 会话 / 领奖 / 启动 / 令牌 / 额度刷新 / 凭据轮换 / ZCode 额度），
         // 老配置里没有的签到 / 积分 / 状态 / 资料库不擅自补回——用户可能删过。
-        assert_eq!(tasks.len(), 7, "只补新增类型，不复活用户删掉的老任务");
-        assert_eq!(list(&db).unwrap().len(), 7, "合并只做一次");
+        assert_eq!(tasks.len(), 8, "只补新增类型，不复活用户删掉的老任务");
+        assert_eq!(list(&db).unwrap().len(), 8, "合并只做一次");
     }
 
     #[test]
@@ -941,7 +985,7 @@ mod tests {
             .unwrap()
             .iter()
             .any(|item| item.action == ScheduleAction::TokenRefresh));
-        assert!(list(&db).unwrap().len() == 10);
+        assert!(list(&db).unwrap().len() == 11);
     }
 
     #[test]

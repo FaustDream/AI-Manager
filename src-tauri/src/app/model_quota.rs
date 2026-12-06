@@ -6,18 +6,22 @@
 //! 所以宁可显示上次读数，也不为一次展示去打模型接口。
 
 use crate::app::accounts::credential::Credential;
+use crate::app::accounts::{self, AccountView};
 use crate::app::clients::Roots;
 use crate::app::error::{AppError, ErrorKind, Result};
+use crate::app::log::{self, Item, Outcome};
 use crate::app::net::{Http, HttpRequest};
+use crate::app::{events, progress};
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// 对话端点：额度只能随这一发的 usage 下发，没有独立查询接口。
 const CHAT_CN: &str = "https://copilot.tencent.com/v2/chat/completions";
@@ -393,6 +397,284 @@ pub async fn probe(
         ));
     }
     Ok(quota_from_sse(&resp.body))
+}
+
+// ---------------------------------------------------------------- 批量刷新
+
+/// 一轮批量刷新逐个探测的两个模型；顺序即事件数组里的顺序（Hy4 flash 在前）。
+pub const QUOTA_MODELS: [&str; 2] = ["hy4flash-free", "deepseek-v4.1-flash"];
+
+/// 进度事件的动作键：界面按它认领「这条进度属于哪颗按钮」。
+pub const BATCH_ACTION: &str = "quota_batch";
+
+/// 批次号：同一批的逐账号记录与进度事件（start / tick / end）都挂在它下面。
+/// 秒级时间戳之后再带一个进程内序号——手动点击与定时轮可能落在同一秒，
+/// 批次号撞车时界面会把两批的完成数算到一起。
+pub fn batch_id() -> String {
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    format!(
+        "quota-{}-{}",
+        chrono::Local::now().format("%Y%m%d-%H%M%S"),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// 刷新哪一版 WorkBuddy。两版共用 `workbuddy` 平台前缀，靠账号 id 的 `@intl` 后缀区分。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edition {
+    Cn,
+    Intl,
+    /// 两版一起刷：定时任务不按版本分开
+    Both,
+}
+
+impl Edition {
+    /// 命令入参的取值。只认 `cn` / `intl`——手动入口按版本分开，没有「两版」这个选项。
+    pub fn parse(text: &str) -> Result<Self> {
+        match text {
+            "cn" => Ok(Self::Cn),
+            "intl" => Ok(Self::Intl),
+            _ => Err(AppError::new(
+                ErrorKind::Invalid,
+                "版本参数不合法：只支持 cn（国内版）或 intl（国际版）",
+            )),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Cn => "国内版",
+            Self::Intl => "国际版",
+            Self::Both => "两版",
+        }
+    }
+
+    fn includes(self, iid: &str) -> bool {
+        match self {
+            Self::Both => true,
+            Self::Intl => accounts::is_intl_account(iid),
+            Self::Cn => !accounts::is_intl_account(iid),
+        }
+    }
+}
+
+/// 平台级批量刷新额度的结果。`total` 是本次纳入的账号数，`refreshed + failed + skipped` 与它相等。
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export, export_to = "../../src/lib/types/"))]
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct QuotaBatchReport {
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub total: usize,
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub refreshed: usize,
+    /// 刷新失败的账号数（任一模型探测失败即算失败）
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub failed: usize,
+    /// 没有可用凭据、被跳过的账号数
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub skipped: usize,
+    pub message: String,
+}
+
+/// 一个账号两档模型的探测结论，与 `QUOTA_MODELS` 同序。
+/// 成败怎么归类交给调用方：手动命令「任一档失败即失败」，定时轮「有数据即成功」。
+#[derive(Debug)]
+pub struct AccountQuota {
+    pub iid: String,
+    pub results: Vec<Result<Option<ModelFreeQuota>>>,
+}
+
+/// 一轮批量刷新的逐账号结论。
+#[derive(Debug, Default)]
+pub struct BatchOutcome {
+    /// 真的发过探测的账号，顺序 = 处理顺序
+    pub probed: Vec<AccountQuota>,
+    /// 没有可用凭据、一次请求都没发的账号
+    pub skipped: Vec<String>,
+}
+
+impl BatchOutcome {
+    /// 手动命令的汇总口径：任一模型探测失败即算失败。
+    pub fn report(&self) -> QuotaBatchReport {
+        let failed = self
+            .probed
+            .iter()
+            .filter(|account| account.results.iter().any(Result::is_err))
+            .count();
+        let skipped = self.skipped.len();
+        let refreshed = self.probed.len() - failed;
+        let total = refreshed + failed + skipped;
+        QuotaBatchReport {
+            total,
+            refreshed,
+            failed,
+            skipped,
+            message: format!("{total} 个账号：成功 {refreshed} · 失败 {failed} · 跳过 {skipped}"),
+        }
+    }
+}
+
+/// 对一批账号行逐个做**真实**额度刷新；手动「一键刷新」与定时轮共用这一条路径。
+///
+/// 纳入 WorkBuddy 且版本匹配的行，**不看 `enabled`**：停用只挡自动任务，用户亲手点的
+/// 刷新对停用账号同样该出数。要只刷启用账号的调用方（定时轮）自己先筛。
+/// 没有可用凭据（无 secret，或凭据里取不到 uid）的行一次请求都不发，计入跳过。
+///
+/// 取 uid 与探测都由调用方注入：这里只管顺序、计数和事件，不碰库也不碰网络。
+/// 逐账号、逐模型**顺序**发——每一发都真实消耗用户额度，并发只会把服务端压力翻倍。
+///
+/// 每做完一个账号：产出了额度行就推 `quota:refreshed`（`{ iid: 行数组 }`）、让调用方
+/// 重推该账号行，再推一条进度。单个账号失败只记账，不中断整批。
+pub async fn refresh_batch<U, UF, P, PF, A, AF>(
+    rows: &[AccountView],
+    edition: Edition,
+    batch: &str,
+    uid_of: U,
+    probe: P,
+    push_account: A,
+) -> BatchOutcome
+where
+    U: Fn(&str) -> UF,
+    UF: Future<Output = Result<Option<String>>>,
+    P: Fn(&str, &str) -> PF,
+    PF: Future<Output = Result<Option<ModelFreeQuota>>>,
+    A: Fn(&str) -> AF,
+    AF: Future<Output = ()>,
+{
+    let targets: Vec<&AccountView> = rows
+        .iter()
+        .filter(|row| {
+            crate::app::providers::platform_of(&row.iid) == Some("workbuddy")
+                && edition.includes(&row.iid)
+        })
+        .collect();
+    let mut outcome = BatchOutcome::default();
+    // 没有账号也照样走一遍 start / end：界面据此换掉上一批残留的读数
+    progress::start(BATCH_ACTION, batch, targets.len());
+    for row in targets {
+        refresh_one(row, batch, &uid_of, &probe, &push_account, &mut outcome).await;
+    }
+    progress::end(BATCH_ACTION, batch);
+    outcome
+}
+
+/// 单个账号的一轮：判凭据 → 逐模型探测 → 推事件 → 记账。
+async fn refresh_one<U, UF, P, PF, A, AF>(
+    row: &AccountView,
+    batch: &str,
+    uid_of: &U,
+    probe: &P,
+    push_account: &A,
+    outcome: &mut BatchOutcome,
+) where
+    U: Fn(&str) -> UF,
+    UF: Future<Output = Result<Option<String>>>,
+    P: Fn(&str, &str) -> PF,
+    PF: Future<Output = Result<Option<ModelFreeQuota>>>,
+    A: Fn(&str) -> AF,
+    AF: Future<Output = ()>,
+{
+    let started = Instant::now();
+    let subject = row.display_name();
+
+    // 没有 secret 就不去解凭据；有 secret 但缺 uid 同样发不出合规的探测请求
+    let uid = if row.has_secret {
+        match uid_of(&row.iid).await {
+            Ok(uid) => uid,
+            Err(e) => {
+                note_skip(
+                    &subject,
+                    batch,
+                    &format!("读取凭据失败：{}", e.message),
+                    started,
+                );
+                outcome.skipped.push(row.iid.clone());
+                return;
+            }
+        }
+    } else {
+        None
+    };
+    if uid.is_none() {
+        let reason = if row.has_secret {
+            "凭据里没有 uid"
+        } else {
+            "没有保存凭据"
+        };
+        note_skip(&subject, batch, reason, started);
+        outcome.skipped.push(row.iid.clone());
+        return;
+    }
+
+    let mut results = Vec::with_capacity(QUOTA_MODELS.len());
+    for model in QUOTA_MODELS {
+        let result = probe(&row.iid, model).await;
+        if let Err(err) = &result {
+            log::fail(
+                "model_quota",
+                "quota_refresh_probe",
+                format!("额度探测失败（{model}）"),
+                err.message.clone(),
+            );
+        }
+        results.push(result);
+    }
+
+    let quotas: Vec<ModelFreeQuota> = results
+        .iter()
+        .filter_map(|result| result.as_ref().ok())
+        .flatten()
+        .cloned()
+        .collect();
+    if !quotas.is_empty() {
+        events::emit(
+            "quota:refreshed",
+            BTreeMap::from([(row.iid.clone(), quotas)]),
+        );
+        push_account(&row.iid).await;
+    }
+
+    // 一档成功一档失败也算失败：界面拿到了部分读数，但这一行不能记成「刷新成功」
+    let failures: Vec<(&str, &AppError)> = QUOTA_MODELS
+        .iter()
+        .zip(&results)
+        .filter_map(|(model, result)| result.as_ref().err().map(|e| (*model, e)))
+        .collect();
+    if !failures.is_empty() {
+        let evidence = failures
+            .iter()
+            .map(|(model, e)| format!("{model}：{}", e.evidence()))
+            .collect::<Vec<_>>()
+            .join("；");
+        log::item(
+            Item::new("刷新模型额度", &subject, Outcome::Fail)
+                .step("探测模型额度")
+                .reason(format!("{} 个模型的额度探测失败", failures.len()))
+                .evidence(evidence)
+                .batch(batch)
+                .ms(started.elapsed().as_millis() as u64),
+        );
+    }
+    progress::tick(
+        BATCH_ACTION,
+        batch,
+        if failures.is_empty() { "ok" } else { "fail" },
+    );
+    outcome.probed.push(AccountQuota {
+        iid: row.iid.clone(),
+        results,
+    });
+}
+
+/// 跳过也要留一行：报告里只有一个「跳过 N」，为什么跳过只能来日志里查。
+fn note_skip(subject: &str, batch: &str, reason: &str, started: Instant) {
+    log::item(
+        Item::new("刷新模型额度", subject, Outcome::Skip)
+            .reason(reason)
+            .batch(batch)
+            .ms(started.elapsed().as_millis() as u64),
+    );
+    progress::tick(BATCH_ACTION, batch, "skip");
 }
 
 /// 扫描指定版本客户端的会话记录，按模型给出最近一次读数。
@@ -812,4 +1094,526 @@ mod tests {
         assert_eq!(http.last_header(CHAT_INTL, "Origin").as_deref(), Some(ORIGIN_INTL));
     }
 
+    // -------------------------------------------------------------- 批量刷新
+
+    use crate::app::accounts::AccountIdentity;
+    use crate::app::events::Event;
+    use std::sync::{Arc, Mutex};
+    use tokio::sync::broadcast;
+
+    const HY4: &str = "hy4flash-free";
+    const DS: &str = "deepseek-v4.1-flash";
+
+    fn quota(model: &str, percent: f64) -> ModelFreeQuota {
+        let label = model_label(model).map_or(model, |(label, _)| label);
+        ModelFreeQuota {
+            model: model.into(),
+            label: label.into(),
+            percent,
+            resets_at: Some(1_800_000_000_000),
+            read_at: Some(1_800_000_000_000),
+            exhausted: false,
+        }
+    }
+
+    fn row(iid: &str, has_secret: bool) -> AccountView {
+        let (platform, account_id) = iid.split_once(':').unwrap();
+        AccountView::new(
+            AccountIdentity {
+                iid: iid.to_string(),
+                platform: platform.to_string(),
+                platform_label: "WorkBuddy".into(),
+                account_id: account_id.to_string(),
+                name: "测试账号".into(),
+                requires_checkin: true,
+                has_secret,
+                ..Default::default()
+            },
+            0,
+        )
+    }
+
+    fn probed_iids(outcome: &BatchOutcome) -> Vec<String> {
+        outcome
+            .probed
+            .iter()
+            .map(|account| account.iid.clone())
+            .collect()
+    }
+
+    /// 内存里的「探测实现」：按 `iid|model` 排好回应并记下调用顺序，不碰库也不碰网络。
+    struct FakeProbe {
+        log: Mutex<Vec<String>>,
+        uids: BTreeMap<String, Result<Option<String>>>,
+        answers: BTreeMap<String, Result<Option<ModelFreeQuota>>>,
+    }
+
+    impl FakeProbe {
+        fn new() -> Self {
+            Self {
+                log: Mutex::new(Vec::new()),
+                uids: BTreeMap::new(),
+                answers: BTreeMap::new(),
+            }
+        }
+
+        /// 没单独设置的行默认取得到 uid；要造「取不到」或「读凭据出错」的行用这两个方法。
+        fn set_uid(&mut self, iid: &str, uid: Option<&str>) {
+            self.uids.insert(iid.into(), Ok(uid.map(str::to_string)));
+        }
+
+        fn set_uid_error(&mut self, iid: &str) {
+            self.uids.insert(
+                iid.into(),
+                Err(AppError::new(ErrorKind::Crypto, "解密失败")),
+            );
+        }
+
+        fn answer(&mut self, iid: &str, model: &str, result: Result<Option<ModelFreeQuota>>) {
+            self.answers.insert(format!("{iid}|{model}"), result);
+        }
+
+        fn fail(&mut self, iid: &str, model: &str, message: &str) {
+            self.answer(
+                iid,
+                model,
+                Err(AppError::new(ErrorKind::AuthExpired, message)),
+            );
+        }
+
+        fn uid_of(&self, iid: String) -> Result<Option<String>> {
+            self.log.lock().unwrap().push(format!("uid {iid}"));
+            self.uids
+                .get(&iid)
+                .cloned()
+                .unwrap_or(Ok(Some(iid.clone())))
+        }
+
+        async fn probe(&self, iid: String, model: String) -> Result<Option<ModelFreeQuota>> {
+            // 进 → 让出一次执行权 → 出：顺序执行时进出严格交替，加了并发就会出现连续两条「进」
+            self.log.lock().unwrap().push(format!("→ {iid}|{model}"));
+            tokio::task::yield_now().await;
+            self.log.lock().unwrap().push(format!("← {iid}|{model}"));
+            self.answers
+                .get(&format!("{iid}|{model}"))
+                .cloned()
+                .unwrap_or(Ok(None))
+        }
+
+        async fn push(&self, iid: String) {
+            self.log.lock().unwrap().push(format!("push {iid}"));
+            events::emit("test:push", iid.as_str());
+        }
+
+        fn calls(&self) -> Vec<String> {
+            self.log.lock().unwrap().clone()
+        }
+    }
+
+    /// 把内存实现接成批量刷新的三个注入点。
+    /// 入参在进 async 块之前先转成 owned：注入点要求每次调用返回同一个 future 类型，
+    /// 借着入参生命周期的 future 过不了 `Fn(&str) -> Fut` 这道约束。
+    async fn run(
+        fake: &FakeProbe,
+        rows: &[AccountView],
+        edition: Edition,
+        batch: &str,
+    ) -> BatchOutcome {
+        refresh_batch(
+            rows,
+            edition,
+            batch,
+            |iid| {
+                let (fake, iid) = (fake, iid.to_string());
+                async move { fake.uid_of(iid) }
+            },
+            |iid, model| {
+                let (fake, iid, model) = (fake, iid.to_string(), model.to_string());
+                async move { fake.probe(iid, model).await }
+            },
+            |iid| {
+                let (fake, iid) = (fake, iid.to_string());
+                async move { fake.push(iid).await }
+            },
+        )
+        .await
+    }
+
+    /// 批量调用返回时事件都已入队：一次性排空总线，只留本用例自己的
+    /// （批次号对得上的进度、iid 属于本用例的额度与账号行推送）。
+    fn drain(
+        rx: &mut broadcast::Receiver<Event>,
+        batch: &str,
+        iids: &[&str],
+    ) -> Vec<(String, Value)> {
+        let mut seen = Vec::new();
+        loop {
+            match rx.try_recv() {
+                Ok(event) => {
+                    let mine = match event.name.as_str() {
+                        "progress" => event.payload["batch"] == batch,
+                        "quota:refreshed" => event
+                            .payload
+                            .as_object()
+                            .is_some_and(|map| map.keys().any(|key| iids.contains(&key.as_str()))),
+                        "test:push" => event
+                            .payload
+                            .as_str()
+                            .is_some_and(|iid| iids.contains(&iid)),
+                        _ => false,
+                    };
+                    if mine {
+                        seen.push((event.name, event.payload));
+                    }
+                }
+                // Closed 只在发送端全部丢弃时出现；总线持有的是 static 发送端，走到这里说明夹具被拆了
+                Err(broadcast::error::TryRecvError::Empty) => break,
+                Err(broadcast::error::TryRecvError::Closed) => {
+                    panic!("事件总线已关闭，本用例的顺序断言不可信")
+                }
+                Err(broadcast::error::TryRecvError::Lagged(dropped)) => {
+                    panic!("事件总线溢出，丢了 {dropped} 条，本用例的顺序断言不可信")
+                }
+            }
+        }
+        seen
+    }
+
+    /// 事件序列压成人读的时间线：`start` / `tick ok` / `quota` / `push` / `end`。
+    fn timeline(seen: &[(String, Value)]) -> Vec<String> {
+        seen.iter()
+            .map(|(name, payload)| match name.as_str() {
+                "progress" => match payload["phase"].as_str().unwrap_or("") {
+                    "tick" => format!("tick {}", payload["outcome"].as_str().unwrap_or("")),
+                    phase => phase.to_string(),
+                },
+                "quota:refreshed" => "quota".to_string(),
+                _ => "push".to_string(),
+            })
+            .collect()
+    }
+
+    /// 版本过滤：`cn` 不含 `@intl` 行，`intl` 只含 `@intl` 行；其它平台的行既不取凭据也不探测。
+    #[tokio::test]
+    async fn batch_includes_only_workbuddy_rows_of_the_edition() {
+        let fake = FakeProbe::new();
+        let rows = vec![
+            row("workbuddy:cn-1", true),
+            row("workbuddy:intl-1@intl", true),
+            row("zcode:cn-1", true),
+        ];
+
+        let cn = run(&fake, &rows, Edition::Cn, "t-edition").await;
+        assert_eq!(probed_iids(&cn), ["workbuddy:cn-1"], "cn 不含 @intl 行");
+
+        let intl = run(&fake, &rows, Edition::Intl, "t-edition").await;
+        assert_eq!(
+            probed_iids(&intl),
+            ["workbuddy:intl-1@intl"],
+            "intl 只含 @intl 行"
+        );
+
+        // 定时轮两版一起刷，仍然只认 WorkBuddy
+        let both = run(&fake, &rows, Edition::Both, "t-edition").await;
+        assert_eq!(
+            probed_iids(&both),
+            ["workbuddy:cn-1", "workbuddy:intl-1@intl"]
+        );
+        assert!(
+            fake.calls().iter().all(|call| !call.contains("zcode")),
+            "其它平台的行一次都不该被碰：{:?}",
+            fake.calls()
+        );
+    }
+
+    /// 没有可用凭据的行计入跳过：无 secret 不去解凭据，有 secret 但取不到 uid（或读凭据出错）
+    /// 同样一次请求都不发。
+    #[tokio::test]
+    async fn batch_skips_rows_without_usable_credential() {
+        let mut fake = FakeProbe::new();
+        let rows = vec![
+            row("workbuddy:ok-1", true),
+            row("workbuddy:nosec-1", false),
+            row("workbuddy:nouid-1", true),
+            row("workbuddy:badsec-1", true),
+        ];
+        fake.set_uid("workbuddy:nouid-1", None);
+        fake.set_uid_error("workbuddy:badsec-1");
+        fake.answer("workbuddy:ok-1", HY4, Ok(Some(quota(HY4, 12.0))));
+        fake.answer("workbuddy:ok-1", DS, Ok(None));
+
+        let mut rx = events::subscribe();
+        let outcome = run(&fake, &rows, Edition::Cn, "t-skip").await;
+
+        assert_eq!(probed_iids(&outcome), ["workbuddy:ok-1"]);
+        assert_eq!(
+            outcome.skipped,
+            [
+                "workbuddy:nosec-1",
+                "workbuddy:nouid-1",
+                "workbuddy:badsec-1"
+            ]
+        );
+        let report = outcome.report();
+        assert_eq!(
+            (
+                report.total,
+                report.refreshed,
+                report.failed,
+                report.skipped
+            ),
+            (4, 1, 0, 3)
+        );
+        assert_eq!(
+            report.message, "4 个账号：成功 1 · 失败 0 · 跳过 3",
+            "total 必须等于成功 + 失败 + 跳过"
+        );
+
+        let calls = fake.calls();
+        assert!(
+            calls.iter().all(|call| !call.contains("nosec")),
+            "无 secret 的行不该去解凭据：{calls:?}"
+        );
+        let probes: Vec<&String> = calls.iter().filter(|call| call.starts_with("→ ")).collect();
+        assert!(
+            probes.iter().all(|call| call.contains("ok-1")) && probes.len() == 2,
+            "跳过的行一次探测都不能发：{calls:?}"
+        );
+
+        // 只有 ok-1 产出了额度行：推一次；其余三个都是 skip
+        let iids: Vec<&str> = rows.iter().map(|row| row.iid.as_str()).collect();
+        let seen = drain(&mut rx, "t-skip", &iids);
+        assert_eq!(
+            timeline(&seen),
+            [
+                "start",
+                "quota",
+                "push",
+                "tick ok",
+                "tick skip",
+                "tick skip",
+                "tick skip",
+                "end",
+            ]
+        );
+        assert_eq!(seen[0].1["total"], 4, "分母是纳入的账号数，跳过的也算在内");
+    }
+
+    /// 单个账号失败不中断整批；一档成功一档失败时拿到的那档照常推给界面，但该账号记失败。
+    #[tokio::test]
+    async fn batch_keeps_going_after_a_failed_account() {
+        let mut fake = FakeProbe::new();
+        let rows = vec![
+            row("workbuddy:a-1", true),
+            row("workbuddy:b-1", true),
+            row("workbuddy:c-1", true),
+        ];
+        fake.answer("workbuddy:a-1", HY4, Ok(Some(quota(HY4, 3.0))));
+        fake.answer("workbuddy:a-1", DS, Ok(Some(quota(DS, 4.0))));
+        fake.fail("workbuddy:b-1", HY4, "HTTP 401/403（登录态可能过期）");
+        fake.answer("workbuddy:b-1", DS, Ok(Some(quota(DS, 9.0))));
+        fake.answer("workbuddy:c-1", HY4, Ok(Some(quota(HY4, 5.0))));
+        fake.answer("workbuddy:c-1", DS, Ok(None));
+
+        let mut rx = events::subscribe();
+        let outcome = run(&fake, &rows, Edition::Cn, "t-fail").await;
+
+        // 六发探测全部发出，且严格顺序：每个账号先取 uid，再逐模型「进 / 出」交替，
+        // 产出额度行后重推一次账号行（三个账号都至少拿到一档）
+        let expected: Vec<String> = ["a-1", "b-1", "c-1"]
+            .iter()
+            .flat_map(|name| {
+                let iid = format!("workbuddy:{name}");
+                [
+                    format!("uid {iid}"),
+                    format!("→ {iid}|{HY4}"),
+                    format!("← {iid}|{HY4}"),
+                    format!("→ {iid}|{DS}"),
+                    format!("← {iid}|{DS}"),
+                    format!("push {iid}"),
+                ]
+            })
+            .collect();
+        assert_eq!(
+            fake.calls(),
+            expected,
+            "失败之后后面的账号照常探测，且不并发"
+        );
+
+        let report = outcome.report();
+        assert_eq!(
+            (
+                report.total,
+                report.refreshed,
+                report.failed,
+                report.skipped
+            ),
+            (3, 2, 1, 0)
+        );
+        assert_eq!(report.message, "3 个账号：成功 2 · 失败 1 · 跳过 0");
+
+        let iids = ["workbuddy:a-1", "workbuddy:b-1", "workbuddy:c-1"];
+        let seen = drain(&mut rx, "t-fail", &iids);
+        assert_eq!(
+            timeline(&seen),
+            [
+                "start",
+                "quota",
+                "push",
+                "tick ok",
+                "quota",
+                "push",
+                "tick fail",
+                "quota",
+                "push",
+                "tick ok",
+                "end",
+            ]
+        );
+        assert_eq!(seen[0].1["total"], 3);
+        // b-1 一档失败：拿到的那一档照常推（时间线下标 4），载荷里只有一行
+        assert_eq!(seen[4].1, json!({ "workbuddy:b-1": [quota(DS, 9.0)] }));
+    }
+
+    /// `quota:refreshed` 的载荷保持 iid → 行数组（按探测顺序）；两档都没数据的账号不推。
+    #[tokio::test]
+    async fn batch_pushes_only_accounts_that_produced_rows() {
+        let mut fake = FakeProbe::new();
+        let rows = vec![
+            row("workbuddy:full-1", true),
+            row("workbuddy:empty-1", true),
+        ];
+        fake.answer("workbuddy:full-1", HY4, Ok(Some(quota(HY4, 1.0))));
+        fake.answer("workbuddy:full-1", DS, Ok(Some(quota(DS, 2.0))));
+
+        let mut rx = events::subscribe();
+        let outcome = run(&fake, &rows, Edition::Cn, "t-rows").await;
+
+        let iids = ["workbuddy:full-1", "workbuddy:empty-1"];
+        let seen = drain(&mut rx, "t-rows", &iids);
+        assert_eq!(
+            timeline(&seen),
+            ["start", "quota", "push", "tick ok", "tick ok", "end"]
+        );
+        assert_eq!(
+            seen[1].1,
+            json!({ "workbuddy:full-1": [quota(HY4, 1.0), quota(DS, 2.0)] })
+        );
+        assert_eq!(
+            probed_iids(&outcome).len(),
+            2,
+            "没数据不算失败，两个账号都真的探测过"
+        );
+    }
+
+    /// 一个账号都没有：仍然走一遍 start / end（总数 0），界面据此清掉上一批的读数。
+    #[tokio::test]
+    async fn batch_with_no_target_still_opens_and_closes_progress() {
+        let fake = FakeProbe::new();
+        let rows = vec![row("zcode:1", true)];
+
+        let mut rx = events::subscribe();
+        let outcome = run(&fake, &rows, Edition::Cn, "t-empty").await;
+
+        assert!(fake.calls().is_empty());
+        assert_eq!(
+            outcome.report().message,
+            "0 个账号：成功 0 · 失败 0 · 跳过 0"
+        );
+        let seen = drain(&mut rx, "t-empty", &[]);
+        assert_eq!(timeline(&seen), ["start", "end"]);
+        assert_eq!(seen[0].1["total"], 0);
+    }
+
+    #[test]
+    fn edition_parse_only_accepts_cn_and_intl() {
+        assert_eq!(Edition::parse("cn").unwrap(), Edition::Cn);
+        assert_eq!(Edition::parse("intl").unwrap(), Edition::Intl);
+        for bad in ["", "CN", "both", "us"] {
+            let err = Edition::parse(bad).unwrap_err();
+            assert_eq!(err.kind, ErrorKind::Invalid, "{bad:?} 应判非法入参");
+        }
+        assert_ne!(
+            batch_id(),
+            batch_id(),
+            "批次号必须每次不同，否则界面会把两批的完成数算到一起"
+        );
+    }
+
+    /// 走真实编排层：凭据从库里取、版本决定打哪个端点；缺 uid / 无 secret 的账号在发请求之前就被跳过。
+    #[tokio::test]
+    async fn service_batch_loads_credentials_and_targets_the_edition_endpoint() {
+        use crate::app::accounts::repo;
+        use crate::app::checkin::Service;
+        use crate::app::db::Db;
+        use crate::app::net::MockHttp;
+
+        let base = tempfile::tempdir().unwrap();
+        let db = Arc::new(Db::open_at(&base.path().join("app.db")).unwrap());
+        for (iid, secret) in [
+            (
+                "workbuddy:svc-cn",
+                Some(r#"{"token":"tk-cn","meta":{"uid":"svc-cn"}}"#),
+            ),
+            (
+                "workbuddy:svc-nouid",
+                Some(r#"{"token":"tk-nouid","meta":{}}"#),
+            ),
+            ("workbuddy:svc-nosec", None),
+            (
+                "workbuddy:svc-intl@intl",
+                Some(r#"{"token":"tk-intl","meta":{"uid":"svc-intl"}}"#),
+            ),
+        ] {
+            let (platform, account_id) = iid.split_once(':').unwrap();
+            repo::upsert_identity(
+                &db,
+                &AccountIdentity {
+                    iid: iid.into(),
+                    platform: platform.into(),
+                    platform_label: "WorkBuddy".into(),
+                    account_id: account_id.into(),
+                    name: "测试账号".into(),
+                    requires_checkin: true,
+                    ..Default::default()
+                },
+                0,
+            )
+            .unwrap();
+            if let Some(secret) = secret {
+                repo::set_secret(&db, iid, secret.as_bytes(), None).unwrap();
+            }
+        }
+        // 两档都回「没有 quota」：不产额度行，也就不会去推账号行（那要读本机客户端登录态）
+        let http = Arc::new(MockHttp::new());
+        http.on(CHAT_CN, 200, r#"data: {"choices":[],"usage":null}"#);
+        http.on(CHAT_INTL, 200, r#"data: {"choices":[],"usage":null}"#);
+        let clock = Arc::new(crate::app::clock::FakeClock::at(
+            "2026-12-05T10:00:00+08:00",
+        ));
+        let service = Service::new(db.clone(), http.clone(), clock);
+        let rows = repo::list(&db).unwrap();
+        assert_eq!(
+            rows.iter().filter(|row| row.has_secret).count(),
+            3,
+            "夹具：三个账号有凭据"
+        );
+
+        let cn = service
+            .refresh_model_quota_batch(&rows, Edition::Cn, "t-svc")
+            .await;
+        assert_eq!(probed_iids(&cn), ["workbuddy:svc-cn"]);
+        assert_eq!(cn.skipped, ["workbuddy:svc-nouid", "workbuddy:svc-nosec"]);
+        assert_eq!(http.call_count(CHAT_CN), 2, "国内版账号两档各一发");
+        assert_eq!(http.call_count(CHAT_INTL), 0);
+
+        let intl = service
+            .refresh_model_quota_batch(&rows, Edition::Intl, "t-svc")
+            .await;
+        assert_eq!(probed_iids(&intl), ["workbuddy:svc-intl@intl"]);
+        assert!(intl.skipped.is_empty());
+        assert_eq!(http.call_count(CHAT_INTL), 2, "国际版账号打国际版端点");
+        assert_eq!(http.call_count(CHAT_CN), 2, "国内版账号不在这一批里");
+        assert_eq!(intl.report().message, "1 个账号：成功 1 · 失败 0 · 跳过 0");
+    }
 }

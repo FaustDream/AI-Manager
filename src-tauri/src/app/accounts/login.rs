@@ -611,7 +611,24 @@ const START_PLAN_ANTHROPIC: &str = "https://zcode.z.ai/api/v1/zcode-plan/anthrop
 const ZAI_ANTHROPIC: &str = "https://api.z.ai/api/anthropic";
 const ZCODE_KEY_NAME: &str = "zcode-api-key";
 
-async fn start_zcode(variant: &str) -> Result<Pending> {
+/// 一次 ZCode 浏览器授权登录的在途信息。**不出现在返回给界面的结构里**：
+/// 应用内弹系统浏览器的「重新授权」与自带登录窗口的「添加账号」共用这一套流程。
+pub(crate) struct ZcodeFlow {
+    /// 用户要在浏览器里打开的授权页
+    pub authorize_url: String,
+    pub poll_url: String,
+    pub poll_token: String,
+    /// 这次流程自己的设备号：申请与轮询都带它
+    pub mid: String,
+    /// 发起时选定的登录族（bigmodel / zai / zai_cn）
+    pub variant: String,
+    pub poll_interval_ms: u64,
+    /// 服务端给的流程过期时刻（毫秒）；没给为 `None`
+    pub expires_at_ms: Option<i64>,
+}
+
+/// 向 `oauth/cli/init` 申请一次登录流程。
+pub(crate) async fn init_zcode_flow(variant: &str) -> Result<ZcodeFlow> {
     let poll_token = random_hex(32);
     let mid = uuid_like();
     let http = RealHttp::new();
@@ -648,9 +665,32 @@ async fn start_zcode(variant: &str) -> Result<Pending> {
             v
         }
     };
+    let expires_at_ms = data
+        .get("expires_in")
+        .and_then(Value::as_i64)
+        .filter(|secs| *secs > 0)
+        .map(|secs| now_ms() + secs * 1000);
+    Ok(ZcodeFlow {
+        authorize_url: authorize,
+        poll_url: format!("{ZCODE_POLL}/{}", urlencode(&flow_id)),
+        poll_token,
+        mid,
+        variant: variant.to_string(),
+        poll_interval_ms: (data
+            .get("poll_interval_sec")
+            .and_then(Value::as_f64)
+            .unwrap_or(2.0)
+            .max(1.0)
+            * 1000.0) as u64,
+        expires_at_ms,
+    })
+}
+
+async fn start_zcode(variant: &'static str) -> Result<Pending> {
+    let flow = init_zcode_flow(variant).await?;
     Ok(Pending {
         start: LoginStart {
-            url: authorize,
+            url: flow.authorize_url.clone(),
             platform: format!(
                 "zcode{}",
                 match variant {
@@ -662,111 +702,165 @@ async fn start_zcode(variant: &str) -> Result<Pending> {
             label: zcode_provider::family_label(variant).to_string(),
         },
         ticket: json!({
-            "flow_id": flow_id,
-            "poll_token": poll_token,
-            "mid": mid,
-            "variant": variant,
-            "interval": data.get("poll_interval_sec").and_then(Value::as_f64).unwrap_or(2.0),
+            "poll_url": flow.poll_url,
+            "poll_token": flow.poll_token,
+            "mid": flow.mid,
+            "variant": flow.variant,
+            "interval": flow.poll_interval_ms as f64 / 1000.0,
         })
         .to_string(),
     })
 }
 
+/// 一次轮询的结论。
+pub(crate) enum ZcodePoll {
+    /// 还没登录完：接着等
+    Pending,
+    /// 服务端已经拿到登录数据
+    Ready(Value),
+    /// 这一次流程已经失败（被拒绝 / 状态未知 / 轮询本身出错）
+    Failed(AppError),
+}
+
+/// 问一次 `oauth/cli/poll`。网络抖动与「还没好」都算 Pending，不当失败。
+pub(crate) async fn poll_zcode(http: &dyn Http, flow: &ZcodeFlow) -> ZcodePoll {
+    let mut req = HttpRequest::get(&flow.poll_url);
+    req.headers = zcode_headers(&flow.poll_token, &flow.mid);
+    let resp = match http.send(req).await {
+        Ok(resp) => resp,
+        Err(_) => return ZcodePoll::Pending,
+    };
+    if resp.status >= 400 {
+        // 408/429 是「还没好」，其余 4xx 才当失败
+        return if resp.status != 408 && resp.status != 429 {
+            ZcodePoll::Failed(AppError::new(
+                ErrorKind::Io,
+                format!("登录轮询失败：HTTP {}", resp.status),
+            ))
+        } else {
+            ZcodePoll::Pending
+        };
+    }
+    let Ok(body) = resp.json() else {
+        return ZcodePoll::Pending;
+    };
+    let code = body.get("code").and_then(Value::as_i64).unwrap_or(0);
+    if code != 0 {
+        return ZcodePoll::Failed(AppError::new(
+            ErrorKind::Io,
+            format!(
+                "登录失败：{}",
+                body.get("msg")
+                    .and_then(Value::as_str)
+                    .unwrap_or("未知错误")
+            ),
+        ));
+    }
+    let data = body.get("data").cloned().unwrap_or(Value::Null);
+    match str_of(&data, "status").as_str() {
+        "pending" => ZcodePoll::Pending,
+        "ready" => ZcodePoll::Ready(data),
+        "failed" => ZcodePoll::Failed(AppError::new(
+            ErrorKind::Io,
+            "授权被拒绝或登录失败，请重试",
+        )),
+        other => ZcodePoll::Failed(AppError::new(
+            ErrorKind::Io,
+            format!("登录返回了未知状态：{other}"),
+        )),
+    }
+}
+
 async fn wait_zcode(db: &Db, ticket: &str) -> Result<LoginOutcome> {
     let t: Value = serde_json::from_str(ticket)
         .map_err(|_| AppError::new(ErrorKind::Invalid, "登录会话已失效，请重新发起"))?;
-    let flow_id = str_of(&t, "flow_id");
-    let poll_token = str_of(&t, "poll_token");
-    let mid = str_of(&t, "mid");
-    // 登录族：发起时选定的 provider（bigmodel/zai/zai_cn），轮询回包按它取节点
-    let variant = {
-        let v = str_of(&t, "variant");
-        if v.is_empty() {
-            "bigmodel".to_string()
-        } else {
-            v
-        }
+    let flow = ZcodeFlow {
+        authorize_url: String::new(),
+        poll_url: str_of(&t, "poll_url"),
+        poll_token: str_of(&t, "poll_token"),
+        mid: str_of(&t, "mid"),
+        // 登录族：发起时选定的 provider（bigmodel/zai/zai_cn），轮询回包按它取节点
+        variant: {
+            let v = str_of(&t, "variant");
+            if v.is_empty() {
+                "bigmodel".to_string()
+            } else {
+                v
+            }
+        },
+        poll_interval_ms: (t
+            .get("interval")
+            .and_then(Value::as_f64)
+            .unwrap_or(2.0)
+            .max(1.0)
+            * 1000.0) as u64,
+        expires_at_ms: None,
     };
-    let interval = t
-        .get("interval")
-        .and_then(Value::as_f64)
-        .unwrap_or(2.0)
-        .max(1.0);
     let http = RealHttp::new();
-    let poll_url = format!("{ZCODE_POLL}/{}", urlencode(&flow_id));
     let deadline = now_ms() + (LOGIN_TIMEOUT_SECS as i64) * 1000;
     let mut ready: Option<Value> = None;
 
     while now_ms() < deadline {
-        let mut req = HttpRequest::get(&poll_url);
-        req.headers = zcode_headers(&poll_token, &mid);
-        match http.send(req).await {
-            Ok(resp) if resp.status < 400 => {
-                if let Ok(body) = resp.json() {
-                    let code = body.get("code").and_then(Value::as_i64).unwrap_or(0);
-                    if code != 0 {
-                        return Err(AppError::new(
-                            ErrorKind::Io,
-                            format!(
-                                "登录失败：{}",
-                                body.get("msg")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("未知错误")
-                            ),
-                        ));
-                    }
-                    let data = body.get("data").cloned().unwrap_or(Value::Null);
-                    match str_of(&data, "status").as_str() {
-                        "pending" => {}
-                        "failed" => {
-                            return Err(AppError::new(
-                                ErrorKind::Io,
-                                "授权被拒绝或登录失败，请重试",
-                            ))
-                        }
-                        "ready" => {
-                            ready = Some(data);
-                            break;
-                        }
-                        other => {
-                            return Err(AppError::new(
-                                ErrorKind::Io,
-                                format!("登录返回了未知状态：{other}"),
-                            ))
-                        }
-                    }
-                }
+        match poll_zcode(&http, &flow).await {
+            ZcodePoll::Pending => {}
+            ZcodePoll::Ready(data) => {
+                ready = Some(data);
+                break;
             }
-            Ok(resp) => {
-                // 408/429 是「还没好」，其余 4xx 才当失败
-                if resp.status != 408 && resp.status != 429 {
-                    return Err(AppError::new(
-                        ErrorKind::Io,
-                        format!("登录轮询失败：HTTP {}", resp.status),
-                    ));
-                }
-            }
-            Err(_) => {}
+            ZcodePoll::Failed(e) => return Err(e),
         }
-        sleep((interval * 1000.0) as u64).await;
+        sleep(flow.poll_interval_ms).await;
     }
 
     let Some(data) = ready else {
         return Err(AppError::new(ErrorKind::Io, "登录超时（5 分钟）"));
     };
+    let (account_id, nickname, expires_at, credential) = zcode_credential(&data, &flow).await?;
+    // 账号库里的行按稳定身份归并（族 + 用户标识），不再按登录族的后缀各建一行
+    let (iid, account_id) = match credential
+        .meta_json("credentials")
+        .and_then(crate::app::zcode::identity::of_credentials)
+    {
+        Some(ident) => (ident.iid(), ident.account_id()),
+        None => (format!("zcode:{account_id}"), account_id),
+    };
+    save(
+        db,
+        AccountIdentity {
+            iid,
+            platform: "zcode".into(),
+            platform_label: zcode_provider::family_label(&flow.variant).to_string(),
+            account_id,
+            name: nickname.clone(),
+            expires_at,
+            source: "浏览器登录".into(),
+            requires_checkin: false,
+            has_secret: true,
+        },
+        &credential,
+        expires_at,
+        &nickname,
+    )
+}
 
-    let jwt = str_of(&data, "token");
+/// 把轮询拿到的登录数据打成账号库的凭据包：`credentials.json` 的结构，外加一份
+/// `config.json`。返回 (account_id, 昵称, 到期时刻, 凭据包)——身份口径沿用 provider 那套。
+pub(crate) async fn zcode_credential(
+    data: &Value,
+    flow: &ZcodeFlow,
+) -> Result<(String, String, Option<i64>, Credential)> {
+    let jwt = str_of(data, "token");
     // 回包节点按发起时的族优先，再按 bigmodel/zai 兜底；**取到哪个族就用哪个族落键位**
     // ——节点读出来却写死 bigmodel 时，z.ai 登录的 token 会被放错地方
     let has_node = |fam: &str| data.get(fam).map(|v| !v.is_null()).unwrap_or(false);
-    let family = if has_node(&variant) {
-        variant.clone()
+    let family = if has_node(&flow.variant) {
+        flow.variant.clone()
     } else if has_node("bigmodel") {
         "bigmodel".to_string()
     } else if has_node("zai") {
         "zai".to_string()
     } else {
-        variant.clone()
+        flow.variant.clone()
     };
     let node = data.get(&family).cloned().unwrap_or(Value::Null);
     let access = {
@@ -829,37 +923,28 @@ async fn wait_zcode(db: &Db, ticket: &str) -> Result<LoginOutcome> {
     let mut meta = Map::new();
     meta.insert("credentials".into(), credentials);
     meta.insert("config".into(), config);
-    meta.insert("device_mid".into(), json!(mid));
+    meta.insert("device_mid".into(), json!(flow.mid));
     meta.insert("provider".into(), json!(family));
     meta.insert("email".into(), json!(email));
-    meta.insert("ua".into(), json!("ZCode/1.0"));
-    let credential = Credential {
-        token: jwt,
-        refresh_token: String::new(),
-        expires_at: iso_of(expires_at),
-        meta,
-    };
-
-    save(
-        db,
-        AccountIdentity {
-            iid: format!("zcode:{account_id}"),
-            platform: "zcode".into(),
-            platform_label: zcode_provider::family_label(&family).to_string(),
-            account_id,
-            name: nickname.clone(),
-            expires_at,
-            source: "浏览器登录".into(),
-            requires_checkin: false,
-            has_secret: true,
-        },
-        &credential,
+    // 账号自己的 UA：与客户端同版本，额度 / 活动接口才认
+    meta.insert(
+        "ua".into(),
+        json!(format!("ZCode/{}", zcode_provider::APP_VERSION)),
+    );
+    Ok((
+        account_id,
+        nickname,
         expires_at,
-        &nickname,
-    )
+        Credential {
+            token: jwt,
+            refresh_token: String::new(),
+            expires_at: iso_of(expires_at),
+            meta,
+        },
+    ))
 }
 
-fn zcode_headers(token: &str, mid: &str) -> Vec<(String, String)> {
+pub(crate) fn zcode_headers(token: &str, mid: &str) -> Vec<(String, String)> {
     vec![
         ("User-Agent".into(), "ZCode/1.0".into()),
         ("HTTP-Referer".into(), "https://zcode.z.ai".into()),
@@ -1073,6 +1158,17 @@ pub(crate) fn save(
             "accounts",
             format!("清理已删除账号标记失败：{}", e.message),
         );
+    }
+    // ZCode 的墓碑是按旧口径的 account_id 记的：稳定身份换算后 iid 对不上时，
+    // 要按身份再清一遍，并顺手刷新这一行的身份缓存
+    if identity.platform == "zcode" {
+        if let Err(e) = crate::app::zcode::store::explicit_save(db, &iid, credential) {
+            crate::app::log::log(
+                crate::app::log::Level::Warn,
+                "accounts",
+                format!("刷新 ZCode 账号身份失败：{}", e.message),
+            );
+        }
     }
     Ok(LoginOutcome {
         ok: true,

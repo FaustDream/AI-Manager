@@ -5,9 +5,11 @@
 // 组内既可以是行列表，也可以是卡片（额度型平台）。
 // 字段数据仍来自 columns.ts：格式化、健康装饰与排序口径只有一份，不另写一套。
 //
-// **组头 + 卡片是操作面**：平台共有的写操作（重扫 / 领取）放组头，
+// **组头 + 卡片是操作面**：平台共有的写操作（重扫 / 刷新全部额度）放组头，
 // 针对单个账号的切换 / 恢复 / 重新授权 / 启停 / 删除收在卡片名一行的图标区，详情弹窗只读。
-import { useEffect, useMemo, useState } from 'react';
+// ZCode 是例外：它是「账号库」而不是「客户端里扫出来的登录」，保存登录 / 切换 / 额度 /
+// 活动领取都自成一套，整组交给 zcode/ZcodeGroup 渲染，这里只保留组头（拖动排序与重扫）。
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useQueries } from '@tanstack/react-query';
 import { cn } from '@/components/ui/button';
 import { SkeletonBlock } from '@/components/ui/form';
@@ -18,21 +20,35 @@ import type { CapabilityCheck } from '@/lib/capabilities';
 import { errMsg, queryCmd } from '@/lib/cmd';
 import { listen } from '@/lib/events';
 import { featurePlatform } from '@/lib/features';
-import { daysUntil, fmtDay } from '@/lib/format';
 import { errText } from '@/lib/ipc';
-import type { AccountView, EffectiveTask, ModelFreeQuota } from '@/lib/types';
+import type {
+  AccountLoginState,
+  AccountView,
+  CodebuddyEnd,
+  EffectiveTask,
+  ModelFreeQuota,
+} from '@/lib/types';
 import {
   CardActions,
   GroupActions,
   type CardAction,
   type GroupActionItem,
 } from './actions';
+import {
+  cardSummary,
+  codebuddyEndText,
+  loginDotTone,
+  tokenState,
+  type DotTone,
+  type SummarySegment,
+} from './card-presentation';
 import { COLUMNS, WEB_LOGIN_SOURCE, type Cell } from './columns';
 import {
   gateUsable,
   gateVisible,
   groupAccounts,
   groupActionsFor,
+  presentationFor,
   type AccountGroup,
   type FeatureGateView,
   type GroupActionKey,
@@ -46,6 +62,10 @@ import {
   quotaStatusText,
 } from './quota-presentation';
 
+// 按需加载：没有 ZCode 账号的用户不必一进页面就下载账号库这一组（工具条、卡片、登录弹窗）的代码；
+// 验证码弹窗由全局兜底按需加载，两边共用同一个分包
+const ZcodeGroup = lazy(() => import('./zcode/ZcodeGroup'));
+
 type Badge = { text: string; tone: 'ok' | 'muted' };
 
 const TONE_TEXT: Record<string, string> = {
@@ -53,6 +73,7 @@ const TONE_TEXT: Record<string, string> = {
   warn: 'text-warn',
   bad: 'text-bad',
   muted: 'text-muted',
+  neutral: 'text-fg2',
 };
 
 /* 状态色统一从令牌派生：浅底 + 同色描边，扫读时靠形状/图标而不只靠颜色。 */
@@ -63,64 +84,79 @@ const TONE_SURFACE: Record<string, string> = {
   muted: 'bg-hover text-fg2 ring-line',
 };
 
+/* 色点：文字之外的第二条线索，扫读时不必逐字读结论。 */
+const DOT: Record<DotTone, string> = {
+  ok: 'bg-ok',
+  warn: 'bg-warn',
+  bad: 'bg-bad',
+  muted: 'bg-muted',
+  neutral: 'bg-fg2',
+};
+
+function Dot({ tone }: { tone: DotTone }) {
+  return <span aria-hidden className={cn('h-1.5 w-1.5 shrink-0 rounded-full', DOT[tone])} />;
+}
+
 /**
- * 卡片指标格：标签在上、结论在下，等分铺满一行。
+ * 一行用「·」分隔的短句。
  *
- * 没有结论（也没有签到开关）的格子整块不渲染，剩下的自然撑满宽度；
- * 不留「—」占位，因为空值本身不是这条账号要传达的信息。
+ * 分隔符跟后一段绑在同一个盒子里：换行时它随那一段落到下一行行首，
+ * 不会在上一行行尾留下一个孤零零的点。
  */
-function Metric({
-  label,
-  value,
-  tone,
-  emphasis,
-  extra,
-  className,
-}: {
-  label: string;
-  value?: string | null;
-  tone?: Cell['tone'];
-  /** 数值型字段放大一号：扫读时先看数字，再看说明 */
-  emphasis?: boolean;
-  /** 右上角的小控件（签到参与开关） */
-  extra?: React.ReactNode;
-  className?: string;
-}) {
-  if (!value && !extra) return null;
+function SegmentedRow({ items }: { items: React.ReactNode[] }) {
   return (
-    <div
-      className={cn(
-        'min-w-0 flex-1 rounded-lg bg-card/70 px-2.5 py-1.5 ring-1 ring-inset ring-line/70',
-        className,
-      )}
-    >
-      <div className="flex min-w-0 items-center gap-1">
-        <span className="truncate text-[11px] leading-none text-muted">{label}</span>
-        <span className="flex-1" />
-        {extra}
-      </div>
-      <div
-        className={cn(
-          'mt-1.5 truncate tabular-nums leading-none',
-          emphasis ? 'text-base font-semibold tracking-tight' : 'text-xs font-medium',
-          TONE_TEXT[tone ?? ''] ?? 'text-fg',
-        )}
-        title={value ?? undefined}
-      >
-        {value}
-      </div>
+    <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-xs leading-tight">
+      {items.map((item, at) => (
+        <span key={at} className="inline-flex min-w-0 max-w-full items-center gap-1.5">
+          {at > 0 && (
+            <span aria-hidden className="select-none text-muted/50">
+              ·
+            </span>
+          )}
+          {item}
+        </span>
+      ))}
     </div>
   );
 }
 
-/** 签到结论的文字面：只回答「今天签没签」，不再显示下次可签时刻。 */
-function checkinText(cell?: Cell): string | undefined {
-  if (!cell) return undefined;
-  if (cell.text) return cell.text;
-  if (cell.tone === 'ok') return '已签到';
-  if (cell.tone === 'warn') return '未签到';
-  // 没有 tone 也没有文字 = 这个平台没有签到玩法（列定义里已整格留空），不占位
-  return cell.tone === 'muted' ? '待查询' : undefined;
+/** 摘要行的一段。积分段是「小字标签 + 放大的数字」：扫读时先看数字，再看说明。 */
+function SummaryText({ segment }: { segment: SummarySegment }) {
+  const tone = TONE_TEXT[segment.tone ?? ''] ?? 'text-fg';
+  if (segment.label) {
+    return (
+      <span className={cn('inline-flex min-w-0 items-baseline gap-1', tone)}>
+        <span className="text-muted">{segment.label}</span>
+        <span className="truncate text-base font-semibold tracking-tight tabular-nums">{segment.text}</span>
+      </span>
+    );
+  }
+  return <span className={cn('min-w-0', tone)}>{segment.text}</span>;
+}
+
+/**
+ * 名字行的登录结论：色点 + 后端给的结论（「当前登录」「可切换」「已过期」…）。
+ * 只回答「这个号现在能不能用」；凭据形态是点开详情才关心的细节，不在卡片上占位。
+ */
+function LoginPill({ state }: { state: AccountLoginState }) {
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-card px-2 py-1 text-xs font-medium leading-none text-fg2 ring-1 ring-inset ring-line">
+      <Dot tone={loginDotTone(state.kind)} />
+      {state.label}
+    </span>
+  );
+}
+
+/** CodeBuddy 一端（IDE / 插件）：端名 + 色点 + 结论词。 */
+function CodebuddyEndView({ name, end }: { name: string; end: CodebuddyEnd }) {
+  const status = codebuddyEndText(end);
+  return (
+    <span className="inline-flex items-center gap-1">
+      <span className="shrink-0 text-muted">{name}</span>
+      <Dot tone={status.tone} />
+      <span className={TONE_TEXT[status.tone]}>{status.text}</span>
+    </span>
+  );
 }
 
 function CellText({
@@ -210,7 +246,8 @@ export interface CardHandlers {
   onReauth: (row: AccountView) => void;
   /** 平台行操作：作用于这一组所有启用的账号 */
   onGroupRenew: (group: AccountGroup) => void;
-  onGroupClaim: (group: AccountGroup) => void;
+  /** 刷新这一平台的全部模型免费额度（只有 WorkBuddy 两版的组头有这个入口） */
+  onGroupQuota: (group: AccountGroup) => void;
 }
 
 export interface AccountListProps {
@@ -252,6 +289,10 @@ export interface AccountListProps {
   moveGroup: (key: string, delta: number) => void;
   handlers: CardHandlers;
   loading: boolean;
+  /** ZCode 账号库自己改了库（保存登录 / 添加 / 切换 / 删除）：页面据此重取「当前登录」「可切换」这些它关心的查询 */
+  onAccountsChanged?: () => void;
+  /** ZCode 账号库有动作在途时回传的忙碌键：它改写客户端登录态，整页的锁要一起落下 */
+  onBusyChange?: (busy: string | null) => void;
 }
 
 function groupBadge(row: AccountView, props: AccountListProps): Badge | undefined {
@@ -316,7 +357,7 @@ function GroupHeader({ group, props }: { group: AccountGroup; props: AccountList
   const dropAfter = props.groupDropAt?.key === group.key && !props.groupDropAt.before;
   const handlers: Record<GroupActionKey, (target: AccountGroup) => void> = {
     renew: props.handlers.onGroupRenew,
-    claim: props.handlers.onGroupClaim,
+    quota: props.handlers.onGroupQuota,
   };
   const hasEnabled = group.rows.some((row) => row.enabled);
   // 平台总闸关掉 = 这一类入口在这个平台不再显示；账号开关全关 = 按钮还在但置灰不可点。
@@ -333,6 +374,10 @@ function GroupHeader({ group, props }: { group: AccountGroup; props: AccountList
       const item: GroupActionItem = {
         ...action,
         disabled,
+        // 额度刷新要逐账号发探测，比重扫慢得多：指明正在跑的是这一个按钮
+        busy: action.key === 'quota' && props.busyKey === `group-quota:${group.key}`,
+        // 「刷新全部额度」是这一组的主操作，名称要写在按钮上，不能只留一个图标让人猜
+        labelled: action.key === 'quota',
         onClick: () => handlers[action.key](group),
       };
       return item;
@@ -374,70 +419,6 @@ function GroupHeader({ group, props }: { group: AccountGroup; props: AccountList
       <span className="text-xs text-muted">{group.presentation.creditLabel}</span>
     </div>
   );
-}
-
-/**
- * 额度型平台的配额进度条：每个模型一条，剩余越少越警示。
- * 进度条自带流光，是为了让「正在消耗」这件事在扫读时更显眼，
- * 而不是一排静态色块；数值仍以「剩 X%」为准，动画不承载信息。
- */
-function QuotaBars({ quota }: { quota: Record<string, number> }) {
-  const items = Object.entries(quota);
-  if (items.length === 0) {
-    return <span className="text-xs text-muted">还没有配额数据，点「刷新积分」拉一次</span>;
-  }
-  return (
-    <div className="flex flex-col gap-1.5">
-      {items.map(([name, used]) => {
-        const left = Math.max(0, Math.min(100, 100 - used));
-        const tone = left <= 10 ? 'bad' : left <= 30 ? 'warn' : 'ok';
-        return (
-          <div key={name} className="min-w-0">
-            <div className="flex items-baseline justify-between gap-2 text-xs leading-tight">
-              <span className="truncate text-fg2">{name}</span>
-              <span className="shrink-0 tabular-nums text-muted">剩 {left.toFixed(0)}%</span>
-            </div>
-            <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-line">
-              <div
-                className={cn('quota-bar h-full rounded-full', `quota-bar-${tone}`)}
-                style={{ width: `${left}%` }}
-              />
-            </div>
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-/**
- * Token 有效期：只给「完整凭据 + 平台可写回」的账号显示。
- * 与凭据到期分开读——这里只认 token 自带的 exp，刷新也只是重扫客户端取最新值。
- */
-function tokenState(token: { value: number | null | undefined; error: boolean }): {
-  text: string;
-  tone: Cell['tone'];
-} {
-  const expiry = token.value;
-  const days = daysUntil(expiry ?? null);
-  const text = token.error
-    ? 'Token 待查询'
-    : expiry === undefined
-      ? 'Token 读取中'
-      : expiry === null
-        ? 'Token 无到期'
-        : days === null
-          ? `Token ${fmtDay(expiry)}`
-          : days < 0
-            ? `Token 已过期 ${Math.abs(days)} 天`
-            : `Token 剩 ${days} 天`;
-  const tone: Cell['tone'] =
-    token.error || (days !== null && days >= 0 && days <= 3)
-      ? 'warn'
-      : days !== null && days < 0
-        ? 'bad'
-        : 'muted';
-  return { text, tone };
 }
 
 /**
@@ -550,6 +531,32 @@ function rowState(row: AccountView, props: AccountListProps) {
           ? { boxShadow: 'inset 0 -2px 0 var(--color-accent)' }
           : undefined,
   };
+}
+
+/**
+ * ZCode 分组：组头照旧（拖动排序、账号数、重扫客户端），其下的工具条、行为设置与卡片
+ * 都由账号库组件自己画——保存登录 / 切换 / 额度 / 活动领取是一套自成体系的操作，
+ * 塞进通用卡片只会两边都别扭。功能开关的「领取活动」两层判据沿用账号中心同一份。
+ */
+function ZcodeSection({ group, props }: { group: AccountGroup; props: AccountListProps }) {
+  return (
+    <section data-group={group.key} className="flex min-w-0 flex-col gap-3">
+      <GroupHeader group={group} props={props} />
+      <Suspense fallback={<SkeletonBlock rows={4} className="rounded-xl bg-card p-4 shadow-card" />}>
+        <ZcodeGroup
+          rows={group.rows}
+          busyKey={props.busyKey}
+          claimGate={{
+            platform: gateVisible(props.featureGates, group.key, 'claim'),
+            account: (iid) => gateUsable(props.featureGates, iid, 'claim'),
+          }}
+          onAccountsChanged={props.onAccountsChanged}
+          onBusyChange={props.onBusyChange}
+          onOpenDetail={(row) => props.onSelect(row.iid)}
+        />
+      </Suspense>
+    </section>
+  );
 }
 
 export function AccountList(props: AccountListProps) {
@@ -689,27 +696,26 @@ export function AccountList(props: AccountListProps) {
 
   const cell = (key: string, row: AccountView) =>
     byKey.get(key)?.cell(row, props.queryErrors, props.featureOn);
+  const zcodeMissing = !groups.some((group) => group.key === 'zcode');
 
   return (
     <div className="flex flex-col gap-5" aria-label="账号列表">
-      {groups.map((group) => (
-        <section key={group.key} data-group={group.key} className="min-w-0">
-          <GroupHeader group={group} props={props} />
+      {groups.map((group) =>
+        group.key === 'zcode' ? (
+          <ZcodeSection key={group.key} group={group} props={props} />
+        ) : (
+          <section key={group.key} data-group={group.key} className="min-w-0">
+            <GroupHeader group={group} props={props} />
 
-          <ul className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3" aria-label={`${group.label}账号`}>
-            {group.rows.map((row) => {
-              const state = rowState(row, props);
-              const badge = groupBadge(row, props);
-              const loginCell = cell('login', row);
-              const creditCell = cell('credit', row);
-              const expiringCell = cell('expiring', row);
-              const checkinCell = cell('checkin', row);
-              // 凭据形态取 row.login.shape，不取 loginCell.sub：
-              // sub 会被健康装饰改写成「已停用 / 最近失败…」，那是状态不是凭据形态，
-              // 混进「会话档案 · Token 剩 26 天」这一行会读成「这个号是已停用档案」。
-              const shape = row.login?.shape.label;
+            <ul className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3" aria-label={`${group.label}账号`}>
+              {group.rows.map((row) => {
+                const state = rowState(row, props);
+                const badge = groupBadge(row, props);
+                const loginCell = cell('login', row);
+                const creditCell = cell('credit', row);
+                const expiringCell = cell('expiring', row);
+                const checkinCell = cell('checkin', row);
               const token = row.login?.switchable ? tokenState(tokenExpiryOf(row.iid)) : null;
-              const checkin = checkinText(checkinCell);
               // WorkBuddy 的签到由任务板统一管，卡片上不再摆参与开关
               const checkinEffective = props.effective?.[row.iid]?.checkin;
               const showCheckinSwitch =
@@ -717,174 +723,183 @@ export function AccountList(props: AccountListProps) {
                 row.requires_checkin &&
                 props.featureOn(platformOf(row), 'checkin') &&
                 !!checkinEffective;
-              // 积分 / 余额排第一；没有文字的格子连整排一起省掉
-              const hasFirstRow = !!(creditCell?.text || loginCell?.text || shape);
-              const hasSecondRow = !!(
-                token?.text ||
-                checkin ||
-                expiringCell?.text ||
-                showCheckinSwitch
-              );
-              const hasMetric = group.key === 'zcode' || hasFirstRow || hasSecondRow;
+              const summary = cardSummary({
+                creditLabel: group.presentation.creditLabel,
+                credit: creditCell,
+                // 后端没给登录态（诊断 / 导出路径）时不画胶囊：列定义按旧口径算的结论照旧进摘要行
+                legacyLogin: row.login ? undefined : loginCell,
+                token,
+                checkin: checkinCell,
+                expiring: expiringCell,
+                login: loginCell,
+                enabled: row.enabled,
+                failKind: row.last_fail_kind,
+              });
+                const checkinSwitch = showCheckinSwitch ? (
+                  <Switch
+                    key="checkin-switch"
+                    size="sm"
+                    checked={checkinEffective?.enabled ?? false}
+                    disabled={!!props.busyKey}
+                    label={`「${row.name}」参与自动签到`}
+                    hint={'参与自动签到\n打开后每天定时任务只签打开了这项的账号；手动签到不受影响'}
+                    onCheckedChange={() => props.handlers.onToggleCheckin(row)}
+                  />
+                ) : null;
+                // 签到开关紧跟签到那一段：它改的就是这个结论要不要每天自动变
+                const summaryItems: React.ReactNode[] = [];
+                for (const segment of summary) {
+                  summaryItems.push(<SummaryText key={segment.key} segment={segment} />);
+                  if (segment.key === 'checkin' && checkinSwitch) summaryItems.push(checkinSwitch);
+                }
+                if (checkinSwitch && !summary.some((segment) => segment.key === 'checkin')) {
+                  summaryItems.push(checkinSwitch);
+                }
+                // CodeBuddy 落位只有 WorkBuddy 国内版的账号带（后端对其它平台给 null），组键再兜一层
+              const codebuddy = group.key === 'workbuddy' ? row.codebuddy : null;
               const actions = cardActions(row, props);
-              return (
-                <li
-                  key={row.iid}
-                  data-iid={row.iid}
-                  data-platform={group.key}
-                  className={cn(
-                    'group relative flex flex-col gap-2.5 rounded-xl border border-line bg-bg p-3',
-                    'shadow-card account-card transition-[box-shadow,opacity] duration-[var(--dur-1)]',
-                    state.selectedRow && 'bg-accent-soft/60 ring-1 ring-accent/25',
-                    props.switchingIid === row.iid && 'switch-pending',
-                    props.switchedIid === row.iid && 'switch-flash',
-                    state.isDragging && 'opacity-40',
-                    state.dim && 'opacity-60',
-                  )}
-                  style={state.dropStyle}
-                >
-                  <div className="flex min-w-0 items-start gap-1.5">
-                    <DragHandle row={row} props={props} />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
-                        <CellText
-                          cell={{ text: row.name }}
-                          onOpen={() => props.onSelect(row.iid)}
-                          openLabel={`打开「${row.name}」的账号详情`}
-                        />
+                return (
+                  <li
+                    key={row.iid}
+                    data-iid={row.iid}
+                    data-platform={group.key}
+                    className={cn(
+                      'group relative flex flex-col gap-2.5 rounded-xl border border-line bg-bg p-3',
+                      'shadow-card account-card transition-[box-shadow,opacity] duration-[var(--dur-1)]',
+                      state.selectedRow && 'bg-accent-soft/60 ring-1 ring-accent/25',
+                      props.switchingIid === row.iid && 'switch-pending',
+                      props.switchedIid === row.iid && 'switch-flash',
+                      state.isDragging && 'opacity-40',
+                      state.dim && 'opacity-60',
+                    )}
+                    style={state.dropStyle}
+                  >
+                    <div className="flex min-w-0 items-start gap-1.5">
+                      <DragHandle row={row} props={props} />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+                          <CellText
+                            cell={{ text: row.name }}
+                            onOpen={() => props.onSelect(row.iid)}
+                            openLabel={`打开「${row.name}」的账号详情`}
+                          />
+                          {/* 后端没给登录态（诊断 / 导出路径）时不画胶囊：不猜结论，旧口径的结论在摘要行 */}
+                        {/* 后端没给登录态（诊断 / 导出路径）时不画胶囊：不猜结论，旧口径的结论在摘要行 */}
+                        {row.login && <LoginPill state={row.login} />}
                         {badge?.text !== '当前登录' && <BadgeView badge={badge} />}
-                        {!row.enabled && (
-                          <span className="shrink-0 rounded-full bg-hover px-2 py-1 text-xs font-medium leading-none text-fg2 ring-1 ring-inset ring-line">
-                            已停用
+                          {!row.enabled && (
+                            <span className="shrink-0 rounded-full bg-hover px-2 py-1 text-xs font-medium leading-none text-fg2 ring-1 ring-inset ring-line">
+                              已停用
+                            </span>
+                          )}
+                        </div>
+                        {row.note && (
+                          <span className="mt-1 block truncate text-xs text-muted" title={row.note}>
+                            {row.note}
                           </span>
                         )}
                       </div>
-                      {row.note && (
-                        <span className="mt-1 block truncate text-xs text-muted" title={row.note}>
-                          {row.note}
-                        </span>
-                      )}
+                      <div className="flex shrink-0 items-center gap-1">
+                        <CardActions actions={actions} />
+                        <UidButton iid={row.iid} name={row.name} />
+                      </div>
                     </div>
-                    <div className="flex shrink-0 items-center gap-1">
-                      <CardActions actions={actions} />
-                      <UidButton iid={row.iid} name={row.name} />
-                    </div>
-                  </div>
 
-                  {/* 积分 / 余额排第一；有值的格子平分整行，空格与空排都不画。 */}
-                  {hasMetric && (
-                    <div className="flex flex-col gap-1.5 border-t border-line pt-2.5">
-                      {group.key === 'zcode' ? (
-                        /* 额度型平台：配额按模型逐条画进度条，是唯一必须占满整行的一块。 */
-                        <div className="min-w-0 rounded-xl bg-card/70 px-3 py-2.5 ring-1 ring-line/70">
-                          <div className="flex items-center justify-between text-xs text-muted">
-                            <span className="truncate">{group.presentation.creditLabel}</span>
-                            <span>按模型</span>
-                          </div>
-                          <div className="mt-2">
-                            <QuotaBars quota={row.quota ?? {}} />
-                          </div>
-                        </div>
-                      ) : (
-                        hasFirstRow && (
-                          <div className="flex gap-1.5">
-                            <Metric
-                              label={group.presentation.creditLabel}
-                              value={creditCell?.text}
-                              tone={creditCell?.tone}
-                              emphasis
-                            />
-                            <Metric label="登录态" value={loginCell?.text} tone={loginCell?.tone} />
-                            <Metric label="凭据形态" value={shape} />
-                          </div>
-                        )
-                      )}
-                      {hasSecondRow && (
-                        <div className="flex gap-1.5">
-                          <Metric label="Token" value={token?.text} tone={token?.tone} />
-                          <Metric
-                            label="签到"
-                            value={checkin}
-                            tone={checkinCell?.tone}
-                            extra={
-                              showCheckinSwitch ? (
-                                <Switch
-                                  size="sm"
-                                  checked={checkinEffective?.enabled ?? false}
-                                  disabled={!!props.busyKey}
-                                  label={`「${row.name}」参与自动签到`}
-                                  hint={
-                                    '参与自动签到\n打开后每天定时任务只签打开了这项的账号；手动签到不受影响'
-                                  }
-                                  onCheckedChange={() => props.handlers.onToggleCheckin(row)}
-                                />
-                              ) : undefined
-                            }
-                          />
-                          <Metric label="最近到期" value={expiringCell?.text} tone={expiringCell?.tone} />
-                        </div>
-                      )}
-                      {row.platform === 'workbuddy' && (
-                        <div className="flex flex-col gap-1.5">
-                          {FREE_QUOTA_MODELS.map(({ label, probeModel }) => {
-                            const now = Date.now();
-                            const free = freeQuotaOf(row.iid).find((q) => q.label === label);
-                            const isLive = !!liveQuotas[`${row.iid}|${probeModel}`];
-                            const left = quotaLeft(free, now);
-                            const text = quotaStatusText({ free, left, now });
-                            const tone =
-                              left === null ? 'ok' : left <= 10 ? 'bad' : left <= 30 ? 'warn' : 'ok';
-                            const busy = liveFetching.has(`${row.iid}|${probeModel}`);
-                            return (
-                              <div
-                                key={label}
-                                className="min-w-0 rounded-xl bg-card/70 px-3 py-2.5 ring-1 ring-line/70"
-                              >
-                                <div className="flex items-center justify-between gap-2 text-xs leading-tight">
-                                  <span className="truncate text-fg2">
-                                    {label}
-                                    {free && !isLive && (
-                                      <span className="ml-1 text-muted">（本地参考）</span>
-                                    )}
+                    {(summaryItems.length > 0 || !!codebuddy || row.platform === 'workbuddy') && (
+                      /* 积分制平台：一行摘要 + CodeBuddy 落位 + 免费额度；没有值的段不画。 */
+                      <div className="flex flex-col gap-1.5 border-t border-line pt-2.5">
+                        {summaryItems.length > 0 && <SegmentedRow items={summaryItems} />}
+                        {codebuddy && (
+                          <SegmentedRow
+                            items={[
+                              <span key="id" className="inline-flex min-w-0 items-baseline gap-1">
+                                <span className="shrink-0 text-muted">CodeBuddy</span>
+                                {codebuddy.id && (
+                                  <span className="truncate text-fg2" title={codebuddy.id}>
+                                    {codebuddy.id}
                                   </span>
-                                  <span className="flex shrink-0 items-center gap-2 tabular-nums text-muted">
-                                    {text}
-                                    <button
-                                      type="button"
-                                      className="rounded p-0.5 text-muted hover:text-fg"
-                                      aria-label={`刷新 ${label} 的实时额度`}
-                                      title="发一次最小对话取服务端实时额度，会消耗极少量额度"
-                                      disabled={!!busy || !!props.busyKey}
-                                      onClick={() => refreshQuota(row, probeModel)}
-                                    >
-                                      {busy ? <IconLoading /> : <ICONS.refresh />}
-                                    </button>
-                                  </span>
-                                </div>
-                                {left !== null && (
-                                  <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-line">
-                                    <div
-                                      className={cn(
-                                        'quota-bar h-full rounded-full',
-                                        `quota-bar-${tone}`,
-                                      )}
-                                      style={{ width: `${left}%` }}
-                                    />
-                                  </div>
                                 )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-      ))}
+                              </span>,
+                              <CodebuddyEndView key="ide" name="IDE" end={codebuddy.ide} />,
+                              <CodebuddyEndView key="plugin" name="插件" end={codebuddy.plugin} />,
+                            ]}
+                          />
+                        )}
+                        {row.platform === 'workbuddy' && (
+                          <div className="flex flex-col gap-1.5">
+                            {FREE_QUOTA_MODELS.map(({ label, probeModel }) => {
+                              const now = Date.now();
+                              const free = freeQuotaOf(row.iid).find((q) => q.label === label);
+                              const isLive = !!liveQuotas[`${row.iid}|${probeModel}`];
+                              const left = quotaLeft(free, now);
+                              const text = quotaStatusText({ free, left, now });
+                              const tone =
+                                left === null ? 'ok' : left <= 10 ? 'bad' : left <= 30 ? 'warn' : 'ok';
+                              const busy = liveFetching.has(`${row.iid}|${probeModel}`);
+                              return (
+                                <div
+                                  key={label}
+                                  className="min-w-0 rounded-xl bg-card/70 px-3 py-2.5 ring-1 ring-line/70"
+                                >
+                                  <div className="flex items-center justify-between gap-2 text-xs leading-tight">
+                                    <span className="truncate text-fg2">
+                                      {label}
+                                      {free && !isLive && (
+                                        <span className="ml-1 text-muted">（本地参考）</span>
+                                      )}
+                                    </span>
+                                    <span className="flex shrink-0 items-center gap-2 tabular-nums text-muted">
+                                      {text}
+                                      <button
+                                        type="button"
+                                        className="rounded p-0.5 text-muted hover:text-fg"
+                                        aria-label={`刷新 ${label} 的实时额度`}
+                                        title="发一次最小对话取服务端实时额度，会消耗极少量额度"
+                                        disabled={!!busy || !!props.busyKey}
+                                        onClick={() => refreshQuota(row, probeModel)}
+                                      >
+                                        {busy ? <IconLoading /> : <ICONS.refresh />}
+                                      </button>
+                                    </span>
+                                  </div>
+                                  {left !== null && (
+                                    <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-line">
+                                      <div
+                                        className={cn(
+                                          'quota-bar h-full rounded-full',
+                                          `quota-bar-${tone}`,
+                                        )}
+                                        style={{ width: `${left}%` }}
+                                      />
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        ),
+      )}
+      {/* 账号库里一条 ZCode 都没有时也保留这一组：「保存登录」「添加账号」只在这个分组的工具条里，
+          删掉最后一条后入口不能跟着消失 */}
+      {zcodeMissing && (
+        <ZcodeSection
+          group={{
+            key: 'zcode',
+            label: 'ZCode',
+            rows: [],
+            presentation: presentationFor('zcode', 'zcode'),
+          }}
+          props={props}
+        />
+      )}
     </div>
   );
 }

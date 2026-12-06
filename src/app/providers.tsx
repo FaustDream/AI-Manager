@@ -6,7 +6,15 @@ import { useQueryClient } from '@tanstack/react-query';
 import { toast } from '@/components/ui/toast';
 import { TooltipProvider } from '@/components/ui';
 import { queryCmd } from '@/lib/cmd';
-import type { AccountView, LoginOutcome, LogLine, RoundResult, SessionScanReport } from '@/lib/types';
+import type {
+  AccountView,
+  LoginOutcome,
+  LogLine,
+  RoundResult,
+  SessionScanReport,
+  ZcodeAccountResult,
+  ZcodeQuotaOverview,
+} from '@/lib/types';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -14,8 +22,18 @@ const queryClient = new QueryClient({
   },
 });
 
+// 能力自带的壳层桥：有些界面与页面生命周期无关，要挂在全局 Provider 下、在任意页面都接得住
+// （例如后端到点请求的安全验证弹窗）。文件名固定为 capabilities/<能力>/shell.tsx、默认导出组件，
+// 与路由一样按目录扫出来挂载——壳层不反向 import 任何能力目录。
+const shellBridges = Object.entries(
+  import.meta.glob('../capabilities/*/shell.tsx', { eager: true }) as Record<
+    string,
+    { default: () => React.ReactNode }
+  >,
+);
+
 /** 事件桥：后端推 log:line / session:scan / checkin:round / credits:round /
- *  claim:recorded / activity:round / zcode:claim / account:login / hub:changed，
+ *  claim:recorded / activity:round / zcode:claim / zcode:quota / zcode:login / account:login / hub:changed，
  *  前端在这里统一接住，按能力失效对应查询——页面不用自己 listen。 */
 function EventBridges() {
   const qc = useQueryClient();
@@ -76,6 +94,22 @@ function EventBridges() {
       listen<string>('zcode:claim', (e) => {
         toast(`ZCode 自动领取：${e.payload}`);
       }),
+      // ZCode 额度读数（定时刷新、切换 / 保存登录后的补刷）：直接并到对应那一行上，
+      // 卡片的进度条立刻换新值，不必等下一次整表重取
+      listen<{ iid: string; overview: ZcodeQuotaOverview }>('zcode:quota', (e) => {
+        const { iid, overview } = e.payload ?? {};
+        if (!iid || !overview) return;
+        qc.setQueryData<AccountView[]>(['accounts'], (rows) =>
+          rows?.map((row) => (row.iid === iid ? { ...row, zcode_quota: overview } : row)),
+        );
+      }),
+      // 添加账号 / 保存登录的结果（成功失败都推）：账号库可能变了，列表与「当前登录」重拉；
+      // 弹窗自己会弹结论，这里不重复提示
+      listen<ZcodeAccountResult>('zcode:login', () => {
+        qc.invalidateQueries({ queryKey: ['accounts'] });
+        qc.invalidateQueries({ queryKey: ['current'] });
+        qc.invalidateQueries({ queryKey: ['switchable'] });
+      }),
       // 彻底删除在后台任务里跑，结束时推一条结果：刷新两个列表 + 告知结果
       listen<{
         deleted?: number;
@@ -135,6 +169,10 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <EventBridges />
+        {shellBridges.map(([path, mod]) => {
+          const Bridge = mod.default;
+          return <Bridge key={path} />;
+        })}
         {children}
       </TooltipProvider>
     </QueryClientProvider>

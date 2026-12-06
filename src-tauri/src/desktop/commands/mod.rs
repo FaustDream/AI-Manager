@@ -22,3 +22,4 @@ pub mod sessions;
 pub mod settings;
 pub mod shell;
 pub mod system;
+pub mod zcode;

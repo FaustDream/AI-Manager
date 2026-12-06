@@ -4,6 +4,8 @@
 //! 加一个展示维度不用再改多处。靠 `apply_identity` **只覆盖身份字段**，
 //! 让契约 21（重扫不得清空已获取的余额与状态）变成结构性保证，而不是纪律。
 
+use super::{is_intl_account, uid_of};
+use crate::app::providers::codebuddy::CodebuddyTargetStatus;
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -19,6 +21,29 @@ pub struct AccountIdentity {
     pub source: String,
     pub requires_checkin: bool,
     pub has_secret: bool,
+}
+
+/// CodeBuddy 一端（IDE 或插件）的现状。
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export, export_to = "../../src/lib/types/"))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CodebuddyEnd {
+    pub installed: bool,
+    /// 该端当前有登录（不一定是本账号）
+    pub has_login: bool,
+    /// 该端当前登录的正是本账号
+    pub is_current: bool,
+}
+
+/// WorkBuddy 国内版账号在 CodeBuddy 侧的落位（其它平台为 null）。
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export, export_to = "../../src/lib/types/"))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AccountCodebuddy {
+    /// CodeBuddy 侧的账号标识（与票据里的 uid 相同）
+    pub id: String,
+    pub ide: CodebuddyEnd,
+    pub plugin: CodebuddyEnd,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -77,6 +102,10 @@ pub struct AccountView {
     /// 登录态：由 `login_state::decorate` 按**各平台自己声明的凭据形态**算出来。
     /// `None` = 这条路径没做装饰（诊断/导出），界面回落旧日期渲染，不猜。
     pub login: Option<crate::types::AccountLoginState>,
+    /// WorkBuddy 国内版账号在 CodeBuddy 侧的落点（IDE 与插件各自的登录态）；其它平台为 `None`。
+    pub codebuddy: Option<AccountCodebuddy>,
+    /// ZCode 账号的额度总览（每套餐每模型的用量行）；没刷过或其它平台为 `None`。
+    pub zcode_quota: Option<crate::app::zcode::types::ZcodeQuotaOverview>,
 }
 
 impl AccountView {
@@ -125,6 +154,8 @@ impl AccountView {
             next_at: None,
             error: None,
             login: None,
+            codebuddy: None,
+            zcode_quota: None,
         }
     }
 
@@ -139,6 +170,43 @@ impl AccountView {
         self.expires_at = identity.expires_at;
         self.has_secret = identity.has_secret;
         // 注意：checked_in / balance / quota / next_at / error 一个都不动
+    }
+
+    /// 这一行在 CodeBuddy 侧的账号标识（uid）。只有 WorkBuddy **国内版**有落位：
+    /// 国际版与 CodeBuddy 不是一个账号体系，对不上号。
+    pub(super) fn codebuddy_uid(&self) -> Option<&str> {
+        let account_id = self.iid.strip_prefix("workbuddy:")?;
+        (!is_intl_account(account_id)).then(|| uid_of(account_id))
+    }
+}
+
+/// 把两端现状按 uid 对到各行上（`AccountView.codebuddy` 的唯一填充点）。
+///
+/// `statuses` 是 `codebuddy::statuses` 的一次完整读取：调用方整批只读一遍再传进来，
+/// 这里不再碰盘。`ide` 取 `software` 端、`plugin` 取 `idea` 端；`is_current` 只认 uid 相等——
+/// 端上登着别的号时 `has_login` 为真而 `is_current` 为假，界面据此给「切到本账号」。
+pub(super) fn apply_codebuddy(rows: &mut [AccountView], statuses: &[CodebuddyTargetStatus]) {
+    for row in rows {
+        let Some(uid) = row.codebuddy_uid().map(str::to_string) else {
+            continue;
+        };
+        let end = |key: &str| {
+            let status = statuses.iter().find(|status| status.key == key);
+            let current = status.and_then(|status| status.current_uid.as_deref());
+            CodebuddyEnd {
+                installed: status.is_some_and(|status| status.installed),
+                has_login: current.is_some(),
+                is_current: current == Some(uid.as_str()),
+            }
+        };
+        // 先算两端再交出 uid：结构体字段按书写顺序求值，`id: uid` 先 move 会让后面的闭包借不到
+        let ide = end("software");
+        let plugin = end("idea");
+        row.codebuddy = Some(AccountCodebuddy {
+            id: uid,
+            ide,
+            plugin,
+        });
     }
 }
 
@@ -278,5 +346,130 @@ mod tests {
             "159****0626",
             "已脱敏的不要二次处理"
         );
+    }
+
+    // ------------------------------------------------------------ CodeBuddy 落位
+
+    use crate::app::clients::Roots;
+
+    fn end_status(key: &str, installed: bool, uid: Option<&str>) -> CodebuddyTargetStatus {
+        CodebuddyTargetStatus {
+            key: key.into(),
+            label: key.into(),
+            installed,
+            current_name: None,
+            current_uid: uid.map(str::to_string),
+            edition: None,
+        }
+    }
+
+    fn end(installed: bool, has_login: bool, is_current: bool) -> CodebuddyEnd {
+        CodebuddyEnd {
+            installed,
+            has_login,
+            is_current,
+        }
+    }
+
+    fn landing(id: &str, ide: CodebuddyEnd, plugin: CodebuddyEnd) -> Option<AccountCodebuddy> {
+        Some(AccountCodebuddy {
+            id: id.into(),
+            ide,
+            plugin,
+        })
+    }
+
+    /// 国内版行按 uid 对号：IDE 端登的就是本账号，插件端装了但登着别人。
+    #[test]
+    fn codebuddy_landing_maps_each_end_by_uid() {
+        let mut rows = vec![
+            AccountView::new(identity("workbuddy:u1", "甲"), 0),
+            AccountView::new(identity("workbuddy:u2", "乙"), 1),
+        ];
+        let statuses = vec![
+            end_status("software", true, Some("u1")),
+            end_status("idea", true, Some("u9")),
+        ];
+
+        apply_codebuddy(&mut rows, &statuses);
+
+        assert_eq!(
+            rows[0].codebuddy,
+            landing("u1", end(true, true, true), end(true, true, false))
+        );
+        assert_eq!(
+            rows[1].codebuddy,
+            landing("u2", end(true, true, false), end(true, true, false)),
+            "两端登的都不是 u2：有登录，但不是本账号"
+        );
+    }
+
+    /// 只有 WorkBuddy 国内版有落位：国际版与其它平台一律 None，哪怕 uid 撞得上。
+    #[test]
+    fn codebuddy_landing_is_only_for_cn_workbuddy() {
+        let mut rows = vec![
+            AccountView::new(identity("workbuddy:u1@intl", "国际版"), 0),
+            AccountView::new(identity("zcode:u1", "ZCode"), 1),
+            AccountView::new(identity("workbuddy:u1", "国内版"), 2),
+        ];
+
+        apply_codebuddy(
+            &mut rows,
+            &[
+                end_status("software", true, Some("u1")),
+                end_status("idea", false, None),
+            ],
+        );
+
+        assert!(
+            rows[0].codebuddy.is_none(),
+            "国际版不属于 CodeBuddy 账号体系"
+        );
+        assert!(rows[1].codebuddy.is_none(), "其它平台不挂落位");
+        assert_eq!(
+            rows[2].codebuddy,
+            landing("u1", end(true, true, true), end(false, false, false))
+        );
+    }
+
+    /// 装了但没登录：`has_login` / `is_current` 都是假——不能把「装了」说成「登着」。
+    #[test]
+    fn codebuddy_end_without_login_is_never_current() {
+        let mut rows = vec![AccountView::new(identity("workbuddy:u1", "甲"), 0)];
+
+        apply_codebuddy(
+            &mut rows,
+            &[
+                end_status("software", false, None),
+                end_status("idea", true, None),
+            ],
+        );
+
+        assert_eq!(
+            rows[0].codebuddy,
+            landing("u1", end(false, false, false), end(true, false, false))
+        );
+    }
+
+    /// 读盘装饰：数据目录是空的（两端都没装）时国内版行仍带落位、各端全 false；
+    /// 非国内版行不读盘也不带。两端状态整批只读一遍，由 `decorate_codebuddy` 保证。
+    #[tokio::test]
+    async fn decorate_codebuddy_on_empty_roots_lands_cn_rows_with_all_false() {
+        let base = tempfile::tempdir().unwrap();
+        let roots = Roots::at(base.path(), base.path(), base.path());
+        let mut rows = vec![
+            AccountView::new(identity("workbuddy:u1", "甲"), 0),
+            AccountView::new(identity("qoder:1", "乙"), 1),
+        ];
+
+        super::super::decorate_codebuddy(&roots, &mut rows).await;
+
+        assert_eq!(
+            rows[0].codebuddy,
+            landing("u1", end(false, false, false), end(false, false, false))
+        );
+        assert!(rows[1].codebuddy.is_none());
+        // 没有国内版行时一次盘都不该读：空切片照样安全返回
+        super::super::decorate_codebuddy(&roots, &mut []).await;
     }
 }

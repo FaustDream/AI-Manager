@@ -88,12 +88,13 @@ export function presentationFor(key: string, platform: string): PlatformPresenta
 }
 
 // 重新授权是针对单个账号的，放账号卡片，不进组头。
-export type GroupActionKey = 'renew' | 'claim';
+// 活动领取也不在组头：ZCode 的领取连同安全验证都在账号库自己的工具条里（zcode/ZcodeGroup）。
+export type GroupActionKey = 'renew' | 'quota';
 
 export interface GroupAction {
   key: GroupActionKey;
   label: string;
-  icon: 'laptop' | 'key' | 'link' | 'gift';
+  icon: 'laptop' | 'key' | 'link' | 'refresh';
 }
 
 export interface FeatureGateView {
@@ -101,8 +102,11 @@ export interface FeatureGateView {
   accounts: Record<string, Record<string, boolean>>;
 }
 
-/** 功能开关的键：组操作 + 归到账号卡的重新授权（后端 feature_gates 同一套键）。 */
-export type FeatureKey = GroupActionKey | 'reauth';
+/**
+ * 功能开关的键：组操作 + 归到账号卡的重新授权 + 活动领取
+ * （后端 feature_gates 同一套键；领取的开关由 ZCode 账号库读取）。
+ */
+export type FeatureKey = GroupActionKey | 'reauth' | 'claim';
 
 /** 平台总闸关 = 入口不显示；账号开关关 = 入口还在但置灰。缺项按开处理。 */
 export function gateVisible(gates: FeatureGateView | undefined, platform: string, key: FeatureKey): boolean {
@@ -121,10 +125,12 @@ export function gateUsable(gates: FeatureGateView | undefined, iid: string, key:
  * 凭据形态决定入口组合：设备绑定型与 Cookie 型都只有重扫客户端
  * （豆包的云端只读校验也走这一项，见 list.tsx）；令牌由客户端续期后重扫，
  * 不再单独提供手动更新入口。重新授权针对单个账号，归账号卡片（见 list.tsx）。
+ * 刷新全部额度对整组账号都有意义，所以归组头：模型免费额度按平台整批探测，
+ * 一个按钮更新这一版的所有账号，不必逐个点卡片上的刷新。
  */
 const GROUP_ACTIONS: Record<string, GroupActionKey[]> = {
-  workbuddy: ['renew'],
-  workbuddy_intl: ['renew'],
+  workbuddy: ['renew', 'quota'],
+  workbuddy_intl: ['renew', 'quota'],
   qoder: ['renew'],
   qoder_intl: ['renew'],
   zcode: ['renew'],
@@ -149,9 +155,9 @@ export function groupActionsFor(
       icon: key === 'doubao' ? 'key' : 'laptop',
     });
   }
-  // 活动领取完全交给能力矩阵：目前只有 ZCode，以后别的平台开了会自动出现
-  if (capability(key, 'claim')) {
-    out.push({ key: 'claim', label: '领取活动', icon: 'gift' });
+  // 额度探测不是平台能力矩阵里的一列，只看这张表：能力矩阵关掉重扫也不该藏掉它
+  if (configured.includes('quota')) {
+    out.push({ key: 'quota', label: '刷新全部额度', icon: 'refresh' });
   }
   return out;
 }

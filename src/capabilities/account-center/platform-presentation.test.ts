@@ -45,8 +45,7 @@ describe('账号中心平台分组', () => {
 });
 
 describe('平台行操作口径', () => {
-  // 活动领取完全由能力矩阵决定，先关掉它，避免干扰其他平台的口径断言
-  const allOn = (_platform: string, feature: string) => feature !== 'claim';
+  const allOn = () => true;
   const keys = (platform: string) =>
     groupActionsFor(platform, allOn, true).map((action) => action.key);
   const labels = (platform: string) =>
@@ -77,18 +76,36 @@ describe('平台行操作口径', () => {
     expect(labels('ima')).toEqual(['重扫客户端']);
   });
 
-  it('ZCode 组头只有重扫 + 领取活动（重新授权归账号卡片）', () => {
-    const withClaim = (platform: string, feature: string) =>
-      feature === 'claim' ? platform === 'zcode' : true;
-    expect(groupActionsFor('zcode', withClaim, true).map((a) => a.key)).toEqual([
-      'renew',
-      'claim',
-    ]);
+  it('ZCode 组头只有重扫：活动领取连同验证码在 ZCode 账号库自己的工具条里', () => {
+    expect(keys('zcode')).toEqual(['renew']);
   });
 
-  it('WorkBuddy 两版组头只有重扫', () => {
-    expect(keys('workbuddy')).toEqual(['renew']);
-    expect(keys('workbuddy_intl')).toEqual(['renew']);
+  it('活动领取不再出现在任何平台的组头，即使能力矩阵开着', () => {
+    const claimOn = (platform: string, feature: string) =>
+      feature === 'claim' || (platform === 'workbuddy' && feature === 'renew');
+    for (const platform of ['zcode', 'workbuddy', 'other']) {
+      expect(groupActionsFor(platform, claimOn, true).map((a) => a.key)).not.toContain('claim');
+    }
+    // 能力矩阵只开着领取时，没有其它能力的平台一个入口都不画
+    expect(groupActionsFor('zcode', claimOn, true)).toEqual([]);
+    expect(groupActionsFor('other', claimOn, true)).toEqual([]);
+  });
+
+  it('WorkBuddy 两版组头：重扫 + 刷新全部额度', () => {
+    expect(keys('workbuddy')).toEqual(['renew', 'quota']);
+    expect(keys('workbuddy_intl')).toEqual(['renew', 'quota']);
+    expect(labels('workbuddy')).toEqual(['重扫客户端', '刷新全部额度']);
+  });
+
+  it('刷新全部额度只属于 WorkBuddy 两版，其余平台不画', () => {
+    for (const platform of ['zcode', 'qoder', 'qoder_intl', 'trae', 'doubao', 'ima', 'other']) {
+      expect(keys(platform)).not.toContain('quota');
+    }
+  });
+
+  it('刷新全部额度不看能力矩阵：矩阵里连重扫都没有时它仍在', () => {
+    const nothing = () => false;
+    expect(groupActionsFor('workbuddy', nothing, true).map((a) => a.key)).toEqual(['quota']);
   });
 
   it('整组没有启用账号时不画任何操作', () => {
@@ -97,16 +114,11 @@ describe('平台行操作口径', () => {
 
   it('与能力矩阵取交集：平台关掉的能力不画', () => {
     const noRenew = (platform: string, feature: string) =>
-      feature !== 'claim' && !(platform === 'ima' && feature === 'renew');
+      !(platform === 'ima' && feature === 'renew');
     expect(keys('ima')).toEqual(['renew']);
     expect(groupActionsFor('ima', noRenew, true).map((a) => a.key)).toEqual([]);
   });
 
-  it('领取活动只由能力矩阵决定，新平台开了就自动出现', () => {
-    const claimOnly = (platform: string, feature: string) =>
-      platform === 'other' && feature === 'claim';
-    expect(groupActionsFor('other', claimOnly, true).map((a) => a.key)).toEqual(['claim']);
-  });
 });
 
 describe('功能开关两层判据', () => {
@@ -130,5 +142,8 @@ describe('功能开关两层判据', () => {
   it('没写过开关时按开处理', () => {
     expect(gateVisible(undefined, 'workbuddy', 'renew')).toBe(true);
     expect(gateUsable(undefined, 'workbuddy:a', 'renew')).toBe(true);
+    // 刷新全部额度在设置页没有对应开关，同样按开处理
+    expect(gateVisible(gates, 'workbuddy', 'quota')).toBe(true);
+    expect(gateUsable(gates, 'workbuddy:a', 'quota')).toBe(true);
   });
 });

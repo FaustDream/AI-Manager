@@ -85,7 +85,8 @@ pub fn action_label(action: &str) -> Option<&'static str> {
         "token_refresh" => Some("令牌刷新"),
         "quota_refresh" => Some("额度刷新"),
         "rotation_round" => Some("凭据批量轮换"),
-        "zcode_claim" => Some("iPod 自动领取奖励"),
+        "zcode_claim" => Some("ZCode 自动领取"),
+        "zcode_quota" => Some("ZCode 额度刷新"),
         "session_scan" => Some("会话扫描"),
         "startup_scan" => Some("启动客户端扫描本地登录态"),
         other => TASKS

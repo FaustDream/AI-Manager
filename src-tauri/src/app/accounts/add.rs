@@ -252,6 +252,17 @@ pub fn finish(db: &crate::app::db::Db, platform: &str) -> Result<super::ScanRepo
             format!("清理已删除账号标记失败：{}", e.message),
         );
     }
+    // ZCode 的墓碑按稳定身份（族 + 用户标识）认：旧口径按 account_id 记下的那一条
+    // 换算后 iid 可能对不上，这里按身份再清一遍
+    if platform == "zcode" {
+        if let Err(e) = crate::app::zcode::store::forget_tombstones_of_live(db) {
+            crate::app::log::log(
+                crate::app::log::Level::Warn,
+                "accounts",
+                format!("按身份清理 ZCode 已删除标记失败：{}", e.message),
+            );
+        }
+    }
     close_client(platform)?;
     let result = provider
         .save_login_profile()

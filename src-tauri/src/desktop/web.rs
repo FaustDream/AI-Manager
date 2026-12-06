@@ -337,6 +337,10 @@ pub async fn dispatch(state: &AppState, name: &str, v: &Value) -> Result<Value, 
             let (iid, model) = (arg(v, "iid")?, arg(v, "model")?);
             to_json(cmd::accounts::model_free_quota_refresh(state, iid, model).await)
         }
+        "model_free_quota_refresh_all" => {
+            let edition = arg(v, "edition")?;
+            to_json(cmd::accounts::model_free_quota_refresh_all(state, edition).await)
+        }
         "account_set_enabled" => {
             let (iid, enabled) = (arg(v, "iid")?, arg(v, "enabled")?);
             to_json(cmd::accounts::account_set_enabled(state, iid, enabled).await)
@@ -645,12 +649,56 @@ pub async fn dispatch(state: &AppState, name: &str, v: &Value) -> Result<Value, 
         }
         "zcode_claim_run" => {
             let (iid, plan_id) = (arg(v, "iid")?, arg(v, "plan_id")?);
-            to_json(cmd::checkin::zcode_claim_run(state, iid, plan_id).await)
+            let captcha_param = arg(v, "captcha_param")?;
+            let captcha_region = arg(v, "captcha_region")?;
+            let auto = arg::<Option<bool>>(v, "auto")?.unwrap_or(false);
+            to_json(
+                cmd::checkin::zcode_claim_run(
+                    state,
+                    iid,
+                    plan_id,
+                    captcha_param,
+                    captcha_region,
+                    auto,
+                )
+                .await,
+            )
         }
         "credit_claims_recent" => {
             let limit = arg(v, "limit")?;
             to_json(cmd::checkin::credit_claims_recent(state, limit).await)
         }
+
+        // ------------------------------------------------------------ zcode 账号库
+        "zcode_state" => to_json(cmd::zcode::zcode_state(state).await),
+        "zcode_settings" => to_json(cmd::zcode::zcode_settings(state).await),
+        "zcode_settings_set" => {
+            let input = arg(v, "input")?;
+            to_json(cmd::zcode::zcode_settings_set(state, input).await)
+        }
+        "zcode_capture" => {
+            let name = arg(v, "name")?;
+            to_json(cmd::zcode::zcode_capture(state, name).await)
+        }
+        "zcode_switch" => {
+            let (iid, force) = (arg(v, "iid")?, arg(v, "force")?);
+            to_json(cmd::zcode::zcode_switch(state, iid, force).await)
+        }
+        "zcode_kill" => to_json(cmd::zcode::zcode_kill(state).await),
+        "zcode_quota_refresh" => {
+            let iids = arg(v, "iids")?;
+            to_json(cmd::zcode::zcode_quota_refresh(state, iids).await)
+        }
+        "zcode_refresh_eligibility" => {
+            let iids = arg(v, "iids")?;
+            to_json(cmd::zcode::zcode_refresh_eligibility(state, iids).await)
+        }
+        "zcode_captcha_config" => to_json(cmd::zcode::zcode_captcha_config(state).await),
+        "zcode_login_start" => {
+            let provider = arg(v, "provider")?;
+            to_json(cmd::zcode::zcode_login_start(state, provider).await)
+        }
+        "zcode_login_cancel" => to_json(cmd::zcode::zcode_login_cancel(state).await),
 
         // ------------------------------------------------------------ dida
         "dida_state" => to_json(Ok(cmd::dida::dida_state(state).await)),

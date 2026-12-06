@@ -24,9 +24,11 @@ export default defineConfig({
       '/events': { target: 'http://127.0.0.1:5274', changeOrigin: false },
     },
     // 不监听运行期目录：target/ 里的 exe 被运行中的 app 占用会 EBUSY 把 Vite 监听器打崩，
-    // data/ 的日志每次写入都会触发一轮无意义 HMR
+    // data/ 的日志每次写入都会触发一轮无意义 HMR；
+    // target-test/ 是开发版占用 target/debug 时的隔离测试目录（.gitignore 里有约定），
+    // 跑测试期间里面的 exe 同样被锁，必须一起排除
     watch: {
-      ignored: ['**/src-tauri/target/**', '**/data/**', '**/release/**'],
+      ignored: ['**/src-tauri/target/**', '**/src-tauri/target-test/**', '**/data/**', '**/release/**'],
     },
   },
   build: {

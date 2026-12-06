@@ -99,6 +99,10 @@ describe('argsSummary', () => {
     expect(argsSummary({ token: 'sk-123', secret: 's', iid: 'workbuddy:a' })).toBe(
       'token=*** secret=*** iid=workbuddy:a',
     );
+    // 领取活动随请求提交的验证码票据是一次性凭据，同样不能落进长期留存的执行动作
+    expect(argsSummary({ iid: 'zcode:a', planId: 'p1', captchaParam: 'ticket-xyz' })).toBe(
+      'iid=zcode:a planId=p1 captchaParam=***',
+    );
   });
 
   it('空值跳过，对象按 JSON 展开', () => {

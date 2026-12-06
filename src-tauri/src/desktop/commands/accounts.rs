@@ -15,6 +15,8 @@ pub async fn account_list(
         let mut rows = crate::app::accounts::repo::list(&db)?;
         // 余额 / 今日已签 从库里补出来：重扫与重启都不会把它们冲掉（契约 21）
         crate::app::checkin::store::hydrate(&db, &mut rows, &crate::app::clock::SystemClock);
+        // ZCode 的额度读数挂在账号行上：最近一次刷新的结果，没刷过就是空
+        crate::app::zcode::quota::decorate(&db, &mut rows);
         Ok::<_, AppError>(rows)
     })
     .await
@@ -28,6 +30,8 @@ pub async fn account_list(
     crate::app::accounts::login_state::decorate(state.db.clone(), &mut rows)
         .await
         .map_err(err_text)?;
+    // CodeBuddy 落位：两端登录态整批只读一遍，再按 uid 对到国内版行上
+    crate::app::accounts::decorate_codebuddy(state.sessions.roots(), &mut rows).await;
     Ok(rows)
 }
 
@@ -82,6 +86,44 @@ pub async fn model_free_quota_refresh(
         .probe_model_quota(&iid, &model)
         .await
         .map_err(err_text)
+}
+
+/// 平台级「一键刷新模型免费额度」：对指定版本的**全部** WorkBuddy 账号逐个发一次最小对话，
+/// 取服务端下发的实时额度。逐账号经 SSE 推 `quota:refreshed` 与 `progress`，最后回汇总。
+///
+/// 停用账号照样刷新：停用只挡自动任务，用户亲手点的刷新没有理由绕开它。
+/// 每一发都真实消耗用户额度，所以逐账号顺序发、不并发。
+pub async fn model_free_quota_refresh_all(
+    state: &AppState,
+    edition: String,
+) -> std::result::Result<crate::app::model_quota::QuotaBatchReport, String> {
+    // 入参先校验：非法版本不该走到任何账号读取
+    let edition = crate::app::model_quota::Edition::parse(&edition).map_err(err_text)?;
+    let db = state.db.clone();
+    let started = std::time::Instant::now();
+    let rows = crate::app::runtime::blocking(move || crate::app::accounts::repo::list(&db))
+        .await
+        .map_err(|e| err_text(AppError::new(ErrorKind::Io, e.to_string())))?
+        .map_err(err_text)?;
+    let batch = crate::app::model_quota::batch_id();
+    let outcome = state
+        .checkin
+        .refresh_model_quota_batch(&rows, edition, &batch)
+        .await;
+    let report = outcome.report();
+    // 逐账号的失败与跳过已由批量函数记条目；这里只交代整次动作的结论
+    log::action(
+        "model_free_quota_refresh_all",
+        "user",
+        report.failed == 0,
+        started.elapsed().as_millis() as u64,
+        format!(
+            "一键刷新模型免费额度（{}）：{}",
+            edition.label(),
+            report.message
+        ),
+    );
+    Ok(report)
 }
 
 /// 启用/停用账号：只影响自动签到与自动积分轮询，手动单账号操作仍可执行。

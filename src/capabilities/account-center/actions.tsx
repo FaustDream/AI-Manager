@@ -8,7 +8,7 @@
 import { type ReactNode } from 'react';
 import { Button, cn } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
-import { ICONS } from '@/components/ui/icons';
+import { ICONS, IconLoading } from '@/components/ui/icons';
 import { DropdownMenu, type MenuEntry, Tooltip } from '@/components/ui';
 import type { AccountView } from '@/lib/types';
 import { webLoginUsable } from './columns';
@@ -37,16 +37,24 @@ const GROUP_ICONS = {
   laptop: ICONS.laptop,
   key: ICONS.key,
   link: ICONS.link,
-  gift: ICONS.gift,
+  refresh: ICONS.refresh,
 };
 
 export interface GroupActionItem extends GroupAction {
   onClick: () => void;
   /** 组内所有账号都关掉了这类功能：按钮留着但置灰，说明为什么点不动。 */
   disabled?: boolean;
+  /** 正在跑这个动作：图标换成转圈，且不可重复点。 */
+  busy?: boolean;
+  /** 把名称直接写在按钮上（默认只有图标）：这一组的主操作要一眼看得出是什么。 */
+  labelled?: boolean;
   /** 有子项时按钮变成下拉菜单：几个相关操作收在同一个入口（如豆包的校验 / 刷新）。 */
   menu?: MenuEntry[];
 }
+
+/** 组头里带名称的按钮：尺寸与纯图标款同高，只在右侧多出名称。 */
+const GROUP_ACTION_LABELLED_CLASS =
+  'account-action h-6 w-auto rounded-md border-line bg-transparent px-2 text-xs text-fg2 shadow-none enabled:hover:border-line-strong enabled:hover:bg-hover enabled:hover:text-fg';
 
 /** 平台组头的共有操作：纯图标，紧跟平台名，作用于这一组启用的账号。 */
 export function GroupActions({
@@ -82,16 +90,35 @@ export function GroupActions({
             />
           );
         }
+        if (action.labelled) {
+          return (
+            <Button
+              key={action.key}
+              size="sm"
+              aria-label={action.label}
+              aria-busy={action.busy || undefined}
+              className={cn(GROUP_ACTION_LABELLED_CLASS, action.busy && 'cursor-progress opacity-100')}
+              disabled={off}
+              onClick={action.onClick}
+            >
+              {action.busy ? <IconLoading size={14} className="animate-spin" /> : <Icon size={14} />}
+              {action.label}
+            </Button>
+          );
+        }
         return (
           <Tooltip key={action.key} content={action.label}>
             <Button
               size="sm"
               aria-label={action.label}
-              className={GROUP_ACTION_CLASS}
+              aria-busy={action.busy || undefined}
+              // 跑动中保持满色：禁用态的降透明度会把它压成和旁边置灰按钮一样的深浅，看不出是哪一个在跑
+              className={cn(GROUP_ACTION_CLASS, action.busy && 'cursor-progress opacity-100')}
               disabled={off}
               onClick={action.onClick}
             >
-              <Icon size={14} />
+              {/* 转圈直接换掉图标而不是叠在旁边：按钮只有 24px 宽，两个图形会挤出去 */}
+              {action.busy ? <IconLoading size={14} className="animate-spin" /> : <Icon size={14} />}
             </Button>
           </Tooltip>
         );

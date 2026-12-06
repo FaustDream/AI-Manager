@@ -1,18 +1,20 @@
-// 账号中心：本机账号列表页。
+// 账号中心：账号列表 + 并入的「账号配置」「技能与 MCP」两个子标签，一级导航只留这一个入口。
 //
 // 这一层只做两件事：
 //   1. 备齐两个槽位（工具条 / 内容），数据口径与查询键保持原样；
 //   2. 按当前主题从 skins 注册表取骨架，页面不写死区块顺序。
 //
-// 技能 MCP / 会话已是底部导航的一级页，不再由本页嵌入。
+// 两个并入的页面各自成 chunk：它们的 manifest 标了 hidden，不再占导航位，
+// 但页面组件原样复用，切到对应标签才加载，不拖慢账号列表的首屏。
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { confirmAction } from '@/components/ui/confirm';
 import { usePlatformCapabilities } from '@/lib/capabilities';
 import { queryCmd, runCmd, useBusy } from '@/lib/cmd';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { errKind, errText } from '@/lib/ipc';
 import { listen } from '@/lib/events';
-import { StateBlock } from '@/components/ui/form';
+import { SkeletonBlock, StateBlock } from '@/components/ui/form';
+import { Tabs } from '@/components/ui/tabs';
 import { toast } from '@/components/ui/toast';
 import { fmtMs } from '@/lib/format';
 import {
@@ -26,14 +28,20 @@ import {
 import type { AccountView, EffectiveTask, FeatureGates, RotationReport } from '@/lib/types';
 import { AccountDetailDialog } from './detail';
 import { RestoreDialog, SwitchDialog } from './actions';
-import { ClaimPlansDialog } from './dialogs';
-import { AccountList } from './list';
+import { AccountList, type AccountListProps } from './list';
 import { AddAccountDialog, AccountToolbar, ReauthDialog } from './toolbar';
 import { moveBy, useRowDrag } from './use-row-drag';
 import { moveGroupBy, useGroupDrag } from './use-group-drag';
 import { groupAccounts, type AccountGroup } from './platform-presentation';
 import { getAccountLayout } from '@/app/skins/registry';
 import { useThemeChoice } from '@/lib/theme';
+import { usePersistedChoice } from '@/lib/ui-state';
+
+type CenterTab = 'accounts' | 'config' | 'hub';
+const CENTER_TABS: readonly CenterTab[] = ['accounts', 'config', 'hub'];
+
+const AccountConfigPage = lazy(() => import('@/capabilities/account-config/page'));
+const HubPage = lazy(() => import('@/capabilities/hub/page'));
 
 /** 轮换结果只给一句汇总：逐号的明细留在日志里，提示不铺列表。 */
 function rotationSummary(r: RotationReport): string {
@@ -63,12 +71,9 @@ export default function AccountCenterPage() {
   const [addOpen, setAddOpen] = useState(false);
   const [switchTarget, setSwitchTarget] = useState<AccountView | null>(null);
   const [restoreTarget, setRestoreTarget] = useState<AccountView | null>(null);
-  // 平台行操作的逐号流程：重新授权 / 领取活动都只接受单个账号，
-  // 没有批量入口，只能成功一个推进一个；重扫客户端另走真正的批量命令。
-  const [groupFlow, setGroupFlow] = useState<{
-    kind: 'reauth' | 'claim';
-    rows: AccountView[];
-  } | null>(null);
+  // 重新授权的逐号流程：只接受单个账号，没有批量入口，只能成功一个推进一个；
+  // 重扫客户端与刷新全部额度另走真正的批量命令。
+  const [groupFlow, setGroupFlow] = useState<{ rows: AccountView[] } | null>(null);
   const flowRow = groupFlow?.rows[0] ?? null;
   const flowDone = useRef(false);
   // 切换成功的行留一小段高光：动画结束就清掉，行回到普通的「当前账号」底色
@@ -114,26 +119,33 @@ export default function AccountCenterPage() {
     return out;
   }, [rows]);
 
+  // 当前子标签记成本机偏好：上次停在「账号配置」，下次进来还停在那儿。
+  const [tab, setTab] = usePersistedChoice<CenterTab>('account.center.tab', 'accounts', CENTER_TABS);
+
   // 从别处跳过来时带着要看的 iid：挂载后直接选中那一行。
   // 用 sessionStorage 而不是 URL 参数：壳层没有地址栏，页面间传值只活这一次。
+  // 详情弹窗挂在账号标签下：停在别的标签时先切回来，否则选中了也看不见。
   useEffect(() => {
     const iid = sessionStorage.getItem('aim.focusAccount');
     if (!iid) return;
     sessionStorage.removeItem('aim.focusAccount');
+    setTab('accounts');
     setSelected(iid);
-  }, []);
+  }, [setTab]);
 
   // 账号配置页的「添加账号」跳到这里后直接拉开添加弹窗，少点一次。
   useEffect(() => {
     if (sessionStorage.getItem('aim.accountAdd') !== '1') return;
     sessionStorage.removeItem('aim.accountAdd');
+    setTab('accounts');
     setAddOpen(true);
-  }, []);
+  }, [setTab]);
 
-  // 首屏补刷一轮余额（只刷积分，不签到）：每次进页面只打一轮平台接口。
+  // 首屏补刷一轮余额（只刷积分，不签到）：每次进账号列表只打一轮平台接口。
+  // 并入的另外两个标签不触发——落在它们上面时账号列表还没出场，没有「首屏」可补。
   const creditsLooked = useRef(false);
   useEffect(() => {
-    if (creditsLooked.current || rows.length === 0) return;
+    if (creditsLooked.current || tab !== 'accounts' || rows.length === 0) return;
     const iids = rows.filter((r) => r.has_secret && r.enabled).map((r) => r.iid);
     if (iids.length === 0) {
       creditsLooked.current = true;
@@ -147,10 +159,13 @@ export default function AccountCenterPage() {
         void qc.invalidateQueries({ queryKey: ['detail'] });
       },
     );
-  }, [rows, qc]);
+  }, [rows, qc, tab]);
 
   // 慢操作的按钮加载态：签到 · 积分 / 切换 / 恢复要等几秒，不给 busy 态看起来就像没点上
   const { busy, run: runBusy } = useBusy();
+  // ZCode 账号库自己的动作在途时回传的忙碌键：它改写客户端登录态，整页的锁要一起落下
+  const [zcodeBusy, setZcodeBusy] = useState<string | null>(null);
+  const lock = busy ?? zcodeBusy;
   // 正在切换的那一行（busy 的 key 形如 switch:<iid>）：光环呼吸，成功后再留一段收尾高光
   const switchingIid = busy?.startsWith('switch:') ? busy.slice('switch:'.length) : null;
   useEffect(() => {
@@ -350,6 +365,17 @@ export default function AccountCenterPage() {
       `group-renew:${group.key}`,
     );
 
+  // 平台级刷新全部额度：入口只开在 WorkBuddy 两版的组头（口径见 platform-presentation.ts）。
+  // 逐账号的读数由后端探测完经 quota:refreshed 推送，列表已在监听，这里不逐个再拉。
+  const groupRefreshQuota = (group: AccountGroup) =>
+    runBusy(`group-quota:${group.key}`, async () => {
+      const report = await runCmd('model_free_quota_refresh_all', {
+        edition: group.key === 'workbuddy_intl' ? 'intl' : 'cn',
+      });
+      if (report === undefined || !report.message) return;
+      toast(report.message);
+    });
+
   // 添加账号的整条链路（关客户端 → 备份登录态 → 打开登录页 → 扫描）都在弹窗里，
   // 页面只负责在扫完后刷新列表——弹窗中途不关，用户才看得到「正在做什么」。
   const afterAddScanned = () => {
@@ -455,14 +481,14 @@ export default function AccountCenterPage() {
 
   // ---- 平台行操作：单账号命令共用一条逐号队列 ----
 
-  const startGroupFlow = (kind: 'reauth' | 'claim', rows: AccountView[]) => {
+  const startGroupFlow = (rows: AccountView[]) => {
     const targets = rows.filter((row) => row.enabled);
     if (targets.length === 0) {
       toast('这一组没有可操作的启用账号');
       return;
     }
     flowDone.current = false;
-    setGroupFlow({ kind, rows: targets });
+    setGroupFlow({ rows: targets });
   };
 
   const advanceFlow = () => {
@@ -483,6 +509,13 @@ export default function AccountCenterPage() {
       return;
     }
     setGroupFlow(null);
+  };
+
+  // ZCode 账号库自己改了库（保存登录 / 添加 / 切换 / 删除）：账号列表由它那边失效，
+  // 这里补上「当前登录」「可切换」两份——它们不随账号列表一起重取
+  const zcodeAccountsChanged = () => {
+    void qc.invalidateQueries({ queryKey: ['current'] });
+    void qc.invalidateQueries({ queryKey: ['switchable'] });
   };
 
   // 参与 / 退出自动签到：只改这一个账号的 checkin 开关，别的任务开关原样保留。
@@ -519,93 +552,125 @@ export default function AccountCenterPage() {
       qc.invalidateQueries({ queryKey: ['codebuddy-targets'] });
     });
 
+  // 列表的入参只拼一次：账号库一条都没有时，页面在「还没有账号」下面仍要渲染 ZCode 账号库的空分组，
+  // 它的「添加账号 / 保存登录」只在那里的工具条里
+  const listProps: AccountListProps = {
+    rows,
+    selected,
+    onSelect: setSelected,
+    currentSet,
+    switchableSet,
+    canJudgeSwitch: current.isSuccess && switchable.isSuccess,
+    featureOn: features.on,
+    capability: capabilities.available,
+    canSwitch: canSwitchAccount,
+    canRestore: canRestoreAccount,
+    canSwitchIde,
+    canSwitchIdea,
+    effective: effective.data,
+    featureGates: gates.data,
+    queryErrors,
+    busyKey: lock,
+    onBusyChange: setZcodeBusy,
+    switchingIid,
+    switchedIid,
+    dragging,
+    dropAt,
+    startDrag,
+    moveRow: (iid, delta) => void moveRow(iid, delta),
+    groupDragging,
+    groupDropAt,
+    startGroupDrag,
+    moveGroup: (key, delta) => void moveGroup(key, delta),
+    handlers: {
+      onSwitch: setSwitchTarget,
+      onSwitchIde: (row) => void switchCodebuddy(row, 'software'),
+      onSwitchIdea: (row) => void switchCodebuddy(row, 'idea'),
+      onRestore: setRestoreTarget,
+      onToggleEnabled: (row) => void toggleEnabled(row),
+      onDelete: (row) => void removeAccount(row),
+      onToggleCheckin: (row) => void toggleCheckin(row),
+      onGroupRenew: (group) => void groupRefreshCredentials(group),
+      onGroupQuota: (group) => void groupRefreshQuota(group),
+      // 重新授权只针对点中的这个账号，复用同一条单账号弹窗队列
+      onReauth: (row) => startGroupFlow([row]),
+    },
+    onAccountsChanged: zcodeAccountsChanged,
+    loading: accounts.isLoading,
+  };
   const theme = useThemeChoice();
   const Skin = getAccountLayout(theme);
 
   return (
     <>
-      <Skin
-        slots={{
-          header: (
-            <div className="flex flex-wrap items-center justify-end gap-3">
-              <AccountToolbar
-                busy={busy}
-                platforms={Object.keys(platformCounts)}
-                onAdd={() => setAddOpen(true)}
-                onCheckin={runCheckin}
-                onRefreshCredits={runRefreshCredits}
-                onRefreshCredentials={batchRefreshCredentials}
-                onRotation={runRotation}
-              />
-            </div>
-          ),
-          content: (
-            <div className="flex min-w-0 flex-col gap-4">
-              {accounts.isError ? (
-                <div className="rounded-xl bg-card shadow-card">
-                  <StateBlock
-                    kind="error"
-                    title="读账号失败"
-                    detail={errText(accounts.error)}
-                    onRetry={() => accounts.refetch()}
-                  />
-                </div>
-              ) : !accounts.isLoading && rows.length === 0 ? (
-                <div className="rounded-xl bg-card shadow-card">
-                  <StateBlock
-                    kind="empty"
-                    title="还没有账号"
-                    detail="启动时默认扫描客户端（可在设置里关掉）；也可以点「添加账号」登录后入库。"
-                  />
-                </div>
-              ) : (
-                <AccountList
-                  rows={rows}
-                  selected={selected}
-                  onSelect={setSelected}
-                  currentSet={currentSet}
-                  switchableSet={switchableSet}
-                  canJudgeSwitch={current.isSuccess && switchable.isSuccess}
-                  featureOn={features.on}
-                  capability={capabilities.available}
-                  canSwitch={canSwitchAccount}
-                  canRestore={canRestoreAccount}
-                  canSwitchIde={canSwitchIde}
-                  canSwitchIdea={canSwitchIdea}
-                  effective={effective.data}
-                  featureGates={gates.data}
-                  queryErrors={queryErrors}
-                  busyKey={busy}
-                  switchingIid={switchingIid}
-                  switchedIid={switchedIid}
-                  dragging={dragging}
-                  dropAt={dropAt}
-                  startDrag={startDrag}
-                  moveRow={(iid, delta) => void moveRow(iid, delta)}
-                  groupDragging={groupDragging}
-                  groupDropAt={groupDropAt}
-                  startGroupDrag={startGroupDrag}
-                  moveGroup={(key, delta) => void moveGroup(key, delta)}
-                  handlers={{
-                    onSwitch: setSwitchTarget,
-                    onSwitchIde: (row) => void switchCodebuddy(row, 'software'),
-                    onSwitchIdea: (row) => void switchCodebuddy(row, 'idea'),
-                    onRestore: setRestoreTarget,
-                    onToggleEnabled: (row) => void toggleEnabled(row),
-                    onDelete: (row) => void removeAccount(row),
-                    onToggleCheckin: (row) => void toggleCheckin(row),
-                    onGroupRenew: (group) => void groupRefreshCredentials(group),
-                    onGroupClaim: (group) => startGroupFlow('claim', group.rows),
-                    // 重新授权只针对点中的这个账号，复用同一条单账号弹窗队列
-                    onReauth: (row) => startGroupFlow('reauth', [row]),
-                  }}
-                  loading={accounts.isLoading}
-                />
-              )}
-            </div>
-          ),
-        }}
-      />
+      <div className="flex flex-col gap-4">
+        <Tabs
+          label="账号中心视图"
+          size="md"
+          variant="solid"
+          className="self-start"
+          value={tab}
+          onValueChange={(next) => setTab(next as CenterTab)}
+          items={[
+            { value: 'accounts', label: '账号' },
+            { value: 'config', label: '账号配置' },
+            { value: 'hub', label: '技能与 MCP' },
+          ]}
+        />
+        {tab !== 'accounts' ? (
+          <Suspense
+            fallback={<SkeletonBlock rows={8} className="rounded-xl bg-card p-4 shadow-card" />}
+          >
+            {tab === 'config' ? <AccountConfigPage /> : <HubPage />}
+          </Suspense>
+        ) : (
+            <Skin
+              slots={{
+                header: (
+                  <div className="flex flex-wrap items-center justify-end gap-3">
+                    <AccountToolbar
+                      busy={lock}
+                      platforms={Object.keys(platformCounts)}
+                      onAdd={() => setAddOpen(true)}
+                      onCheckin={runCheckin}
+                      onRefreshCredits={runRefreshCredits}
+                      onRefreshCredentials={batchRefreshCredentials}
+                      onRotation={runRotation}
+                    />
+                  </div>
+                ),
+                content: (
+                  <div className="flex min-w-0 flex-col gap-4">
+                    {accounts.isError ? (
+                      <div className="rounded-xl bg-card shadow-card">
+                        <StateBlock
+                          kind="error"
+                          title="读账号失败"
+                          detail={errText(accounts.error)}
+                          onRetry={() => accounts.refetch()}
+                        />
+                      </div>
+                    ) : !accounts.isLoading && rows.length === 0 ? (
+                      <>
+                        <div className="rounded-xl bg-card shadow-card">
+                          <StateBlock
+                            kind="empty"
+                            title="还没有账号"
+                            detail="启动时默认扫描客户端（可在设置里关掉）；也可以点「添加账号」登录后入库。"
+                          />
+                        </div>
+                        {/* 一条账号都没有时也留着 ZCode 账号库的入口：它的「添加账号 / 保存登录」只在那里的工具条里 */}
+                        <AccountList {...listProps} rows={[]} loading={false} />
+                      </>
+                    ) : (
+                      <AccountList {...listProps} />
+                    )}
+                  </div>
+                ),
+              }}
+            />
+        )}
+      </div>
 
       {/* 详情：点昵称即开，不跳页、不占列表滚动 */}
       {selectedRow && (
@@ -642,13 +707,8 @@ export default function AccountCenterPage() {
       />
 
       {/* 平台行操作的弹窗：队列里当前账号，成功后自动推进下一个 */}
-      <ClaimPlansDialog
-        target={groupFlow?.kind === 'claim' ? flowRow : null}
-        onClose={closeFlow}
-        onClaimed={advanceFlow}
-      />
       <ReauthDialog
-        target={groupFlow?.kind === 'reauth' ? flowRow : null}
+        target={groupFlow ? flowRow : null}
         onClose={closeFlow}
         onDone={advanceFlow}
       />

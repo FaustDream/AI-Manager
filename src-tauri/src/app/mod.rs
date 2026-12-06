@@ -43,3 +43,4 @@ pub mod sessions;
 pub mod task_registry;
 pub mod timeutil;
 pub mod update;
+pub mod zcode;

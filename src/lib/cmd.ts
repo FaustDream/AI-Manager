@@ -87,6 +87,14 @@ import type {
   TaskBoard,
   EffectiveTask,
   ModelFreeQuota,
+  QuotaBatchReport,
+  ZcodeState,
+  ZcodeSettings,
+  ZcodeAccountResult,
+  ZcodeSwitchReport,
+  ZcodeEligibility,
+  ZcodeCaptchaConfig,
+  ZcodeLoginStart,
   Order,
   PlatformInfo,
   FetchRequest,
@@ -111,6 +119,7 @@ export interface CmdArgs {
   account_reward_credits: { iid: string };
   model_free_quota: { iid: string };
   model_free_quota_refresh: { iid: string; model: string };
+  model_free_quota_refresh_all: { edition: 'cn' | 'intl' };
   account_reorder: { iids: string[] };
   account_delete: { iid: string };
   account_scan: void;
@@ -263,7 +272,25 @@ export interface CmdArgs {
   config_set: { config: AppConfig };
   network_selfcheck: void;
   zcode_claim_plans: { iid: string };
-  zcode_claim_run: { iid: string; planId: string };
+  // captchaParam / captchaRegion：界面完成安全验证后带回来的一次性验证票据与所属区域
+  zcode_claim_run: {
+    iid: string;
+    planId: string;
+    captchaParam?: string;
+    captchaRegion?: string;
+    auto?: boolean;
+  };
+  zcode_state: void;
+  zcode_settings: void;
+  zcode_settings_set: { input: ZcodeSettings };
+  zcode_capture: { name?: string | null };
+  zcode_switch: { iid: string; force?: boolean };
+  zcode_kill: void;
+  zcode_quota_refresh: { iids?: string[] | null };
+  zcode_refresh_eligibility: { iids?: string[] | null };
+  zcode_captcha_config: void;
+  zcode_login_start: { provider: 'bigmodel' | 'zai' };
+  zcode_login_cancel: void;
   log_query: { filter: LogFilter };
   log_span: void;
   log_stats: { filter: LogFilter };
@@ -314,6 +341,7 @@ export interface CmdReturn {
   account_reward_credits: RewardCredits;
   model_free_quota: ModelFreeQuota[];
   model_free_quota_refresh: ModelFreeQuota | null;
+  model_free_quota_refresh_all: QuotaBatchReport;
   account_reorder: void;
   account_delete: boolean;
   account_scan: ScanReport;
@@ -448,6 +476,17 @@ export interface CmdReturn {
   network_selfcheck: SelfcheckReport;
   zcode_claim_plans: ClaimPlan[];
   zcode_claim_run: ClaimOutcome;
+  zcode_state: ZcodeState;
+  zcode_settings: ZcodeSettings;
+  zcode_settings_set: ZcodeSettings;
+  zcode_capture: ZcodeAccountResult;
+  zcode_switch: ZcodeSwitchReport;
+  zcode_kill: ZcodeState;
+  zcode_quota_refresh: QuotaBatchReport;
+  zcode_refresh_eligibility: ZcodeEligibility[];
+  zcode_captcha_config: ZcodeCaptchaConfig;
+  zcode_login_start: ZcodeLoginStart;
+  zcode_login_cancel: void;
   log_query: LogLine[];
   log_span: LogSpan;
   log_stats: LogStat[];
@@ -545,6 +584,7 @@ const CMD_LABELS: Record<string, string> = {
   account_reward_credits: '读取奖励积分明细',
   model_free_quota: '读取模型免费额度',
   model_free_quota_refresh: '刷新模型免费额度',
+  model_free_quota_refresh_all: '一键刷新平台模型免费额度',
   account_reorder: '调整账号顺序',
   account_delete: '删除账号',
   account_scan: '扫描账号',
@@ -627,6 +667,17 @@ const CMD_LABELS: Record<string, string> = {
   daily_run_now: '手动跑一轮轮询',
   zcode_claim_plans: '拉取可领活动',
   zcode_claim_run: '领取活动',
+  zcode_state: '读取 ZCode 运行状态',
+  zcode_settings: '读取 ZCode 账号库设置',
+  zcode_settings_set: '保存 ZCode 账号库设置',
+  zcode_capture: '保存 ZCode 当前登录',
+  zcode_switch: '切换 ZCode 账号',
+  zcode_kill: '关闭 ZCode',
+  zcode_quota_refresh: '刷新 ZCode 额度',
+  zcode_refresh_eligibility: '刷新 ZCode 活动资格',
+  zcode_captcha_config: '读取 ZCode 验证码配置',
+  zcode_login_start: 'ZCode 添加账号',
+  zcode_login_cancel: '取消 ZCode 添加账号',
   log_query: '查询日志',
   log_span: '读取日志时间范围',
   log_stats: '日志聚合',
@@ -730,6 +781,7 @@ const KEY_ACTIONS = new Set<string>([
   'account_switch_codebuddy',
   'account_restore_sessions',
   'account_reorder',
+  'model_free_quota_refresh_all',
   'account_add_prepare',
   'account_add_finish',
   'session_scan',
@@ -741,6 +793,13 @@ const KEY_ACTIONS = new Set<string>([
   'session_tag_set',
   'session_export',
   'zcode_claim_run',
+  'zcode_refresh_eligibility',
+  'zcode_settings_set',
+  'zcode_capture',
+  'zcode_switch',
+  'zcode_kill',
+  'zcode_login_start',
+  'zcode_login_cancel',
   'hub_skill_import',
   'hub_skill_import_many',
   'hub_skill_import_local',
@@ -785,8 +844,9 @@ const KEY_ACTIONS = new Set<string>([
   'orders_clear',
 ]);
 
-/** 这些参数是凭据，进日志前必须打码——执行动作是长期留存的。 */
-const SECRET_KEY = /token|secret|password|passwd|cookie|credential|code/i;
+/** 这些参数是凭据，进日志前必须打码——执行动作是长期留存的。
+ *  `captcha`：阿里云验证码的一次性验证票据，领取活动时要随请求提交，同样不该落进日志。 */
+const SECRET_KEY = /token|secret|password|passwd|cookie|credential|code|captcha/i;
 
 /** 单个值、整条详情的上限。日志要能回答「当时到底传了什么」，不是留个占位符。 */
 const MAX_VALUE = 160;

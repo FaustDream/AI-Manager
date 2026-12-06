@@ -4,7 +4,6 @@
 //! 明文 token 始终只有一个（整包解密会让所有 token 同时在内存）。
 
 use super::adopt;
-use crate::app::accounts::credential::Credential;
 use crate::app::accounts::{repo, AccountIdentity};
 use crate::app::db::Db;
 use crate::app::error::Result;
@@ -73,6 +72,16 @@ fn scan_providers(db: &Db, providers: Vec<Box<dyn providers::Provider>>) -> Resu
         let mut added = 0usize;
         let mut skipped = 0usize;
         let count = provider.scan(&mut |scanned| {
+            // ZCode 按**稳定身份**入库：库里已有这个号就回写同步（iid 不变），没有才新建；
+            // 识别不出身份的登录不再建行。别的平台仍按扫描给出的 iid 去重。
+            if provider.platform() == "zcode" {
+                match crate::app::zcode::store::absorb_scanned(db, scanned, &erased)? {
+                    crate::app::zcode::store::Absorbed::Created(_) => added += 1,
+                    crate::app::zcode::store::Absorbed::Skipped => skipped += 1,
+                    crate::app::zcode::store::Absorbed::Synced(_) => {}
+                }
+                return Ok(());
+            }
             let iid = &scanned.identity.iid;
             if erased.contains(iid) {
                 // 用户删过这个号，客户端还留着登录态：不写库、不报错。
@@ -99,47 +108,7 @@ fn scan_providers(db: &Db, providers: Vec<Box<dyn providers::Provider>>) -> Resu
         }
     }
 
-    cleanup_legacy_zcode_rows(db);
     Ok(report)
-}
-
-/// 清理历史缺陷留下的「zcode:ZCode 账号」垃圾行。
-///
-/// 客户端 3.18 的 v2 加密解不开 → identity 全兜底 →
-/// 「ZCode 账号」同时成了显示名和 account_id，每次扫描都会再插一行。修复后同一份
-/// 登录会以正确身份入库，垃圾行留着只会一直「查不出积分」。**只删能确认与客户端
-/// 当前登录是同一份的**（identity 解出来相等），其余保留给用户手动处理。
-fn cleanup_legacy_zcode_rows(db: &Db) {
-    const LEGACY_IID: &str = "zcode:ZCode 账号";
-    let Ok(rows) = repo::list(db) else {
-        return;
-    };
-    let current = providers::for_platform("zcode").and_then(|p| p.current_id());
-    let Some(current) = current else {
-        return;
-    };
-    for row in rows.iter().filter(|r| r.iid == LEGACY_IID && r.has_secret) {
-        let bytes = match repo::secret_of(db, &row.iid) {
-            Ok(Some(bytes)) => bytes,
-            _ => continue,
-        };
-        let cred = match Credential::parse(&bytes) {
-            Ok(cred) => cred,
-            Err(_) => continue,
-        };
-        let Some(raw) = cred.meta_json("credentials") else {
-            continue;
-        };
-        if crate::app::providers::zcode::identity(raw).0 == current
-            && repo::delete(db, &row.iid).unwrap_or(false)
-        {
-            crate::app::log::log(
-                crate::app::log::Level::Info,
-                "accounts",
-                "已清理历史缺陷留下的重复行「zcode:ZCode 账号」（同一登录已用正确身份入库）",
-            );
-        }
-    }
 }
 
 fn persist(db: &Db, scanned: ScannedAccount, provider: &dyn providers::Provider) -> Result<()> {

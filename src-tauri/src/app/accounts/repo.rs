@@ -21,9 +21,14 @@ const NOTES_KV: &str = "account.notes";
 /// 标签上限：超过就是标签体系出了问题，不是账号需要更多标签。
 const MAX_NOTE_CHARS: usize = 200;
 
-/// 从 `accounts` 表读出全部账号（不解密凭据）。
-pub fn list(db: &Db) -> Result<Vec<AccountView>> {
-    let mut out = db.read(|conn| {
+/// 归并重复行的影子标记前缀：`zcode.shadow:<iid>` 的值是它归并到的那条规范行。
+/// 带标记的行仍在表里、凭据不动，只是不再出现在 `list` 里（`zcode::store` 负责写）。
+pub(crate) const ZCODE_SHADOW_PREFIX: &str = "zcode.shadow:";
+
+/// 从 `accounts` 表读出**全部**账号（不解密凭据），含被归并隐藏的 ZCode 重复行。
+/// 只给需要看全量的地方用（归并、迁移校验）；界面与自动任务走 `list`。
+pub fn list_all(db: &Db) -> Result<Vec<AccountView>> {
+    db.read(|conn| {
         let mut stmt = conn.prepare(
             "SELECT iid, platform, platform_label, name, expires_at, source,
                     requires_checkin, secret_blob IS NOT NULL, sort_order,
@@ -62,6 +67,8 @@ pub fn list(db: &Db) -> Result<Vec<AccountView>> {
                 next_at: None,
                 error: None,
                 login: None,
+                codebuddy: None,
+                zcode_quota: None,
             })
         })?;
         let mut out = Vec::new();
@@ -69,7 +76,16 @@ pub fn list(db: &Db) -> Result<Vec<AccountView>> {
             out.push(row?);
         }
         Ok(out)
-    })?;
+    })
+}
+
+/// 账号库里**可见**的账号（不解密凭据）：被归并隐藏的 ZCode 重复行不在其中。
+pub fn list(db: &Db) -> Result<Vec<AccountView>> {
+    let hidden = shadowed(db)?;
+    let mut out: Vec<AccountView> = list_all(db)?
+        .into_iter()
+        .filter(|row| row.platform != "zcode" || !hidden.contains(&row.iid))
+        .collect();
     // 别名与标签在 db.read 之外读：同一个读连接再加锁会自锁
     let aliases = alias_map(db);
     let notes = notes_map(db);
@@ -78,6 +94,46 @@ pub fn list(db: &Db) -> Result<Vec<AccountView>> {
         row.note = notes.get(&row.iid).cloned();
     }
     Ok(out)
+}
+
+/// 带影子标记的 ZCode 行。
+pub(crate) fn shadowed(db: &Db) -> Result<std::collections::HashSet<String>> {
+    // 上界取「前缀末字符加一」：标记键是 `zcode.shadow:zcode:…`，冒号后面跟的是 `z`，
+    // 拿 `zcode.shadow:;` 当上界反而比所有标记都小，一个都扫不到
+    let upper = format!("{};", &ZCODE_SHADOW_PREFIX[..ZCODE_SHADOW_PREFIX.len() - 1]);
+    let keys: Vec<String> = db
+        .read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT key FROM kv WHERE key >= ?1 AND key < ?2 ORDER BY key",
+            )?;
+            let rows = stmt.query_map(
+                rusqlite::params![ZCODE_SHADOW_PREFIX, upper],
+                |r| r.get::<_, String>(0),
+            )?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            Ok(out)
+        })?;
+    Ok(keys
+        .iter()
+        .filter_map(|key| key.strip_prefix(ZCODE_SHADOW_PREFIX))
+        .map(str::to_string)
+        .collect())
+}
+
+/// 某一行的最后更新时刻（归并挑规范行时比较新旧用）。
+pub(crate) fn updated_at(db: &Db, iid: &str) -> Result<Option<i64>> {
+    db.read(|conn| {
+        Ok(conn
+            .query_row(
+                "SELECT updated_at FROM accounts WHERE iid = ?1",
+                [iid],
+                |r| r.get(0),
+            )
+            .optional()?)
+    })
 }
 
 fn alias_map(db: &Db) -> BTreeMap<String, String> {

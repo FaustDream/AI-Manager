@@ -2,7 +2,6 @@
  * 设计令牌表 —— 全站颜色 / 字号 / 间距 / 圆角 / 阴影 / 动效的唯一真源。
  *
  * 全站固定一套柔和风：近白画布、浅灰卡片、深灰胶囊主按钮、低饱和语义色。
- * 底部主导航 dock 的极光流光也是这套风格的一部分（见下方 .module-dock）。
  * 打磨只动这里；组件里不写死色值、不手写魔数。
  */
 @import "tailwindcss";
@@ -460,56 +459,34 @@ tr.switch-flash > td {
     animation-delay: 0ms !important;
   }
 }
-/* ══ 底部主导航 dock · 极光流光 ═════════════════════════════════════════
-   半透明白胶囊 + 背后缓慢流动的淡紫蓝极光；圆形按钮只描一圈发丝细边。
-   这是全站唯一保留的「装饰性动效」：它不承载数据，只给底部导航一点空气感。 */
+/* ══ 底部主导航 dock ═════════════════════════════════════════════════════════
+   半透明白胶囊 + 发丝细边，静置时没有任何动画；指针滑过时图标才以指针为中心
+   放大、互相让位，并带一道跟随指针的柔光（.sheen-glow，见下方「悬停流光」）。
+   尺寸走变量：窄窗口只覆盖变量，放大算法读的是按钮的实际布局宽度，自动跟随。 */
 .module-dock {
   position: fixed;
-  bottom: 18px;
+  bottom: 16px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 30;
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 8px 10px;
-  border-radius: 20px;
+  padding: 9px 12px;
+  border-radius: 24px;
   border: 1px solid rgb(255 255 255 / 0.92);
   background: rgb(255 255 255 / 0.78);
   backdrop-filter: blur(16px);
   box-shadow:
     0 10px 34px rgb(16 24 40 / 0.07),
     0 2px 8px rgb(16 24 40 / 0.035);
-  isolation: isolate;
-}
-.module-dock::before {
-  content: "";
-  position: absolute;
-  inset: -4px;
-  z-index: -1;
-  border-radius: 24px;
-  background: linear-gradient(
-    100deg,
-    #c7d2fe 0%,
-    #e0e7ff 18%,
-    #dbeafe 38%,
-    #f3e8ff 55%,
-    #dbeafe 72%,
-    #c7d2fe 100%
-  );
-  background-size: 300% 100%;
-  filter: blur(11px);
-  opacity: 0.34;
-  animation: dock-aurora 16s linear infinite;
-}
-@keyframes dock-aurora {
-  0% { background-position: 0% 50%; }
-  50% { background-position: 100% 50%; }
-  100% { background-position: 0% 50%; }
 }
 .module-dock-item {
-  width: 38px;
-  height: 38px;
+  /* 定义在按钮上而不是胶囊上：拖影挂在 body 下、不在胶囊里，也要读到同一份尺寸 */
+  --dock-item: 46px;
+  --dock-icon: 22px;
+  width: var(--dock-item);
+  height: var(--dock-item);
   position: relative;
   border-radius: 50%;
   border: 1px solid rgb(16 24 40 / 0.055);
@@ -520,13 +497,19 @@ tr.switch-flash > td {
   cursor: grab;
   user-select: none;
   touch-action: none;
-  /* 让位 / 放大 / 回落都走同一条 transform 过渡，拖完松手不会有跳帧 */
+  /* 放大从底边向上长：一排图标共用一条基线，放大时才不会一半朝上一半朝下 */
+  transform-origin: 50% 100%;
+  /* transform 的过渡比其它属性短：要跟得上指针；完全不过渡又会一格格跳 */
   transition:
     background-color var(--dur-1) var(--ease-out),
     border-color var(--dur-1) var(--ease-out),
     color var(--dur-1) var(--ease-out),
     opacity var(--dur-1) var(--ease-out),
-    transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    transform 130ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.module-dock-item > svg {
+  width: var(--dock-icon);
+  height: var(--dock-icon);
 }
 .module-dock-item:active {
   cursor: grabbing;
@@ -553,7 +536,9 @@ tr.switch-flash > td {
   left: 0;
   top: 0;
   z-index: 60;
-  margin: -19px 0 0 -19px;
+  /* 让指针落在拖影正中；缩放原点回到中心，拖影才贴着指针，而不是从底边往上长 */
+  margin: calc(var(--dock-item) / -2) 0 0 calc(var(--dock-item) / -2);
+  transform-origin: 50% 50%;
   pointer-events: none;
   background: rgb(255 255 255 / 0.98);
   color: var(--color-accent);
@@ -562,47 +547,25 @@ tr.switch-flash > td {
 }
 .module-dock-sep {
   width: 1px;
-  height: 22px;
+  height: 26px;
   background: rgb(16 24 40 / 0.07);
   margin: 0 3px;
 }
-/* 窄窗口不砍入口：按钮和间距一起收一档，十个图标仍能排在一条胶囊里。 */
+/* 窄窗口不砍入口：按钮和间距一起收一档，图标仍能排在一条胶囊里。 */
 @media (max-width: 640px) {
   .module-dock {
     gap: 3px;
     padding: 6px 8px;
+    border-radius: 20px;
   }
   .module-dock-item {
-    width: 32px;
-    height: 32px;
+    --dock-item: 36px;
+    --dock-icon: 18px;
   }
-}
-
-/* 极光加强：更大范围、更高透明度、双相流动，肉眼能看出在走。 */
-.module-dock::before {
-  background-size: 420% 100%;
-  filter: blur(15px);
-  opacity: 0.42;
-  animation: dock-aurora 16s linear infinite;
-}
-.module-dock::after {
-  content: "";
-  position: absolute;
-  inset: -2px;
-  z-index: -2;
-  border-radius: 22px;
-  background: linear-gradient(
-    115deg,
-    color-mix(in oklab, var(--color-accent) 22%, transparent) 0%,
-    transparent 22%,
-    color-mix(in oklab, var(--color-info) 26%, transparent) 48%,
-    transparent 74%,
-    color-mix(in oklab, var(--color-iris) 22%, transparent) 100%
-  );
-  background-size: 320% 100%;
-  filter: blur(9px);
-  opacity: 0.5;
-  pointer-events: none;
+  .module-dock-sep {
+    height: 20px;
+    margin: 0 2px;
+  }
 }
 
 /* 悬停流光：两种形状各管一类元素，全部**只在指针进入时**出现，静置界面没有常驻动画。

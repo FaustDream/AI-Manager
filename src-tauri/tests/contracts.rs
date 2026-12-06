@@ -429,6 +429,20 @@ fn contract_17_display_output_masks_phone_and_never_shows_iid() {
     assert!(!shown.contains(&view.iid), "展示文本不得出现 iid");
 }
 
+/// 没做装饰的行里，CodeBuddy 落位是**显式 null**（前端类型是 `AccountCodebuddy | null`，
+/// 缺键会让界面拿到 undefined）；新增展示字段之后整个载荷仍然不含 token。
+#[test]
+fn contract_17_codebuddy_landing_is_null_without_decoration() {
+    let view = ai_manager::app::accounts::AccountView::new(identity_of("workbuddy:abc", "甲"), 0);
+    let json = serde_json::to_value(&view).unwrap();
+    assert_eq!(
+        json["codebuddy"],
+        serde_json::Value::Null,
+        "未装饰的行必须带显式 null"
+    );
+    assert!(json.get("token").is_none(), "AccountView 不得含 token 字段");
+}
+
 // ---------------------------------------------------------------- 契约 18
 #[test]
 fn contract_18_time_crosses_ipc_as_machine_readable() {
