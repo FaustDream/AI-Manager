@@ -334,6 +334,7 @@ impl Provider for TraeProvider {
         CredentialShape {
             kind: CredentialKind::DeviceBound,
             label: "设备绑定只读".into(),
+            noun: "登录态".into(),
             multi_account: false,
             // 加密格式与设备绑定，写回会把客户端登出——只能读
             switchable: false,

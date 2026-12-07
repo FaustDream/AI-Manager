@@ -356,6 +356,39 @@ export function buildPlatformMatrix(
     .sort((a, b) => b.amount - a.amount || b.count - a.count);
 }
 
+/**
+ * 净额方向：正数 = 花出去（净支出），负数 = 退回来（净退回）。
+ * 展示层用正数金额 + 方向标签，而不是「¥-123」这种读不通的写法。
+ */
+export function netFlowOf(netSpend: number): { label: string; amount: number } {
+  return netSpend < 0
+    ? { label: '净退回', amount: -netSpend }
+    : { label: '净支出', amount: netSpend };
+}
+
+/**
+ * 轴刻度：把最大值抬到「整齐」的档位（1/1.2/1.5/2/2.5/3/4/5/6/8/10 × 10ⁿ）。
+ * 四等分不一定落在整数上（如 5 → 1.25 / 2.5 / 3.75），所以刻度文字要按实际值显示，
+ * 不能四舍五入——否则标签会离开它对应的网格线。
+ */
+export function niceMax(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 1;
+  const magnitude = 10 ** Math.floor(Math.log10(value));
+  for (const step of [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10]) {
+    if (magnitude * step >= value) return magnitude * step;
+  }
+  return magnitude * 10;
+}
+
+/** 刻度文字：整轴统一单位（过万才换「万」），不在一根轴上混两种量级。 */
+export function tickText(value: number, max: number): string {
+  if (value === 0) return '0';
+  if (max >= 10000) return `${Number((value / 10000).toFixed(2))}万`;
+  // 小额保留两位小数，避免 max=1 时四等分成 0/0/1/1/1；大额走千分位
+  if (max < 10) return String(Number(value.toFixed(2)));
+  return Math.round(value).toLocaleString('en-US');
+}
+
 /** 有下单记录的天数。 */
 export function activeDaysOf(orders: Order[]): number {
   const days = new Set<string>();

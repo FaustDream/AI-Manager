@@ -3,10 +3,14 @@
 // 页面是任务台：不放页面大标题与说明，筛选条件与口径都收敛成可见文案。
 // 数据全量一次拉回（订单量级几千到几万），筛选、统计、分页都在前端算；
 // 抓取与登录是后端任务，进度经 SSE 回到这里。
+//
+// 筛选分两层：`scoped` 是除状态外的全部条件（状态 chip 的单数从这里来，
+// 点之前就知道还剩多少），`filtered` 再加上状态，统计与表格只认它。
 
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Button, Tag, confirmAction, toast } from '@/components/ui';
+import { ShoppingBag } from 'lucide-react';
+import { Button, confirmAction, cn, toast } from '@/components/ui';
 import { Tabs } from '@/components/ui';
 import { listen } from '@/lib/events';
 import { queryCmd, runCmd } from '@/lib/cmd';
@@ -34,6 +38,19 @@ const VIEWS = [
   { value: 'trends', label: '趋势' },
   { value: 'compare', label: '对比' },
 ];
+
+const EMPTY_STATE_COUNTS: Record<OrderState, number> = {
+  success: 0,
+  pending: 0,
+  refunding: 0,
+  refunded: 0,
+  closed: 0,
+};
+
+// 共享 Button 自带悬停上浮与按下缩放；本页按统一 brief 收敛为纯颜色反馈。
+// 在调用点用 tailwind-merge 的同组覆盖抹平，不改共享组件与其他页面。
+const FLAT_BUTTON =
+  'transition-colors duration-[var(--dur-1)] enabled:hover:translate-y-0 enabled:active:translate-y-0 enabled:active:scale-100';
 
 export default function OrdersPage() {
   const qc = useQueryClient();
@@ -111,13 +128,19 @@ export default function OrdersPage() {
     };
   }, [qc]);
 
+  // 筛选条件一变就清掉勾选：导出「选中项」不能夹带已被筛掉、界面上看不见的订单，
+  // 分页脚的「已选 N 单」也不该虚高。翻页不在这里，翻页保留勾选。
+  useEffect(() => {
+    setSelected(new Set());
+  }, [keyword, year, states, biz, platformFilter, month]);
+
   const years = useMemo(() => yearsOf(orders), [orders]);
 
-  const filtered = useMemo(() => {
+  // 除状态外的条件：状态 chip 的单数要「点之前」就是准的，所以先算这一层
+  const scoped = useMemo(() => {
     const needle = keyword.trim().toLowerCase();
     return orders.filter((order) => {
       if (platformFilter.length && !platformFilter.includes(order.platform)) return false;
-      if (states.length && !states.includes(order.orderState)) return false;
       if (biz !== 'all' && bizLineOf(order) !== biz) return false;
       if (year && !(order.createdAt ?? '').startsWith(year)) return false;
       if (month && !(order.createdAt ?? '').startsWith(month)) return false;
@@ -127,7 +150,18 @@ export default function OrdersPage() {
       }
       return true;
     });
-  }, [orders, platformFilter, states, biz, year, month, keyword]);
+  }, [orders, platformFilter, biz, year, month, keyword]);
+
+  const filtered = useMemo(
+    () => (states.length ? scoped.filter((order) => states.includes(order.orderState)) : scoped),
+    [scoped, states],
+  );
+
+  const stateCounts = useMemo(() => {
+    const counts = { ...EMPTY_STATE_COUNTS };
+    for (const order of scoped) counts[order.orderState] += 1;
+    return counts;
+  }, [scoped]);
 
   const breakdown = useMemo(() => buildBreakdown(filtered), [filtered]);
   const monthly = useMemo(() => buildMonthlySeries(filtered, 12), [filtered]);
@@ -140,8 +174,27 @@ export default function OrdersPage() {
 
   const startLogin = async (platformId: string) => {
     setLoginPlatform(platformId);
+    // 开始新一次登录先清掉上次的状态，避免弹窗闪出旧的 success / 失败文案
+    setLoginStatus((current) => ({
+      ...current,
+      [platformId]: {
+        platform: platformId,
+        state: 'starting',
+        message: '',
+        qrImage: null,
+        source: 'qr',
+        ts: Date.now(),
+      },
+    }));
     const status = await runCmd('orders_login_start', { platform: platformId });
-    if (status) setLoginStatus((current) => ({ ...current, [platformId]: status }));
+    if (status) {
+      setLoginStatus((current) => ({ ...current, [platformId]: status }));
+      // SSE 是一次性广播、断了不补发；命令返回里已经是 success 时也要关弹窗
+      if (status.state === 'success') {
+        setLoginPlatform(null);
+        void qc.invalidateQueries({ queryKey: ['orders-platforms'] });
+      }
+    }
   };
 
   const cancelLogin = async () => {
@@ -160,6 +213,15 @@ export default function OrdersPage() {
       },
     });
     if (ok) setFetching((current) => ({ ...current, [platformId]: true }));
+  };
+
+  const fetchAll = () => {
+    const targets = platforms.filter((platform) => platform.loggedIn);
+    if (!targets.length) {
+      toast('先在左侧登录一个平台');
+      return;
+    }
+    for (const platform of targets) void fetchPlatform(platform.id);
   };
 
   const logout = async (platform: PlatformInfo) => {
@@ -248,79 +310,179 @@ export default function OrdersPage() {
     });
   };
 
+  // 侧栏点平台是单选语义：点哪个看哪个，再点同一个回到全部（与顶部 chips 共用同一状态）。
+  const pickPlatform = (platformId: string) => {
+    setPlatformFilter((current) =>
+      current.length === 1 && current[0] === platformId ? [] : [platformId],
+    );
+    setPage(1);
+  };
+
+  const resetFilters = () => {
+    setKeyword('');
+    setYear('');
+    setBiz('all');
+    setStates([]);
+    setPlatformFilter([]);
+    setMonth('');
+    setPage(1);
+  };
+
   return (
-    <div className="flex h-full min-h-0">
-      <aside className="flex w-52 shrink-0 flex-col gap-2 overflow-y-auto border-r border-line p-3">
-        <div className="text-xs font-semibold text-muted">平台</div>
-        {platforms.map((platform) => (
-          <div key={platform.id} className="rounded-lg border border-line p-2.5">
-            <div className="flex items-center justify-between gap-1.5">
-              <span className="text-sm font-medium text-fg">{platform.name}</span>
-              <Tag tone={platform.loggedIn ? 'ok' : 'muted'}>
-                {platform.loggedIn ? '已登录' : '未登录'}
-              </Tag>
-            </div>
-            <div className="mt-1 truncate text-xs text-muted" title={platform.nickname || undefined}>
-              {platform.orderCount} 单{platform.nickname ? ` · ${platform.nickname}` : ''}
-            </div>
-            <div className="mt-2 flex flex-wrap gap-1">
-              <Button size="sm" variant="ghost" onClick={() => void startLogin(platform.id)}>
-                {platform.loggedIn ? '重新登录' : '登录'}
-              </Button>
-              <Button
-                size="sm"
-                variant="soft"
-                loading={!!fetching[platform.id]}
-                onClick={() => void fetchPlatform(platform.id)}
+    // 平台管理 + 筛选条 + 10 列矩阵都需要横排才读得懂：窄窗口宁可横向滚动，
+    // 也不让固定侧栏把内容压成竖条（数字折行后完全无法对账）。
+    <div className="flex min-h-full min-w-[880px]">
+      <aside className="sticky top-0 flex h-screen w-52 shrink-0 flex-col border-r border-line">
+        <div className="flex items-center justify-between gap-2 px-3 pb-1.5 pt-3">
+          <span className="text-xs font-semibold text-muted">平台</span>
+          <button
+            type="button"
+            aria-pressed={platformFilter.length === 0}
+            aria-label="查看全部平台订单"
+            className={cn(
+              'inline-flex h-7 cursor-pointer items-center rounded-full border px-2 text-xs transition-colors duration-[var(--dur-1)]',
+              platformFilter.length === 0
+                ? 'border-accent/30 bg-accent-soft font-medium text-accent-strong'
+                : 'border-line text-fg2 hover:bg-hover hover:text-fg',
+            )}
+            onClick={() => {
+              setPlatformFilter([]);
+              setPage(1);
+            }}
+          >
+            全部
+          </button>
+        </div>
+
+        <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-2 pb-2">
+          {platforms.map((platform) => {
+            const active = platformFilter.includes(platform.id);
+            return (
+              <div
+                key={platform.id}
+                className={cn(
+                  'flex flex-col gap-3 rounded-xl border border-line bg-bg p-4 shadow-card',
+                  'transition-[border-color,box-shadow,background-color] duration-[var(--dur-1)]',
+                  'hover:border-line-strong hover:shadow-card-hover',
+                  active && 'bg-accent-soft/60 ring-1 ring-accent/25',
+                )}
               >
-                抓取
-              </Button>
-              {platform.loggedIn ? (
-                <Button size="sm" variant="ghost" onClick={() => void logout(platform)}>
-                  退出
-                </Button>
-              ) : null}
-            </div>
-          </div>
-        ))}
-        {!platforms.length ? (
-          <p className="text-xs text-muted">
-            {platformsQuery.isLoading ? '正在读取平台…' : '没有可用的平台配置。'}
-          </p>
-        ) : null}
-        <div className="mt-auto flex flex-col gap-1.5 pt-2">
-          <Button size="sm" variant="ghost" onClick={() => void openExport()}>
-            导出订单
-          </Button>
-          <Button size="sm" variant="ghost" onClick={() => void clearAll()}>
+                {/* 卡片主体是按钮，动作区独立在按钮外：避免 button 嵌套 button 的非法结构。 */}
+                <button
+                  type="button"
+                  aria-pressed={active}
+                  aria-label={`只看${platform.name}的订单`}
+                  className="flex w-full cursor-pointer flex-col gap-1 text-left"
+                  onClick={() => pickPlatform(platform.id)}
+                >
+                  <span className="flex min-w-0 items-start gap-1.5">
+                    <ShoppingBag size={14} aria-hidden className="shrink-0 text-muted" />
+                    <span className="min-w-0 truncate text-sm font-medium text-fg">
+                      {platform.name}
+                    </span>
+                    <span
+                      className={cn(
+                        'ml-auto inline-flex shrink-0 items-center rounded-full px-2 py-1 text-xs font-medium leading-none ring-1 ring-inset',
+                        platform.loggedIn
+                          ? 'bg-accent-soft text-accent-strong ring-accent/20'
+                          : 'bg-card text-fg2 ring-line',
+                      )}
+                    >
+                      {platform.loggedIn ? '已登录' : '未登录'}
+                    </span>
+                  </span>
+                  <span className="flex w-full items-baseline gap-1.5">
+                    <span className="text-sm font-semibold tabular-nums leading-none text-fg">
+                      {platform.orderCount}
+                    </span>
+                    <span className="text-xs text-muted">单</span>
+                    {platform.nickname ? (
+                      <span className="min-w-0 truncate text-[11px] text-muted" title={platform.nickname}>
+                        {platform.nickname}
+                      </span>
+                    ) : null}
+                  </span>
+                </button>
+                <div className="flex flex-wrap items-center gap-1">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    loading={!!fetching[platform.id]}
+                    onClick={() => void fetchPlatform(platform.id)}
+                    className={cn('px-1.5 text-muted enabled:hover:text-fg', FLAT_BUTTON)}
+                  >
+                    抓取
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => void startLogin(platform.id)}
+                    className={cn('px-1.5 text-muted enabled:hover:text-fg', FLAT_BUTTON)}
+                  >
+                    {platform.loggedIn ? '重登' : '登录'}
+                  </Button>
+                  {platform.loggedIn ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => void logout(platform)}
+                      className={cn('ml-auto px-1.5 text-muted enabled:hover:text-fg', FLAT_BUTTON)}
+                    >
+                      退出
+                    </Button>
+                  ) : null}
+                </div>
+              </div>
+            );
+          })}
+          {!platforms.length ? (
+            <p className="px-1 py-2 text-xs text-muted">
+              {platformsQuery.isLoading ? '正在读取平台…' : '没有可用的平台配置。'}
+            </p>
+          ) : null}
+        </div>
+
+        <div className="border-t border-line p-2">
+          <Button
+            size="sm"
+            variant="ghost"
+            className={cn('w-full justify-start text-muted hover:text-bad', FLAT_BUTTON)}
+            onClick={() => void clearAll()}
+          >
             清空订单
           </Button>
         </div>
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-2.5">
+        <header className="flex flex-wrap items-center gap-2 px-4 py-2.5">
           <Tabs
             value={view}
             onValueChange={(next) => setView(next as View)}
             items={VIEWS}
             label="订单视图"
+            size="md"
+            variant="solid"
+            className="self-start"
           />
-          <span className="ml-auto text-xs text-muted">
-            {filtered.length} 单 · 成功 {money(breakdown.paidAmount)}
-            {month ? ` · 已锁 ${month}` : ''}
-          </span>
-          {month ? (
-            <Button size="sm" variant="ghost" onClick={() => setMonth('')}>
-              清除月份
+          <div className="ml-auto flex items-center gap-3">
+            <span className="text-xs text-muted">
+              <span className="font-medium tabular-nums text-fg">{filtered.length}</span> 单 · 成功{' '}
+              <span className="font-medium tabular-nums text-fg">
+                {money(breakdown.paidAmount)}
+              </span>
+            </span>
+            <Button
+              variant="primary"
+              onClick={() => void openExport()}
+              className={cn('account-toolbar-action', FLAT_BUTTON)}
+            >
+              导出
             </Button>
-          ) : null}
-          <Button size="sm" variant="soft" onClick={() => void openExport()}>
-            导出
-          </Button>
+          </div>
         </header>
 
-        <div className="border-b border-line px-4 py-2">
+        <div className="px-4 pt-2">
           <OrderFilters
             keyword={keyword}
             onKeyword={(value) => {
@@ -338,6 +500,7 @@ export default function OrdersPage() {
               setStates(value);
               setPage(1);
             }}
+            stateCounts={stateCounts}
             biz={biz}
             onBiz={(value) => {
               setBiz(value);
@@ -349,38 +512,74 @@ export default function OrdersPage() {
               setPage(1);
             }}
             platformOptions={platforms}
+            month={month}
+            onMonth={(value) => {
+              setMonth(value);
+              setPage(1);
+            }}
+            onReset={resetFilters}
           />
         </div>
 
-        <div className="min-h-0 flex-1 overflow-auto p-4">
-          {view === 'overview' ? (
-            <OverviewPane
-              breakdown={breakdown}
-              monthly={monthly}
-              matrix={matrix}
-              onState={(state) =>
-                setStates((current) =>
-                  current.includes(state)
-                    ? current.filter((item) => item !== state)
-                    : [...current, state],
-                )
-              }
-              onMonth={(monthKey) => setMonth((current) => (current === monthKey ? '' : monthKey))}
-            />
-          ) : null}
-          {view === 'orders' ? (
-            <OrdersTable
-              orders={filtered}
-              platforms={platforms}
-              selected={selected}
-              onToggle={toggleSelected}
-              onToggleAll={toggleAll}
-              page={page}
-              onPage={setPage}
-            />
-          ) : null}
-          {view === 'trends' ? <TrendsPane monthly={monthly} /> : null}
-          {view === 'compare' ? <ComparePane matrix={matrix} /> : null}
+        {/* 与账户中心一致：不另起内部滚动区，内容跟着 Shell 主滚动走，
+            Shell 的 pb-24 保证最后一排内容不被固定 dock 盖住。 */}
+        <div className="min-w-0 flex-1 px-4 pt-3">
+          <div key={view} className="view-enter">
+            {view === 'overview' ? (
+              <OverviewPane
+                breakdown={breakdown}
+                monthly={monthly}
+                matrix={matrix}
+                month={month}
+                activeStates={states}
+                totalOrders={orders.length}
+                loading={ordersQuery.isLoading}
+                onState={(state) => {
+                  setPage(1);
+                  setStates((current) =>
+                    current.includes(state)
+                      ? current.filter((item) => item !== state)
+                      : [...current, state],
+                  );
+                }}
+                onMonth={(monthKey) => {
+                  setPage(1);
+                  // 月份本身已经限定年份：锁月时清掉年份条件，避免两个时间条件互相打架
+                  if (monthKey) setYear('');
+                  setMonth((current) => (current === monthKey ? '' : monthKey));
+                }}
+                onFetchAll={fetchAll}
+                onClearFilters={resetFilters}
+              />
+            ) : null}
+            {view === 'orders' ? (
+              <OrdersTable
+                orders={filtered}
+                platforms={platforms}
+                selected={selected}
+                onToggle={toggleSelected}
+                onToggleAll={toggleAll}
+                page={page}
+                onPage={setPage}
+                totalOrders={orders.length}
+                onClearFilters={resetFilters}
+              />
+            ) : null}
+            {view === 'trends' ? (
+              <TrendsPane
+                monthly={monthly}
+                totalOrders={orders.length}
+                onClearFilters={resetFilters}
+              />
+            ) : null}
+            {view === 'compare' ? <ComparePane matrix={matrix} /> : null}
+          </div>
+          {/*
+            固定 dock 高约 66px、距底 16px。Shell 的 pb-24 在 fluid 的 h-full 页面上
+            会被算进内容高度而非滚动空间，最后一排仍会压在胶囊下。这里用一个真实元素
+            撑出滚动高度，保证任何窗口高度下表格合计行都能滚到胶囊上方。
+          */}
+          <div aria-hidden className="h-24 shrink-0" />
         </div>
       </div>
 

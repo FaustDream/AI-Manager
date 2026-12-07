@@ -61,18 +61,16 @@ pub async fn hub_skill_import_many(
     Ok(report)
 }
 
-/// 部署技能到选中的平台。`overwrite=true` 才允许盖掉内容不同的同名副本。
+/// 部署技能到选中的平台：平台已有的同名目录先备份再换成指向库的链接。
 pub async fn hub_skill_deploy(
     state: &AppState,
     name: String,
     targets: Vec<String>,
-    overwrite: Option<bool>,
 ) -> std::result::Result<crate::app::hub::DeployReport, String> {
     let hub = state.hub.clone();
     let keys = target_keys(&targets);
-    let overwrite = overwrite.unwrap_or(false);
     let report = crate::app::runtime::blocking(move || {
-        crate::app::hub::skills::deploy(&hub, &name, &keys, overwrite)
+        crate::app::hub::skills::deploy(&hub, &name, &keys)
     })
     .await
     .map_err(err_text)?
@@ -155,6 +153,40 @@ pub async fn hub_skill_delete(
         level,
         "hub",
         format!("统一删除技能：{name} · {}{detail}", report.summary()),
+    );
+    Ok(report)
+}
+
+/// 批量统一删除技能：库和全部平台的同名副本一起删，逐项备份进回收站。
+pub async fn hub_skill_delete_many(
+    state: &AppState,
+    names: Vec<String>,
+) -> std::result::Result<crate::app::hub::DeployReport, String> {
+    let hub = state.hub.clone();
+    let job_names = names.clone();
+    let report =
+        crate::app::runtime::blocking(move || crate::app::hub::skills::delete_many(&hub, &job_names))
+            .await
+            .map_err(err_text)?;
+    let level = if report.failed() == 0 {
+        Level::Info
+    } else if report.done() == 0 {
+        Level::Error
+    } else {
+        Level::Warn
+    };
+    let detail = report
+        .first_error()
+        .map(|e| format!(" · 首个失败={e}"))
+        .unwrap_or_default();
+    log::log(
+        level,
+        "hub",
+        format!(
+            "批量统一删除技能：{} 项 · {}{detail}",
+            names.len(),
+            report.summary()
+        ),
     );
     Ok(report)
 }

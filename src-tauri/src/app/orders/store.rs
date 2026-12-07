@@ -96,6 +96,22 @@ impl OrderStore {
                 "ALTER TABLE platform_state ADD COLUMN logged_in INTEGER NOT NULL DEFAULT 0",
                 [],
             );
+            // 昵称编码口径变更前存的旧值（`%XX` / `\uXXXX` 字面串）不会因代码更新自动重算，
+            // 启动时按当前解码规则回填一次，只在解码确有变化时写库。
+            let rows: Vec<(String, String)> = conn
+                .prepare("SELECT platform, nickname FROM platform_state WHERE nickname <> ''")?
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .filter_map(std::result::Result::ok)
+                .collect();
+            for (platform, nickname) in rows {
+                let decoded = super::session::percent_decode(&nickname);
+                if decoded != nickname {
+                    conn.execute(
+                        "UPDATE platform_state SET nickname = ?1 WHERE platform = ?2",
+                        params![decoded, platform],
+                    )?;
+                }
+            }
             Ok(())
         })
     }
@@ -416,6 +432,39 @@ mod tests {
         assert_eq!(rows[0].receiver_address, "某省某市");
         // 状态按新文案重算：空文案 + 有旧实付 → 仍是 success
         assert_eq!(rows[0].order_state, OrderState::Success);
+    }
+
+    #[test]
+    fn bootstrap_decodes_legacy_nicknames() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("orders.db");
+        {
+            let store = OrderStore::open_at(&path).unwrap();
+            store
+                .set_platform_state(
+                    "jd",
+                    &PlatformState {
+                        nickname: "%E6%B5%AA%E9%B9%A4".into(),
+                        last_fetch_at: 1,
+                        logged_in: true,
+                    },
+                )
+                .unwrap();
+            store
+                .set_platform_state(
+                    "taobao",
+                    &PlatformState {
+                        nickname: "\\u9006\\u88AD\\u4EBA".into(),
+                        last_fetch_at: 1,
+                        logged_in: true,
+                    },
+                )
+                .unwrap();
+        }
+        // 重新打开（模拟升级后启动）应自动按新口径解码回填
+        let store = OrderStore::open_at(&path).unwrap();
+        assert_eq!(store.platform_state("jd").unwrap().nickname, "浪鹤");
+        assert_eq!(store.platform_state("taobao").unwrap().nickname, "逆袭人");
     }
 
     #[test]

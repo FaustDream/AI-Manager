@@ -11,6 +11,7 @@ use crate::app::net::{Http, HttpRequest, HttpResponse};
 use crate::app::runtime::blocking;
 use crate::app::secret;
 use serde::Serialize;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 const BASE: &str = "https://api.dida365.com/open/v1";
@@ -767,8 +768,20 @@ impl Service {
     /// 一次快照：清单、文件夹、未完成任务、笔记、区间内已完成任务。
     /// 单个分区失败只记进 `errors`，其余分区照常返回；未配置口令时不联网。
     pub async fn snapshot(&self, from: &str, to: &str) -> DidaSnapshot {
-        let Ok(Some(token)) = self.stored_token().await else {
-            return DidaSnapshot::default();
+        let token = match self.stored_token().await {
+            Ok(Some(token)) => token,
+            Ok(None) => return DidaSnapshot::default(),
+            // 解密失败是「已配置但读不了」，不是未配置：静默 default 会让页面显示空数据。
+            Err(e) => {
+                return DidaSnapshot {
+                    configured: true,
+                    errors: vec![DidaSnapshotError {
+                        partition: "token".into(),
+                        message: e.message,
+                    }],
+                    ..Default::default()
+                }
+            }
         };
         let mut errors = Vec::new();
 
@@ -793,35 +806,37 @@ impl Service {
             }
         };
 
-        let task_ids: Vec<String> = projects
-            .iter()
-            .filter(|p| p.kind.as_deref() != Some("NOTE"))
-            .map(|p| p.id.clone())
-            .collect();
-        let note_ids: Vec<String> = projects
+        let note_ids: HashSet<String> = projects
             .iter()
             .filter(|p| p.kind.as_deref() == Some("NOTE"))
             .map(|p| p.id.clone())
             .collect();
 
-        let tasks = match self.filter_undone(&token, &task_ids).await {
-            Ok(tasks) => tasks,
+        // 不限清单一次取回，再在本地按 kind 分区：平台筛选端点对 projectIds 的支持
+        // 从未验证，而 22d163c 验证过的口径只发 {status:[0]}。
+        let (tasks, notes) = match self.undone_tasks().await {
+            Ok(all) => {
+                let mut tasks = Vec::new();
+                let mut notes = Vec::new();
+                for task in all {
+                    if note_ids.contains(&task.project_id) {
+                        notes.push(task);
+                    } else {
+                        tasks.push(task);
+                    }
+                }
+                (tasks, notes)
+            }
             Err(e) => {
                 errors.push(DidaSnapshotError {
                     partition: "tasks".into(),
-                    message: e.message,
+                    message: e.message.clone(),
                 });
-                Vec::new()
-            }
-        };
-        let notes = match self.filter_undone(&token, &note_ids).await {
-            Ok(notes) => notes,
-            Err(e) => {
                 errors.push(DidaSnapshotError {
                     partition: "notes".into(),
                     message: e.message,
                 });
-                Vec::new()
+                (Vec::new(), Vec::new())
             }
         };
 
@@ -940,6 +955,8 @@ impl Service {
     }
 
     /// 按清单集合取未完成任务。空集合直接返回空，不打请求。
+    /// 仅供日后真机验证 `projectIds` 可用时恢复按清单筛选；快照走不限清单路径。
+    #[allow(dead_code)]
     async fn filter_undone(&self, token: &str, project_ids: &[String]) -> Result<Vec<DidaTask>> {
         if project_ids.is_empty() {
             return Ok(Vec::new());
@@ -1941,12 +1958,11 @@ mod tests {
             200,
             r#"[{"id":"g1","name":"工作夹","sortOrder":2},{"id":"g2","name":"随记","sortOrder":1}]"#,
         );
-        http.on_sequence(
+        // 回归锁：只发 status:[0]，不能带 projectIds（22d163c 验证过的口径）。
+        http.on(
             FILTER_URL,
-            vec![
-                (200, r#"[{"id":"t1","projectId":"p1","title":"任务"}]"#),
-                (200, r#"[{"id":"n1","projectId":"p2","title":"笔记"}]"#),
-            ],
+            200,
+            r#"[{"id":"t1","projectId":"p1","title":"任务"},{"id":"n1","projectId":"p2","title":"笔记"},{"id":"x1","projectId":"ghost","title":"未知清单任务"}]"#,
         );
         http.on(
             COMPLETED_URL,
@@ -1963,8 +1979,14 @@ mod tests {
         assert_eq!(snap.projects.len(), 2);
         assert_eq!(snap.groups.len(), 2);
         assert_eq!(snap.groups[0].sort_order, 2);
-        assert_eq!(snap.tasks.len(), 1);
+        assert_eq!(http.call_count(FILTER_URL), 1, "一次请求取回全部未完成任务");
+        let body: serde_json::Value =
+            serde_json::from_str(&http.last_body(FILTER_URL).unwrap()).unwrap();
+        assert_eq!(body["status"][0], 0);
+        assert!(body.get("projectIds").is_none(), "projectIds 会绕过已验证路径");
+        assert_eq!(snap.tasks.len(), 2, "笔记清单以外的任务都归 tasks，不丢");
         assert_eq!(snap.tasks[0].project_id, "p1");
+        assert_eq!(snap.tasks[1].project_id, "ghost", "不在 projects 里的任务不能丢");
         assert_eq!(snap.notes.len(), 1);
         assert_eq!(snap.notes[0].project_id, "p2");
         assert_eq!(snap.completed.len(), 1);
@@ -1972,7 +1994,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn snapshot_keeps_other_partitions_when_notes_fail() {
+    async fn snapshot_keeps_completed_when_undone_fails() {
         let (_dir, _db, http, service) = service();
         http.on(
             PROJECT_URL,
@@ -1980,23 +2002,23 @@ mod tests {
             r#"[{"id":"p1","name":"工作","kind":"TASK"},{"id":"p2","name":"笔记","kind":"NOTE"}]"#,
         );
         http.on(GROUP_URL, 200, "[]");
-        http.on_sequence(
-            FILTER_URL,
-            vec![
-                (200, r#"[{"id":"t1","projectId":"p1","title":"任务"}]"#),
-                (500, ""),
-            ],
+        http.on(FILTER_URL, 500, "");
+        http.on(
+            COMPLETED_URL,
+            200,
+            r#"[{"id":"d1","projectId":"p1","title":"已完成","status":2,"completedTime":"2026-11-20T10:00:00+0800"}]"#,
         );
-        http.on(COMPLETED_URL, 200, "[]");
         service.set_token("tk-123").await.unwrap();
 
         let snap = service.snapshot("a", "b").await;
 
-        assert_eq!(snap.tasks.len(), 1, "任务分区照常返回");
+        assert!(snap.tasks.is_empty());
         assert!(snap.notes.is_empty());
-        assert_eq!(snap.errors.len(), 1);
-        assert_eq!(snap.errors[0].partition, "notes");
-        assert!(!snap.errors[0].message.is_empty());
+        assert_eq!(snap.errors.len(), 2, "一次请求失败，tasks/notes 各记一条");
+        assert_eq!(snap.errors[0].partition, "tasks");
+        assert_eq!(snap.errors[1].partition, "notes");
+        assert!(snap.errors.iter().all(|e| !e.message.is_empty()));
+        assert_eq!(snap.completed.len(), 1, "已完成任务照常返回");
     }
 
     #[tokio::test]
@@ -2009,6 +2031,21 @@ mod tests {
         assert!(snap.projects.is_empty());
         assert!(snap.tasks.is_empty());
         assert_eq!(http.calls().len(), 0, "未配置口令不该发任何请求");
+    }
+
+    #[tokio::test]
+    async fn snapshot_reports_token_decode_failure_instead_of_silent_default() {
+        let (_dir, db, http, service) = service();
+        // 换用户/换机后 DPAPI 解不开：不能再静默当成「未配置」
+        db.kv_set(KV_TOKEN, "not-a-dpapi-blob").unwrap();
+
+        let snap = service.snapshot("a", "b").await;
+
+        assert!(snap.configured);
+        assert_eq!(snap.errors.len(), 1);
+        assert_eq!(snap.errors[0].partition, "token");
+        assert!(!snap.errors[0].message.is_empty());
+        assert_eq!(http.calls().len(), 0, "口令解不开时不该发网络请求");
     }
 
     #[tokio::test]

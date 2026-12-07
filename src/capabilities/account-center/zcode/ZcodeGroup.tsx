@@ -5,11 +5,10 @@
 // 所以卡片自己不发命令，只经回调表达意图。
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronDown, Gift, Power, RefreshCw, Save, Settings2, UserPlus } from 'lucide-react';
+import { Power, RefreshCw, Save, Settings2, UserPlus } from 'lucide-react';
 import {
   Button,
   cn,
-  DropdownMenu,
   Field,
   Input,
   Notice,
@@ -27,7 +26,6 @@ import type {
   AccountView,
   ClaimPlan,
   Schedule,
-  ZcodeEligibility,
   ZcodeLoginStart,
   ZcodeSettings,
 } from '@/lib/types';
@@ -104,7 +102,6 @@ export default function ZcodeGroup({
 
   const claimAllowed = claimGate?.platform ?? true;
   const rowClaimAllowed = (iid: string) => claimGate?.account(iid) ?? true;
-  const [panelOpen, setPanelOpen] = useState(false);
   // 行为设置默认收起：多数时候用不上，常驻展开会把账号卡片挤出首屏
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [login, setLogin] = useState<ZcodeLoginStart | null>(null);
@@ -113,8 +110,6 @@ export default function ZcodeGroup({
   // 卸载时要把还没处理的验证请求交还全局兜底，清理函数里读不到最新的 state，所以镜像一份
   const captchaQueueRef = useRef(captchaQueue);
   captchaQueueRef.current = captchaQueue;
-  // 最近一次「刷新资格」的逐账号结果：面板里据此标出哪个号资格没激活、哪个号刷新失败
-  const [eligibility, setEligibility] = useState<Record<string, ZcodeEligibility>>({});
   // 等待全局提示的自动领取结果提示；0 = 没有在等
   const autoResultToast = useRef(0);
   // 代理地址输入框的草稿；null = 跟随已保存的值
@@ -137,12 +132,13 @@ export default function ZcodeGroup({
     () => rows.map((row) => ({ row, legacy: isLegacyZcodeRow(row) })),
     [rows],
   );
-  // 只在「活动」面板展开时才逐账号探测：领取会走平台接口，没人看着的时候不去打
+  // 常驻探测每个非旧记录账号的可领套餐：卡片据此给出领取入口；查询只读，不改资格状态
   const planQueries = useQueries({
     queries: entries.map(({ row, legacy }) => ({
       queryKey: zcodePlansKey(row.iid),
       queryFn: () => queryCmd('zcode_claim_plans', { iid: row.iid }),
-      enabled: panelOpen && !legacy,
+      // 平台总闸关掉时不去打平台查询：没人看着的时候不该有后台请求
+      enabled: claimAllowed && !legacy,
       retry: false,
       staleTime: 0,
     })),
@@ -170,7 +166,7 @@ export default function ZcodeGroup({
     onAccountsChanged?.();
   };
 
-  /** 面板关着时它那些查询是停用的，失效不会触发重取：直接探一次，把结果写回同一个键。 */
+  /** 领取后立刻重查这一个账号：让卡片上的领取入口尽快消失，不必等整页失效。 */
   const reloadPlans = (iid: string) => {
     void queryCmd('zcode_claim_plans', { iid })
       .then((plans) => qc.setQueryData(zcodePlansKey(iid), plans))
@@ -244,7 +240,6 @@ export default function ZcodeGroup({
       for (const item of list) {
         if (!item.error) qc.setQueryData(zcodePlansKey(item.iid), item.plans ?? []);
       }
-      setEligibility(Object.fromEntries(list.map((item) => [item.iid, item] as const)));
       if (list.length > 0) toast(eligibilitySummary(list));
     });
 
@@ -407,6 +402,9 @@ export default function ZcodeGroup({
     setCaptchaQueue((queue) => [...queue, item]);
   };
 
+  /** 卡片上的「领取」直接取首个可领套餐：只有一个活动，不再弹面板让人挑。 */
+  const onClaim = (row: AccountView, plan: ClaimPlan) => openClaim(row, plan);
+
   const onCaptchaDone = (item: QueuedCaptcha, result: ZcodeCaptchaResult) => {
     setCaptchaQueue((queue) => queue.filter((one) => one.key !== item.key));
     if (result.kind !== 'claimed') return;
@@ -467,14 +465,6 @@ export default function ZcodeGroup({
               <RefreshCw size={16} />
               {eligibilityLabel}
             </Button>
-            <Button
-              aria-pressed={panelOpen}
-              disabled={locked}
-              onClick={() => setPanelOpen((open) => !open)}
-            >
-              <Gift size={16} />
-              活动
-            </Button>
             <div className="inline-flex h-8 items-center gap-2 pl-1">
               <Switch
                 id={autoId}
@@ -490,30 +480,25 @@ export default function ZcodeGroup({
             </div>
           </>
         )}
-        <DropdownMenu
-          label="添加 ZCode 账号"
-          trigger={
-            <Button loading={busy === 'login-start'} disabled={locked}>
-              <UserPlus size={16} />
-              添加账号
-              <ChevronDown size={14} />
-            </Button>
-          }
-          entries={[
-            {
-              key: 'bigmodel',
-              label: '国内版（BigModel）',
-              disabled: locked,
-              onSelect: () => void startLogin('bigmodel'),
-            },
-            {
-              key: 'zai',
-              label: '国际版（z.ai）',
-              disabled: locked,
-              onSelect: () => void startLogin('zai'),
-            },
-          ]}
-        />
+        {/* 两种登录方式直接摆出来：国内 / 国际是两套账号，收进下拉菜单里等于只看得到一个入口 */}
+        <Button
+          aria-label="添加国内版 ZCode 账号（BigModel）"
+          loading={busy === 'login-start'}
+          disabled={locked}
+          onClick={() => void startLogin('bigmodel')}
+        >
+          <UserPlus size={16} />
+          添加国内版
+        </Button>
+        <Button
+          aria-label="添加国际版 ZCode 账号（z.ai）"
+          loading={busy === 'login-start'}
+          disabled={locked}
+          onClick={() => void startLogin('zai')}
+        >
+          <UserPlus size={16} />
+          添加国际版
+        </Button>
         {state?.zcode_running && (
           <Button loading={busy === 'kill'} disabled={locked} onClick={() => void kill()}>
             <Power size={16} />
@@ -572,7 +557,7 @@ export default function ZcodeGroup({
               <label htmlFor={hotId} className="cursor-pointer text-sm font-medium text-fg">
                 热切换
               </label>
-              <p className="mt-0.5 text-xs leading-5 text-muted">
+              <p className="mt-0.5 text-xs text-muted">
                 客户端运行中直接替换登录态、不重启；已打开的会话仍用原账号。
               </p>
             </div>
@@ -590,8 +575,8 @@ export default function ZcodeGroup({
               <label htmlFor={proxyId} className="cursor-pointer text-sm font-medium text-fg">
                 授权登录走代理
               </label>
-              <p className="mt-0.5 text-xs leading-5 text-muted">
-                仅「添加账号」的登录窗口走此代理，其余流量不变。
+              <p className="mt-0.5 text-xs text-muted">
+                仅「添加国内版 / 添加国际版」的登录窗口走此代理，其余流量不变。
               </p>
               <Field
                 label="代理地址"
@@ -628,96 +613,44 @@ export default function ZcodeGroup({
         </div>
       )}
 
-      {panelOpen && claimAllowed && (
-        <section
-          aria-label="可领取的活动"
-          className="view-enter rounded-xl border border-line bg-bg p-3 shadow-card"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-semibold text-fg">可领取的活动</h3>
-            <span className="text-xs text-muted">点「刷新资格」为每个账号激活活动资格并重新查询</span>
-          </div>
-          {entries.every((entry) => entry.legacy) ? (
-            <p className="mt-2 text-xs text-muted">账号库里还没有可用的 ZCode 账号。</p>
-          ) : (
-            <div className="mt-2 flex flex-col gap-2">
-              {/* 下标必须沿用 entries 的位置：逐账号的查询结果是按它排的，旧记录行不画但要占位 */}
-              {entries.map(({ row, legacy }, at) => {
-                if (legacy) return null;
-                const query = planQueries[at];
-                const plans = query?.data ?? [];
-                const record = eligibility[row.iid];
-                return (
-                  <div key={row.iid} className="rounded-lg border border-line bg-card/70 p-2.5">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                      <span className="min-w-0 truncate text-sm font-medium text-fg">
-                        {zcodeDisplayName(row)}
-                      </span>
-                      {query?.isFetching && <span className="text-xs text-muted">查询中…</span>}
-                      {!query?.isFetching && query?.isError && (
-                        <span className="text-xs text-bad-strong">读取失败：{errText(query.error)}</span>
-                      )}
-                      {record?.error && (
-                        <span className="whitespace-pre-wrap text-xs text-bad-strong">
-                          刷新资格失败：{record.error}
-                        </span>
-                      )}
-                      {!record?.error && record && !record.activated && (
-                        <span className="text-xs text-warn">活动资格未激活，查到的结果可能不全</span>
-                      )}
-                      {!query?.isFetching && !query?.isError && query?.isSuccess && plans.length === 0 && (
-                        <span className="text-xs text-muted">没有可领的套餐</span>
-                      )}
-                    </div>
-                    {plans.length > 0 && (
-                      <div className="mt-2 flex flex-col gap-2">
-                        {plans.map((plan) => (
-                          <div key={plan.plan_id} className="flex flex-wrap items-center gap-2">
-                            <div className="min-w-0 flex-1">
-                              <div className="text-sm text-fg">{plan.name || plan.plan_id}</div>
-                              {plan.description && (
-                                <div className="mt-0.5 text-xs text-muted">{plan.description}</div>
-                              )}
-                              {plan.grants.length > 0 && (
-                                <div className="mt-0.5 text-xs text-fg2">{plan.grants.join('；')}</div>
-                              )}
-                            </div>
-                            <Button
-                              size="sm"
-                              variant="soft"
-                              disabled={locked || captchaQueue.length > 0 || !rowClaimAllowed(row.iid)}
-                              onClick={() => openClaim(row, plan)}
-                            >
-                              领取
-                            </Button>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
-      )}
-
       {rows.length === 0 ? (
         <div className="rounded-xl bg-bg shadow-card">
           <StateBlock
             kind="empty"
             title="ZCode 账号库还是空的"
-            detail="点「添加账号」登录一个账号；ZCode 客户端里已经登录的话，点「保存登录」存进来。"
+            detail="登录国内版或国际版账号；ZCode 客户端里已经登录的话，点工具栏的「保存登录」存进来。"
+            action={
+              <>
+                <Button
+                  size="sm"
+                  loading={busy === 'login-start'}
+                  disabled={locked}
+                  onClick={() => void startLogin('bigmodel')}
+                >
+                  添加国内版
+                </Button>
+                <Button
+                  size="sm"
+                  loading={busy === 'login-start'}
+                  disabled={locked}
+                  onClick={() => void startLogin('zai')}
+                >
+                  添加国际版
+                </Button>
+              </>
+            }
           />
         </div>
       ) : (
-        <div className="flex min-w-0 flex-col gap-3">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
           {entries.map(({ row }, at) => (
             <ZcodeCard
               key={row.iid}
               row={row}
               state={state ?? null}
-              claimPlans={plansOf(at)}
+              claimPlans={claimAllowed && rowClaimAllowed(row.iid) ? plansOf(at) : []}
+              onClaim={onClaim}
+              claimBusy={captchaQueue.length > 0}
               busyKey={busy}
               onRefreshQuota={refreshQuota}
               onRename={rename}

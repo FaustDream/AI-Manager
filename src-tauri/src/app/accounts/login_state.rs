@@ -58,7 +58,7 @@ pub fn compute(
     if !has_secret {
         return state(
             LoginStateKind::NotSaved,
-            "未保存凭据".into(),
+            format!("未保存{}", shape.noun),
             format!(
                 "本机账号库里没有这个账号的{}：不能一键切换，也不参与自动签到。{}",
                 shape.label, shape.note
@@ -72,8 +72,8 @@ pub fn compute(
             LoginStateKind::Failed,
             "登录可能失效".into(),
             format!(
-                "最近一次查询失败（{kind}），凭据可能已失效；到期时间仅供参考。{}",
-                shape.note
+                "最近一次查询失败（{kind}），{}可能已失效；到期时间仅供参考。{}",
+                shape.noun, shape.note
             ),
         );
     }
@@ -85,8 +85,8 @@ pub fn compute(
                 LoginStateKind::Expired,
                 format!("{when} 已过期"),
                 format!(
-                    "登录凭据已于 {when} 过期，需要在客户端重新登录一次，下次启动自动扫描会补存。{}",
-                    shape.note
+                    "{}已于 {when} 过期，需要在客户端重新登录一次，下次启动自动扫描会补存。{}",
+                    shape.noun, shape.note
                 ),
             );
         }
@@ -94,21 +94,32 @@ pub fn compute(
             return state(
                 LoginStateKind::ExpiringSoon,
                 format!("{when} 到期"),
-                format!("登录凭据 3 天内到期（{when}），建议尽快在客户端续一次。{}", shape.note),
+                format!(
+                    "{} 3 天内到期（{when}），建议尽快在客户端续一次。{}",
+                    shape.noun, shape.note
+                ),
             );
         }
         if current {
             return state(
                 LoginStateKind::Current,
                 "当前登录".into(),
-                format!("这就是客户端现在登录的账号，凭据有效至 {when}。{}", shape.note),
+                format!(
+                    "这就是客户端现在登录的账号，{}有效至 {when}。{}",
+                    shape.noun, shape.note
+                ),
             );
         }
         return state(
             LoginStateKind::Saved,
-            if can_switch { "可切换" } else { "凭据已保存" }.into(),
+            if can_switch {
+                "可切换".into()
+            } else {
+                format!("{}已保存", shape.noun)
+            },
             format!(
-                "凭据有效至 {when}（不是积分到期）。{}",
+                "{}有效至 {when}（不是积分到期）。{}",
+                shape.noun,
                 if can_switch {
                     "可一键切换到客户端。"
                 } else {
@@ -129,16 +140,15 @@ pub fn compute(
     state(
         LoginStateKind::UnknownExpiry,
         if shape.expiry_known {
-            "有效期未知"
+            "有效期未知".into()
         } else if can_switch {
-            "可切换"
+            "可切换".into()
         } else {
-            "凭据已保存"
-        }
-        .into(),
+            format!("{}已保存", shape.noun)
+        },
         format!(
-            "凭据已加密存在本机，但平台不提供到期时间。{}",
-            shape.note
+            "{}已加密存在本机，但平台不提供到期时间。{}",
+            shape.noun, shape.note
         ),
     )
 }
@@ -190,6 +200,7 @@ mod tests {
         CredentialShape {
             kind,
             label: "测试形态".into(),
+            noun: "测试凭据".into(),
             multi_account: false,
             switchable,
             expiry_known,
@@ -203,6 +214,35 @@ mod tests {
         let got = compute(&s, false, Some(NOW + 30 * DAY), Some("auth_expired"), true, true, NOW);
         assert_eq!(got.kind, LoginStateKind::NotSaved);
         assert!(!got.switchable, "没凭据不可能切换");
+    }
+
+    /// 登录态文案按各平台的实际形态说，不再一律叫「凭据」。
+    #[test]
+    fn login_text_uses_the_shape_noun() {
+        let cases = [
+            (CredentialKind::ProfilePack, "登录档案"),
+            (CredentialKind::ClientToken, "客户端令牌"),
+            (CredentialKind::DeviceBound, "登录态"),
+            (CredentialKind::PastedCookie, "Cookie"),
+            (CredentialKind::RefreshCookie, "登录令牌"),
+        ];
+        for (kind, noun) in cases {
+            // 把该平台的名词注入形态：验证的是文案取自 noun，而不是写死的「凭据」
+            let mut s = shape(kind, false, true);
+            s.noun = noun.into();
+            let missing = compute(&s, false, None, None, false, false, NOW);
+            assert_eq!(missing.label, format!("未保存{noun}"));
+
+            let saved = compute(&s, true, Some(NOW + 30 * DAY), None, false, false, NOW);
+            assert_eq!(saved.label, format!("{noun}已保存"));
+            assert!(saved.detail.contains(&format!("{noun}有效至")));
+
+            let expired = compute(&s, true, Some(NOW - DAY), None, false, false, NOW);
+            assert!(expired.detail.contains(&format!("{noun}已于")));
+
+            let failed = compute(&s, true, None, Some("auth_expired"), false, false, NOW);
+            assert!(failed.detail.contains(&format!("{noun}可能已失效")));
+        }
     }
 
     #[test]

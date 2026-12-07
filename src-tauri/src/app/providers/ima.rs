@@ -353,6 +353,7 @@ impl Provider for ImaProvider {
         CredentialShape {
             kind: CredentialKind::RefreshCookie,
             label: "Refresh Token".into(),
+            noun: "登录令牌".into(),
             multi_account: false,
             switchable: false,
             // 只存 refresh token；2 小时的 access token 每次请求重换，没有可显示的到期日

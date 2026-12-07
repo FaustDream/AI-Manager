@@ -79,9 +79,9 @@ export function useGroupDrag(
     const ghost = document.createElement('div');
     ghost.textContent = label;
     ghost.style.cssText =
-      'position:fixed;z-index:61;pointer-events:none;padding:4px 12px;border-radius:6px;' +
+      'position:fixed;z-index:61;pointer-events:none;padding:4px 12px;border-radius:var(--radius-sm);' +
       'background:var(--color-card);border:1px solid var(--color-line-strong);' +
-      'font:600 12px var(--font-sans);color:var(--color-fg);box-shadow:0 4px 12px rgb(0 0 0 / 0.18)';
+      'font:600 12px var(--font-sans);color:var(--color-fg);box-shadow:var(--shadow-card-hover)';
     const move = (e: PointerEvent) => {
       ghost.style.transform = `translate(${e.clientX + 12}px, ${e.clientY + 8}px)`;
     };

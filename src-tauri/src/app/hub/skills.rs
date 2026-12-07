@@ -1,4 +1,4 @@
-//! 技能库：`data/skills/<名字>/` 里放一份，部署就是复制到各平台目录。
+//! 技能库：`data/skills/<名字>/` 里放一份，部署就是给各平台目录接一条指向它的链接。
 //!
 //! 归属判定只有一条：**库里有同名技能 = 这是我们部署的**。
 //! 平台目录里有、库里没有的，一律当用户自己加的，不覆盖、不删除。
@@ -17,7 +17,10 @@ const MAX_FILES: usize = 2000;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SkillInfo {
+    /// SKILL.md 里声明的名字，界面显示用；可能与目录名不同。
     pub name: String,
+    /// 分发库里的真实目录名，所有读写路径都用它。
+    pub folder: String,
     pub description: String,
     pub files: usize,
     pub size: i64,
@@ -143,6 +146,156 @@ fn declared_name(folder: &Path) -> String {
     }
 }
 
+/// 只读 frontmatter 的 name，不回退目录名：用来把声明名反查回目录。
+fn declared_only(folder: &Path) -> String {
+    let text = std::fs::read_to_string(folder.join("SKILL.md")).unwrap_or_default();
+    frontmatter(&text).0
+}
+
+/// 命令参数既可能是目录名，也可能是 SKILL.md 的声明名；统一解析成目录名。
+/// 声明名里可能有 Windows 不能当目录名的字符（如 `stitch::xxx`），
+/// 所以落盘路径永远用目录名，绝不用声明名。
+fn resolve_folder(hub: &Hub, name: &str) -> String {
+    let direct = library(hub).join(name);
+    if check_name(name).is_ok() && direct.is_dir() {
+        return name.to_string();
+    }
+    let Ok(entries) = std::fs::read_dir(library(hub)) else {
+        return name.to_string();
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() || entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        if declared_only(&path) == name {
+            return entry.file_name().to_string_lossy().to_string();
+        }
+    }
+    name.to_string()
+}
+
+/// 链接旁的标记文件。所有权口径参考 yetone/magpie (MIT) 的 Library：
+/// 写入方留下自己的标记与写入时指纹，之后只回收/替换自己写过的内容。
+/// 平台目录里只认带标记的条目，既有副本迁移时凭它区分「我们的链接」和用户的目录。
+fn link_marker(dest: &Path) -> PathBuf {
+    let name = dest.file_name().unwrap_or_default().to_string_lossy();
+    dest.with_file_name(format!("{name}.ai-manager-link"))
+}
+
+/// 标记只记来源和写入时的元数据指纹：查询阶段绝不读技能正文。
+fn marker_text(source: &Path) -> String {
+    format!("source={}\nhash={}\n", source.display(), fingerprint(source))
+}
+
+fn link_source(dest: &Path) -> Option<PathBuf> {
+    if let Ok(text) = std::fs::read_to_string(link_marker(dest)) {
+        for line in text.lines() {
+            if let Some(value) = line.strip_prefix("source=") {
+                let value = value.trim();
+                if !value.is_empty() {
+                    return Some(PathBuf::from(value));
+                }
+            }
+        }
+    }
+    std::fs::read_link(dest).ok()
+}
+
+fn is_our_link(dest: &Path, source: &Path) -> bool {
+    std::fs::symlink_metadata(dest).is_ok()
+        && link_source(dest).map(|p| p == source).unwrap_or(false)
+}
+
+/// 链接、目录联接都算链接；删的时候绝不能顺着它递归进库目录。
+fn is_linkish(dest: &Path) -> bool {
+    if link_marker(dest).exists() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        return std::fs::symlink_metadata(dest)
+            .map(|m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+            .unwrap_or(false);
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::symlink_metadata(dest)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+    }
+}
+
+fn create_dir_link(source: &Path, dest: &Path) -> Result<()> {
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| AppError::new(ErrorKind::Io, format!("建平台技能目录失败：{e}")))?;
+    }
+    #[cfg(windows)]
+    {
+        if std::os::windows::fs::symlink_dir(source, dest).is_ok() {
+            return Ok(());
+        }
+        // 没开开发者模式时符号链接建不了：junction 不需要管理员权限。
+        use std::os::windows::process::CommandExt;
+        let mut cmd = std::process::Command::new("cmd");
+        cmd.args(["/d", "/c", "mklink", "/J"])
+            .arg(format!("\"{}\"", dest.display()))
+            .arg(format!("\"{}\"", source.display()))
+            .creation_flags(0x0800_0000);
+        let out = cmd
+            .output()
+            .map_err(|e| AppError::new(ErrorKind::Io, format!("建立目录联接失败：{e}")))?;
+        if !out.status.success() {
+            return Err(AppError::new(
+                ErrorKind::Io,
+                format!("建立目录联接失败：{}", String::from_utf8_lossy(&out.stderr).trim()),
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        std::os::unix::fs::symlink(source, dest)
+            .map_err(|e| AppError::new(ErrorKind::Io, format!("建立技能链接失败：{e}")))
+    }
+}
+
+fn remove_link_entry(dest: &Path) -> Result<()> {
+    #[cfg(windows)]
+    {
+        if std::fs::remove_dir(dest).is_ok() {
+            return Ok(());
+        }
+        std::fs::remove_file(dest)
+            .map_err(|e| AppError::new(ErrorKind::Io, format!("删除技能链接失败：{e}")))
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::remove_file(dest)
+            .map_err(|e| AppError::new(ErrorKind::Io, format!("删除技能链接失败：{e}")))
+    }
+}
+
+/// 平台上的一份旧副本或旧链接先备份进回收站再挪走，绝不无退路地删。
+fn retire_entry(hub: &Hub, dest: &Path, tag: &str) -> Result<String> {
+    let name = dest
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let saved = trash_path(hub, tag, &name);
+    copy_tree(dest, &saved)?;
+    if is_linkish(dest) {
+        remove_link_entry(dest)?;
+        let _ = std::fs::remove_file(link_marker(dest));
+    } else {
+        crate::app::fsx::remove_path(dest)?;
+    }
+    Ok(format!("已移到回收站：{}", saved.display()))
+}
+
 /// 扫库：只认目录，且必须有 SKILL.md。
 pub fn scan(hub: &Hub) -> Vec<SkillInfo> {
     let root = library(hub);
@@ -160,7 +313,7 @@ pub fn scan(hub: &Hub) -> Vec<SkillInfo> {
 }
 
 pub fn find(hub: &Hub, name: &str) -> Option<SkillInfo> {
-    let path = library(hub).join(name);
+    let path = library(hub).join(resolve_folder(hub, name));
     path.is_dir().then(|| read_skill(&path))
 }
 
@@ -193,7 +346,8 @@ pub fn installed(hub: &Hub, key: TargetKey) -> Vec<InstalledSkill> {
         };
         match find(hub, &name) {
             Some(skill) => {
-                let state = if digest_dir_cached(&path) == skill.digest {
+                // 链接本身就是同步证据：不再为了判断状态去读整份技能内容。
+                let state = if is_our_link(&path, &library(hub).join(&skill.folder)) {
                     "synced"
                 } else {
                     "stale"
@@ -233,7 +387,8 @@ pub fn read_skill(folder: &Path) -> SkillInfo {
     let entry = folder.join("SKILL.md");
     if !entry.is_file() {
         return SkillInfo {
-            name,
+            name: name.clone(),
+            folder: name,
             description: String::new(),
             files: 0,
             size: 0,
@@ -249,14 +404,16 @@ pub fn read_skill(folder: &Path) -> SkillInfo {
     let (files, size) = walk_stats(folder);
     SkillInfo {
         name: if meta_name.is_empty() {
-            name
+            name.clone()
         } else {
             meta_name
         },
+        folder: name,
         description,
         files,
         size,
-        digest: digest_dir(folder),
+        // 查询阶段不读技能正文：同步状态由链接所有权判定，真要摘要时显式调用 digest_dir。
+        digest: String::new(),
         updated_at,
         valid: true,
         reason: String::new(),
@@ -391,34 +548,10 @@ pub fn digest_dir(folder: &Path) -> String {
     format!("{:x}", hasher.finalize())
 }
 
-/// 目录摘要的进程内缓存：轻量指纹没变就直接复用上次的 SHA-256。
-/// 快照每次刷新对全部技能 × 平台各算一遍，全量读文件内容太贵；
-/// 指纹含 mtime，内容一变指纹就变，不会拿旧摘要冒充新状态。
-fn digest_dir_cached(folder: &Path) -> String {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (u64, String)>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-
-    let fp = fingerprint(folder);
-    if let Ok(guard) = cache.lock() {
-        if let Some((seen, digest)) = guard.get(folder) {
-            if *seen == fp {
-                return digest.clone();
-            }
-        }
-    }
-    let digest = digest_dir(folder);
-    if let Ok(mut guard) = cache.lock() {
-        guard.insert(folder.to_path_buf(), (fp, digest.clone()));
-    }
-    digest
-}
-
 /// 廉价指纹：不读文件内容，只哈希「相对路径 + 大小 + mtime」。
 ///
-/// 同时给「目录摘要缓存」和「实时变更签名」用：前者判断副本是否落后，
-/// 后者判断文件有没有被改过，两者要的口径一致。
+/// 写入标记记录当时的指纹，实时变更签名也用它判断文件有没有被改过；
+/// 查询状态时不读正文，只有显式求摘要才走 `digest_dir`。
 pub(crate) fn fingerprint(folder: &Path) -> u64 {
     fingerprint_with(folder, false)
 }
@@ -479,24 +612,27 @@ fn fingerprint_with(folder: &Path, skip_git: bool) -> u64 {
 }
 
 /// 每个平台的状态：`synced` / `stale` / `missing`。
+/// 链接指回库就是 synced；还留着旧副本或指错地方算 stale；目录不存在才算 missing。
 pub fn states(hub: &Hub, skill: &SkillInfo) -> Vec<(TargetKey, &'static str)> {
+    let source = library(hub).join(&skill.folder);
     targets::TARGETS
         .iter()
         .map(|target| {
-            let dest = hub.skill_dir(target.key).join(&skill.name);
-            if !dest.exists() {
-                (target.key, "missing")
-            } else if digest_dir_cached(&dest) == skill.digest {
+            let dest = hub.skill_dir(target.key).join(&skill.folder);
+            if is_our_link(&dest, &source) {
                 (target.key, "synced")
-            } else {
+            } else if dest.exists() || std::fs::symlink_metadata(&dest).is_ok() {
                 (target.key, "stale")
+            } else {
+                (target.key, "missing")
             }
         })
         .collect()
 }
 
-/// 部署到指定平台。内容一样的平台直接跳过，内容不同的报冲突（除非 overwrite）。
-pub fn deploy(hub: &Hub, name: &str, keys: &[TargetKey], overwrite: bool) -> Result<DeployReport> {
+/// 部署到指定平台：平台目录里只留一条指向技能库的链接，不再复制整份技能。
+/// 非本工具链接的目录先备份进回收站再挪走，不保留同名目录的冲突分支。
+pub fn deploy(hub: &Hub, name: &str, keys: &[TargetKey]) -> Result<DeployReport> {
     let skill = find(hub, name)
         .ok_or_else(|| AppError::new(ErrorKind::Invalid, format!("库里没有技能 {name}")))?;
     if !skill.valid {
@@ -505,65 +641,40 @@ pub fn deploy(hub: &Hub, name: &str, keys: &[TargetKey], overwrite: bool) -> Res
             format!("技能 {name} 无效：{}", skill.reason),
         ));
     }
-    let digest = if skill.digest.is_empty() {
-        digest_dir(&library(hub).join(name))
-    } else {
-        skill.digest
-    };
-    let source = library(hub).join(name);
+    let folder = skill.folder;
+    let source = library(hub).join(&folder);
     let mut report = DeployReport::default();
 
     for key in keys {
-        let dest = hub.skill_dir(*key).join(name);
-        if dest.exists() {
-            let same = digest_dir_cached(&dest) == digest;
-            if same {
-                report.push(true, targets::key_name(*key), "已是最新", &dest, false);
-                continue;
-            }
-            if !overwrite {
-                report.push(
-                    false,
-                    targets::key_name(*key),
-                    "平台已有同名技能，未覆盖",
-                    &dest,
-                    true,
-                );
-                continue;
-            }
-            // 覆盖前先把旧副本备份进回收站（与 remove 同口径）：万一库里那份不对、
-            // 或用户手改过平台副本，直接删掉就再无退路。备份失败就不覆盖——
-            // 绝在没有退路的情况下删用户的东西。
-            let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%.3f").to_string();
-            let saved = crate::app::paths::data_dir()
-                .join("trash")
-                .join(format!("platform-skills-{}", targets::key_name(*key)))
-                .join(&stamp)
-                .join(name);
-            if copy_tree(&dest, &saved).is_err() {
-                report.push(
-                    false,
-                    targets::key_name(*key),
-                    "旧副本备份到回收站失败，未覆盖",
-                    &dest,
-                    false,
-                );
-                continue;
-            }
-            // 备份成功后再挪走旧副本：直接被占用时删不掉，复制会写一半
-            if crate::app::fsx::remove_path(&dest).is_err() {
-                report.push(
-                    false,
-                    targets::key_name(*key),
-                    "旧副本删不掉（客户端可能在用）",
-                    &dest,
-                    false,
-                );
-                continue;
+        let dest = hub.skill_dir(*key).join(&folder);
+        if is_our_link(&dest, &source) {
+            report.push(true, targets::key_name(*key), "已是最新", &dest, false);
+            continue;
+        }
+        let mut migrated = String::new();
+        if std::fs::symlink_metadata(&dest).is_ok() {
+            let tag = format!("platform-skills-{}", targets::key_name(*key));
+            match retire_entry(hub, &dest, &tag) {
+                Ok(msg) => migrated = format!("{msg}；"),
+                Err(e) => {
+                    report.push(false, targets::key_name(*key), e.message, &dest, false);
+                    continue;
+                }
             }
         }
-        match copy_tree(&source, &dest) {
-            Ok(()) => report.push(true, targets::key_name(*key), "已同步", &dest, false),
+        match create_dir_link(&source, &dest).and_then(|()| {
+            std::fs::write(link_marker(&dest), marker_text(&source)).map_err(|e| {
+                let _ = remove_link_entry(&dest);
+                AppError::new(ErrorKind::Io, format!("记录技能链接失败：{e}"))
+            })
+        }) {
+            Ok(()) => report.push(
+                true,
+                targets::key_name(*key),
+                format!("{migrated}已同步（链接）"),
+                &dest,
+                false,
+            ),
             Err(e) => report.push(false, targets::key_name(*key), e.message, &dest, false),
         }
     }
@@ -582,7 +693,7 @@ pub fn sync_all(hub: &Hub) -> DeployReport {
             if state != "stale" {
                 continue;
             }
-            let one = deploy(hub, &skill.name, &[key], true).unwrap_or_default();
+            let one = deploy(hub, &skill.folder, &[key]).unwrap_or_default();
             report.steps.extend(one.steps);
         }
     }
@@ -591,10 +702,11 @@ pub fn sync_all(hub: &Hub) -> DeployReport {
 
 /// 从平台移除。只动库里有同名技能的副本（= 我们部署的）。
 pub fn remove(hub: &Hub, name: &str, keys: &[TargetKey]) -> DeployReport {
-    let ours = library(hub).join(name).is_dir();
+    let folder = resolve_folder(hub, name);
+    let ours = library(hub).join(&folder).is_dir();
     let mut report = DeployReport::default();
     for key in keys {
-        let dest = hub.skill_dir(*key).join(name);
+        let dest = hub.skill_dir(*key).join(&folder);
         if !ours {
             report.push(
                 false,
@@ -605,48 +717,14 @@ pub fn remove(hub: &Hub, name: &str, keys: &[TargetKey]) -> DeployReport {
             );
             continue;
         }
-        if !dest.exists() {
+        if std::fs::symlink_metadata(&dest).is_err() {
             report.push(true, targets::key_name(*key), "本来就没有", &dest, false);
             continue;
         }
-        // 先进回收站再删：跨盘符不能 rename，用「复制 + 删除」，
-        // 复制失败就直接放弃，绝不在半路上把平台上的副本删掉
-        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%.3f").to_string();
-        let saved = crate::app::paths::data_dir()
-            .join("trash")
-            .join(format!("platform-skills-{}", targets::key_name(*key)))
-            .join(&stamp)
-            .join(name);
-        match copy_tree(&dest, &saved) {
-            Ok(()) => match crate::app::fsx::remove_path(&dest) {
-                Ok(()) => report.push(
-                    true,
-                    targets::key_name(*key),
-                    format!("已移到回收站：{}", saved.display()),
-                    &dest,
-                    false,
-                ),
-                // 回收站副本已在，但平台上的副本没删掉：必须如实报失败，
-                // 否则用户以为删干净了，下次同步又会把它部署回去
-                Err(e) => report.push(
-                    false,
-                    targets::key_name(*key),
-                    format!(
-                        "平台目录删除失败（副本已存回收站 {}）：{}",
-                        saved.display(),
-                        e.message
-                    ),
-                    &dest,
-                    false,
-                ),
-            },
-            Err(e) => report.push(
-                false,
-                targets::key_name(*key),
-                format!("备份到回收站失败：{}", e.message),
-                &dest,
-                false,
-            ),
+        let tag = format!("platform-skills-{}", targets::key_name(*key));
+        match retire_entry(hub, &dest, &tag) {
+            Ok(msg) => report.push(true, targets::key_name(*key), msg, &dest, false),
+            Err(e) => report.push(false, targets::key_name(*key), e.message, &dest, false),
         }
     }
     report
@@ -658,12 +736,34 @@ pub fn remove(hub: &Hub, name: &str, keys: &[TargetKey]) -> DeployReport {
 /// 副本也在删除范围内。每一份（含库里那份）都先复制进回收站再删：备份失败就
 /// 跳过那一处，绝不在没有退路的情况下删用户的东西。
 pub fn delete(hub: &Hub, name: &str) -> Result<DeployReport> {
-    check_name(name)?;
+    let folder = resolve_folder(hub, name);
+    check_name(&folder)?;
     let mut report = DeployReport::default();
+    let source = library(hub).join(&folder);
 
-    let source = library(hub).join(name);
+    // 平台先走：链接指向库，库一删就成悬空链接，再也备份不到内容。
+    for target in targets::TARGETS {
+        let key = targets::key_name(target.key);
+        let dest = hub.skill_dir(target.key).join(&folder);
+        if link_marker(&dest).exists() && std::fs::symlink_metadata(&dest).is_err() {
+            let _ = std::fs::remove_file(link_marker(&dest));
+            report.push(true, key, "已清理悬空链接", &dest, false);
+            continue;
+        }
+        // 只删真正的技能目录：同名但不是技能的文件夹不能顺手带走
+        if !dest.is_dir() || !dest.join("SKILL.md").is_file() {
+            report.push(true, key, "本来就没有", &dest, false);
+            continue;
+        }
+        let tag = format!("platform-skills-{key}");
+        match retire_entry(hub, &dest, &tag) {
+            Ok(msg) => report.push(true, key, msg, &dest, false),
+            Err(e) => report.push(false, key, e.message, &dest, false),
+        }
+    }
+
     if source.is_dir() {
-        let saved = trash_path(hub, "library", name);
+        let saved = trash_path(hub, "library", &folder);
         match copy_tree(&source, &saved) {
             Ok(()) => match crate::app::fsx::remove_path(&source) {
                 Ok(()) => report.push(
@@ -693,47 +793,34 @@ pub fn delete(hub: &Hub, name: &str) -> Result<DeployReport> {
         report.push(true, "分发库", "库里没有", &source, false);
     }
 
-    for target in targets::TARGETS {
-        let key = targets::key_name(target.key);
-        let dest = hub.skill_dir(target.key).join(name);
-        // 只删真正的技能目录：同名但不是技能的文件夹不能顺手带走
-        if !dest.is_dir() || !dest.join("SKILL.md").is_file() {
-            report.push(true, key, "本来就没有", &dest, false);
-            continue;
-        }
-        let saved = trash_path(hub, &format!("platform-skills-{key}"), name);
-        match copy_tree(&dest, &saved) {
-            Ok(()) => match crate::app::fsx::remove_path(&dest) {
-                Ok(()) => report.push(
-                    true,
-                    key,
-                    format!("已移到回收站：{}", saved.display()),
-                    &dest,
-                    false,
-                ),
-                Err(e) => report.push(
-                    false,
-                    key,
-                    format!("平台副本删除失败（备份在 {}）：{}", saved.display(), e.message),
-                    &dest,
-                    false,
-                ),
-            },
-            Err(e) => report.push(
-                false,
-                key,
-                format!("备份到回收站失败，未删除：{}", e.message),
-                &dest,
-                false,
-            ),
-        }
-    }
-
     // 库副本没删掉时留住出身记录，免得技能还在库里却变成了「个人技能」
     if !source.exists() {
-        remove_origin(hub, name);
+        remove_origin(hub, &folder);
     }
     Ok(report)
+}
+
+/// 批量统一删除：每个技能都走 `delete` 的备份与清理口径，单个失败不影响其他技能。
+/// 步骤的 target 带上技能名，合并后的报告还能看出哪条属于哪个技能。
+pub fn delete_many(hub: &Hub, names: &[String]) -> DeployReport {
+    let mut report = DeployReport::default();
+    for name in names {
+        match delete(hub, name) {
+            Ok(one) => {
+                for step in one.steps {
+                    report.push(
+                        step.ok,
+                        &format!("{name}·{}", step.target),
+                        step.message,
+                        Path::new(&step.path),
+                        step.conflict,
+                    );
+                }
+            }
+            Err(e) => report.push(false, name, e.message, &library(hub).join(name), false),
+        }
+    }
+    report
 }
 
 /// 回收站里一次删除的落点：`data/trash/<tag>/<批次>/<技能名>`。
@@ -947,9 +1034,45 @@ mod tests {
         assert!(ok.valid);
         assert_eq!(ok.description, "测试用");
         assert!(ok.files >= 1);
-        assert!(!ok.digest.is_empty());
+        // 查询阶段不读正文算摘要；只有显式求摘要时才付这份代价。
+        assert!(ok.digest.is_empty());
+        assert!(!digest_dir(&library(&hub).join("pdf-reader")).is_empty());
         let broken = list.iter().find(|s| !s.valid).unwrap();
         assert!(broken.reason.contains("SKILL.md"));
+    }
+
+    /// frontmatter 声明的名字可能和目录名不同（ stitch::xxx 在 Windows 还不能当目录名），
+    /// 界面传声明名时，部署/状态判定仍要落到真实目录。
+    #[test]
+    fn declared_name_resolves_to_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = hub(dir.path());
+        let folder = library(&hub).join("code-to-design");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("SKILL.md"),
+            "---\nname: stitch::code-to-design\ndescription: 测试用\n---\n\n正文\n",
+        )
+        .unwrap();
+
+        let info = scan(&hub).pop().unwrap();
+        assert_eq!(info.name, "stitch::code-to-design");
+        assert_eq!(info.folder, "code-to-design");
+
+        let report = deploy(&hub, "stitch::code-to-design", &[TargetKey::QoderCn]).unwrap();
+        assert_eq!(report.done(), 1);
+        assert!(hub
+            .skill_dir(TargetKey::QoderCn)
+            .join("code-to-design")
+            .join("SKILL.md")
+            .is_file());
+        assert_eq!(
+            states(&hub, &info)
+                .into_iter()
+                .find(|(key, _)| *key == TargetKey::QoderCn)
+                .map(|(_, state)| state),
+            Some("synced")
+        );
     }
 
     /// 官方技能的 description 常是 YAML 块标量，按单行读只会得到一个 `|`。
@@ -962,63 +1085,71 @@ mod tests {
     }
 
     #[test]
-    fn deploy_then_conflict_then_overwrite() {
+    fn deploy_links_once_and_shares_library_edits() {
         let dir = tempfile::tempdir().unwrap();
         let hub = hub(dir.path());
         seed_skill(&hub, "pdf-reader", "v1");
 
-        let first = deploy(&hub, "pdf-reader", &[TargetKey::QoderCn], false).unwrap();
+        let first = deploy(&hub, "pdf-reader", &[TargetKey::QoderCn]).unwrap();
         assert_eq!(first.done(), 1);
         let dest = hub.skill_dir(TargetKey::QoderCn).join("pdf-reader");
         assert!(dest.join("SKILL.md").is_file());
+        assert!(link_marker(&dest).is_file());
+        let mark = std::fs::read_to_string(link_marker(&dest)).unwrap();
+        assert!(mark.contains("source="), "{mark}");
+        assert!(mark.contains("hash="), "{mark}");
 
-        // 已是最新：重复部署不复制，也不报冲突
-        let again = deploy(&hub, "pdf-reader", &[TargetKey::QoderCn], false).unwrap();
+        // 已是最新：重复部署不重建链接，也不报冲突
+        let again = deploy(&hub, "pdf-reader", &[TargetKey::QoderCn]).unwrap();
         assert_eq!(again.done(), 1);
         assert!(again.conflicts().is_empty());
         assert!(again.steps[0].message.contains("已是最新"));
 
-        // 平台侧被改过 → 不覆盖，报冲突，内容保持原样
-        std::fs::write(dest.join("SKILL.md"), "外面改的").unwrap();
-        let conflict = deploy(&hub, "pdf-reader", &[TargetKey::QoderCn], false).unwrap();
-        assert_eq!(conflict.done(), 0);
-        assert_eq!(conflict.conflicts(), vec!["qoder_cn"]);
-        assert_eq!(
-            std::fs::read_to_string(dest.join("SKILL.md")).unwrap(),
-            "外面改的"
-        );
-
-        // 用户确认后覆盖
-        let forced = deploy(&hub, "pdf-reader", &[TargetKey::QoderCn], true).unwrap();
-        assert_eq!(forced.done(), 1);
+        // 平台侧读到的就是库那份：库一改，所有已部署平台立刻看到，不再有副本冲突
+        std::fs::write(
+            library(&hub).join("pdf-reader").join("SKILL.md"),
+            "---\nname: pdf-reader\ndescription: 测试用\n---\n\nv2\n",
+        )
+        .unwrap();
         assert!(std::fs::read_to_string(dest.join("SKILL.md"))
             .unwrap()
-            .contains("v1"));
+            .contains("v2"));
+        let info = scan(&hub).pop().unwrap();
+        assert_eq!(
+            states(&hub, &info)
+                .into_iter()
+                .find(|(key, _)| *key == TargetKey::QoderCn)
+                .map(|(_, state)| state),
+            Some("synced")
+        );
     }
 
-    /// 覆盖部署必须先把平台上的旧副本备份进回收站：用户手改的版本不能无退路地被盖掉。
+    /// 存量副本迁移必须先备份进回收站，再把平台目录换成链接。
     #[test]
-    fn overwrite_deploy_backs_up_old_copy_to_trash() {
+    fn deploy_migrates_old_copy_to_link_with_backup() {
         let dir = tempfile::tempdir().unwrap();
-        // 回收站落在全局 data_dir：测试注入到临时目录，绝不碰真实数据（红线 2）
-        crate::app::paths::set_data_dir_for_test(dir.path());
         let hub = hub(dir.path());
         seed_skill(&hub, "pdf-reader", "v1");
-        deploy(&hub, "pdf-reader", &[TargetKey::QoderCn], false).unwrap();
+        deploy(&hub, "pdf-reader", &[TargetKey::QoderCn]).unwrap();
 
-        // 用户在平台侧手改这份副本
+        // 模拟升级前的存量副本：拿掉链接，放一份真实目录
         let dest = hub.skill_dir(TargetKey::QoderCn).join("pdf-reader");
+        remove_link_entry(&dest).unwrap();
+        let _ = std::fs::remove_file(link_marker(&dest));
+        std::fs::create_dir_all(&dest).unwrap();
         std::fs::write(dest.join("SKILL.md"), "用户手改的内容").unwrap();
 
-        // 强制覆盖：平台副本被刷回库版本
-        let forced = deploy(&hub, "pdf-reader", &[TargetKey::QoderCn], true).unwrap();
+        // 强制迁移：旧副本进回收站，平台目录换成指向库的链接
+        let forced = deploy(&hub, "pdf-reader", &[TargetKey::QoderCn]).unwrap();
         assert_eq!(forced.done(), 1);
+        assert!(link_marker(&dest).is_file());
         assert!(std::fs::read_to_string(dest.join("SKILL.md"))
             .unwrap()
             .contains("v1"));
 
         // 用户手改的旧副本原样躺在回收站里，可捞回
-        let trash = crate::app::paths::data_dir()
+        let trash = hub
+            .data_dir()
             .join("trash")
             .join("platform-skills-qoder_cn");
         let batches: Vec<_> = std::fs::read_dir(&trash)
@@ -1042,7 +1173,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let hub = hub(dir.path());
         seed_skill(&hub, "pdf-reader", "v1");
-        deploy(&hub, "pdf-reader", &[TargetKey::WorkBuddy], false).unwrap();
+        deploy(&hub, "pdf-reader", &[TargetKey::WorkBuddy]).unwrap();
 
         let report = remove(&hub, "pdf-reader", &[TargetKey::WorkBuddy]);
         assert_eq!(report.done(), 1);
@@ -1050,6 +1181,11 @@ mod tests {
             .skill_dir(TargetKey::WorkBuddy)
             .join("pdf-reader")
             .exists());
+        assert!(
+            library(&hub).join("pdf-reader").join("SKILL.md").is_file(),
+            "移除平台链接不能顺手删掉库里的真源"
+        );
+        assert!(!link_marker(&hub.skill_dir(TargetKey::WorkBuddy).join("pdf-reader")).exists());
 
         // 库里没有的技能：一个字节都不动
         let foreign = hub.skill_dir(TargetKey::TraeCn).join("别人的技能");
@@ -1060,27 +1196,25 @@ mod tests {
     }
 
     #[test]
-    fn sync_all_refreshes_stale_but_never_deploys_missing() {
+    fn sync_all_migrates_stale_copy_but_never_deploys_missing() {
         let dir = tempfile::tempdir().unwrap();
         let hub = hub(dir.path());
         seed_skill(&hub, "pdf-reader", "v1");
-        deploy(&hub, "pdf-reader", &[TargetKey::QoderCn], false).unwrap();
+        deploy(&hub, "pdf-reader", &[TargetKey::QoderCn]).unwrap();
 
-        // 库更新 → 自动同步把已部署的平台副本刷成库版本
-        std::fs::write(
-            library(&hub).join("pdf-reader").join("SKILL.md"),
-            "---\nname: pdf-reader\ndescription: 测试用\n---\n\nv2\n",
-        )
-        .unwrap();
+        // 把链接换成内容不同的旧副本，制造 stale
+        let dest = hub.skill_dir(TargetKey::QoderCn).join("pdf-reader");
+        remove_link_entry(&dest).unwrap();
+        let _ = std::fs::remove_file(link_marker(&dest));
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(dest.join("SKILL.md"), "迁移前的内容").unwrap();
+
         let report = sync_all(&hub);
-        assert_eq!(report.done(), 1, "只刷新已部署的那一个平台");
-        assert!(std::fs::read_to_string(
-            hub.skill_dir(TargetKey::QoderCn)
-                .join("pdf-reader")
-                .join("SKILL.md")
-        )
-        .unwrap()
-        .contains("v2"));
+        assert_eq!(report.done(), 1, "只迁移已部署的那一个平台");
+        assert!(link_marker(&dest).is_file());
+        assert!(std::fs::read_to_string(dest.join("SKILL.md"))
+            .unwrap()
+            .contains("v1"));
 
         // missing 的平台不会被自动铺——部署目标是用户显式选的
         assert!(!hub.skill_dir(TargetKey::ZCode).join("pdf-reader").exists());
@@ -1183,13 +1317,7 @@ mod tests {
         let hub = hub(dir.path());
         seed_skill(&hub, "pdf-reader", "v1");
         set_origin(&hub, "pdf-reader", "official", "qoder_cn");
-        deploy(
-            &hub,
-            "pdf-reader",
-            &[TargetKey::QoderCn, TargetKey::WorkBuddy],
-            false,
-        )
-        .unwrap();
+        deploy(&hub, "pdf-reader", &[TargetKey::QoderCn, TargetKey::WorkBuddy]).unwrap();
         // 平台自带、库里没有的那份也在删除范围内
         let foreign = hub.skill_dir(TargetKey::TraeCn).join("foreign-skill");
         std::fs::create_dir_all(&foreign).unwrap();
@@ -1228,5 +1356,32 @@ mod tests {
         let hub = hub(dir.path());
         assert!(delete(&hub, "../evil").is_err());
         assert!(delete(&hub, "").is_err());
+    }
+
+    #[test]
+    fn delete_many_removes_only_selected_skills() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = hub(dir.path());
+        for name in ["alpha", "beta", "keep"] {
+            seed_skill(&hub, name, "v1");
+            deploy(&hub, name, &[TargetKey::QoderCn]).unwrap();
+        }
+
+        let report = delete_many(&hub, &["alpha".into(), "beta".into()]);
+        assert_eq!(report.failed(), 0, "{}", report.summary());
+        assert!(report.steps.iter().all(|step| {
+            step.target.starts_with("alpha·") || step.target.starts_with("beta·")
+        }));
+        for name in ["alpha", "beta"] {
+            assert!(!library(&hub).join(name).exists());
+            assert!(!hub.skill_dir(TargetKey::QoderCn).join(name).exists());
+            assert!(!link_marker(&hub.skill_dir(TargetKey::QoderCn).join(name)).exists());
+        }
+        assert!(library(&hub).join("keep").join("SKILL.md").is_file());
+        assert!(hub
+            .skill_dir(TargetKey::QoderCn)
+            .join("keep")
+            .join("SKILL.md")
+            .is_file());
     }
 }

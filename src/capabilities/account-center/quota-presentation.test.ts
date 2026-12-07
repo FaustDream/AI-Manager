@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { ModelFreeQuota } from '@/lib/types';
 import {
   DEEPSEEK_PROBE_MODEL,
+  FREE_QUOTA_MODELS,
+  freeQuotaModels,
   quotaLeft,
   quotaPayloadToLiveMap,
   quotaStatusText,
@@ -15,6 +17,21 @@ const quota = (patch: Partial<ModelFreeQuota> = {}): ModelFreeQuota => ({
   read_at: null,
   exhausted: false,
   ...patch,
+});
+
+describe('freeQuotaModels：国际版恢复 DeepSeek，国内版仍只有 Hy4', () => {
+  it('国内版默认只一行 Hy4，不含 DeepSeek', () => {
+    expect(FREE_QUOTA_MODELS).toEqual([{ label: 'Hy4 flash', probeModel: 'hy4flash-free' }]);
+    expect(freeQuotaModels(false)).toEqual(FREE_QUOTA_MODELS);
+    expect(freeQuotaModels(false).some((m) => m.probeModel === DEEPSEEK_PROBE_MODEL)).toBe(false);
+  });
+
+  it('国际版两行：Hy4 + DeepSeek，probeModel 与后端一致', () => {
+    expect(freeQuotaModels(true)).toEqual([
+      { label: 'Hy4 flash', probeModel: 'hy4flash-free' },
+      { label: 'DeepSeek V4.1 Flash', probeModel: DEEPSEEK_PROBE_MODEL },
+    ]);
+  });
 });
 
 describe('quotaLeft：percent 是已用百分比', () => {
@@ -65,7 +82,7 @@ describe('quotaStatusText：按有无读数判断，不按模型预设', () => {
     expect(quotaStatusText({ free: undefined, left: null, now })).toBe('点刷新获取实时额度');
   });
 
-  it('DeepSeek 无读数也提示刷新，不预设平台未提供', () => {
+  it('DeepSeek（国际版）无读数也提示刷新，不按模型预设平台未提供', () => {
     const q = quota({
       model: DEEPSEEK_PROBE_MODEL,
       label: 'DeepSeek V4.1 Flash',
@@ -92,6 +109,22 @@ describe('quotaPayloadToLiveMap：SSE 分组载荷 → 界面按 iid|模型索�
     });
     expect(quotaPayloadToLiveMap({ iid1: [hy4, ds] })).toEqual({
       'iid1|hy4flash-free': hy4,
+      'iid1|deepseek-v4.1-flash': ds,
+    });
+  });
+
+  it('Hy4 的免费/付费写法归一到同一行', () => {
+    const hy4 = quota({ model: 'hy4-flash-free', label: 'Hy4 flash', percent: 20 });
+    expect(quotaPayloadToLiveMap({ iid1: [hy4] })).toEqual({ 'iid1|hy4flash-free': hy4 });
+  });
+
+  it('国际版 DeepSeek 单独推送也能映射，不因国内版只显示 Hy4 而丢读数', () => {
+    const ds = quota({
+      model: DEEPSEEK_PROBE_MODEL,
+      label: 'DeepSeek V4.1 Flash',
+      percent: 40,
+    });
+    expect(quotaPayloadToLiveMap({ iid1: [ds] })).toEqual({
       'iid1|deepseek-v4.1-flash': ds,
     });
   });

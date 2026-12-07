@@ -1,19 +1,19 @@
-// 账号中心：账号列表 + 并入的「账号配置」「技能与 MCP」两个子标签，一级导航只留这一个入口。
+// 账号中心：账号列表 + 并入的「用量」「账号配置」「技能与 MCP」三个子标签，一级导航只留这一个入口。
 //
 // 这一层只做两件事：
-//   1. 备齐两个槽位（工具条 / 内容），数据口径与查询键保持原样；
+//   1. 备齐四个标签的挂载位，数据口径与查询键保持原样；
 //   2. 按当前主题从 skins 注册表取骨架，页面不写死区块顺序。
 //
-// 两个并入的页面各自成 chunk：它们的 manifest 标了 hidden，不再占导航位，
-// 但页面组件原样复用，切到对应标签才加载，不拖慢账号列表的首屏。
+// 并入的页面各自成 chunk：它们的 manifest 标了 hidden，不再占导航位，
+// 但页面组件原样复用——首次切到才加载（不拖慢账号列表首屏），之后保持挂载只隐藏。
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { confirmAction } from '@/components/ui/confirm';
 import { usePlatformCapabilities } from '@/lib/capabilities';
 import { queryCmd, runCmd, useBusy } from '@/lib/cmd';
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { errKind, errText } from '@/lib/ipc';
 import { listen } from '@/lib/events';
-import { SkeletonBlock, StateBlock } from '@/components/ui/form';
+import { StateBlock } from '@/components/ui/form';
 import { Tabs } from '@/components/ui/tabs';
 import { toast } from '@/components/ui/toast';
 import { fmtMs } from '@/lib/format';
@@ -37,11 +37,22 @@ import { getAccountLayout } from '@/app/skins/registry';
 import { useThemeChoice } from '@/lib/theme';
 import { usePersistedChoice } from '@/lib/ui-state';
 
-type CenterTab = 'accounts' | 'config' | 'hub';
-const CENTER_TABS: readonly CenterTab[] = ['accounts', 'config', 'hub'];
+type CenterTab = 'accounts' | 'usage' | 'config' | 'hub';
+const CENTER_TABS: readonly CenterTab[] = ['accounts', 'usage', 'config', 'hub'];
 
+const UsagePage = lazy(() => import('./usage'));
 const AccountConfigPage = lazy(() => import('@/capabilities/account-config/page'));
 const HubPage = lazy(() => import('@/capabilities/hub/page'));
+
+/** chunk 首次加载只给一条细提示，不拿 8 行骨架占住整个切换过程。 */
+function TabChunkLoading() {
+  return (
+    <div className="flex items-center gap-2 px-1 py-2 text-xs text-muted" role="status">
+      <span className="skeleton-in h-1 w-10 animate-pulse rounded-full bg-line-strong" aria-hidden />
+      正在加载页面…
+    </div>
+  );
+}
 
 /** 轮换结果只给一句汇总：逐号的明细留在日志里，提示不铺列表。 */
 function rotationSummary(r: RotationReport): string {
@@ -121,6 +132,41 @@ export default function AccountCenterPage() {
 
   // 当前子标签记成本机偏好：上次停在「账号配置」，下次进来还停在那儿。
   const [tab, setTab] = usePersistedChoice<CenterTab>('account.center.tab', 'accounts', CENTER_TABS);
+
+  // 四个标签只挂载一次：切走时隐藏而不是卸载，切回来不重新发查询、也不重下 chunk。
+  // 渲染期就把当前标签记为已访问，避免切换后先空一帧再补挂载。
+  const [visited, setVisited] = useState<Partial<Record<CenterTab, boolean>>>(() => ({
+    accounts: true,
+    usage: tab === 'usage',
+    config: tab === 'config',
+    hub: tab === 'hub',
+  }));
+  if (tab !== 'accounts' && !visited[tab]) {
+    setVisited((prev) => ({ ...prev, [tab]: true }));
+  }
+
+  // 空闲时预热另外两个标签的查询；悬停/聚焦页签也能补一次。
+  // 每个键只预热一次：既不让切换等请求，也不在每次悬停时高频打后端。
+  const prefetched = useRef<Set<string>>(new Set());
+  const prefetchTabs = useCallback(() => {
+    const jobs: Array<[string, () => Promise<unknown>]> = [
+      ['hub', () => queryCmd('hub_snapshot')],
+      ['config', () => queryCmd('config_get')],
+      ['account-task-board', () => queryCmd('account_task_board')],
+      ['account-task-effective', () => queryCmd('account_task_effective')],
+      ['platform-features', () => queryCmd('platform_features')],
+      ['account-feature-gates', () => queryCmd('account_feature_gates')],
+    ];
+    for (const [key, queryFn] of jobs) {
+      if (prefetched.current.has(key)) continue;
+      prefetched.current.add(key);
+      void qc.prefetchQuery({ queryKey: [key], queryFn, staleTime: 60_000 });
+    }
+  }, [qc]);
+  useEffect(() => {
+    const timer = window.setTimeout(prefetchTabs, 400);
+    return () => window.clearTimeout(timer);
+  }, [prefetchTabs]);
 
   // 从别处跳过来时带着要看的 iid：挂载后直接选中那一行。
   // 用 sessionStorage 而不是 URL 参数：壳层没有地址栏，页面间传值只活这一次。
@@ -458,8 +504,8 @@ export default function AccountCenterPage() {
     // 不可逆动作（同页的会话归档 / 彻底删除都有确认）
     if (
       !(await confirmAction({
-        title: '确认操作',
-        message: `从账号库移除「${row.name}」？\n只删本机记录，客户端登录态不动。`,
+        title: `移除账号「${row.name}」？`,
+        message: '只删本机记录，客户端登录态不动。',
         danger: true,
       }))
     )
@@ -604,26 +650,24 @@ export default function AccountCenterPage() {
   return (
     <>
       <div className="flex flex-col gap-4">
-        <Tabs
-          label="账号中心视图"
-          size="md"
-          variant="solid"
-          className="self-start"
-          value={tab}
-          onValueChange={(next) => setTab(next as CenterTab)}
-          items={[
-            { value: 'accounts', label: '账号' },
-            { value: 'config', label: '账号配置' },
-            { value: 'hub', label: '技能与 MCP' },
-          ]}
-        />
-        {tab !== 'accounts' ? (
-          <Suspense
-            fallback={<SkeletonBlock rows={8} className="rounded-xl bg-card p-4 shadow-card" />}
-          >
-            {tab === 'config' ? <AccountConfigPage /> : <HubPage />}
-          </Suspense>
-        ) : (
+        {/* 悬停 / 键盘聚焦页签就预热：真正点下去时请求多半已经在路上或已缓存 */}
+        <div onMouseEnter={prefetchTabs} onFocusCapture={prefetchTabs}>
+          <Tabs
+            label="账号中心视图"
+            size="md"
+            variant="solid"
+            className="self-start"
+            value={tab}
+            onValueChange={(next) => setTab(next as CenterTab)}
+            items={[
+              { value: 'accounts', label: '账号' },
+              { value: 'usage', label: '用量' },
+              { value: 'config', label: '账号配置' },
+              { value: 'hub', label: '技能与 MCP' },
+            ]}
+          />
+        </div>
+        <div className="flex flex-col gap-4" style={{ display: tab === 'accounts' ? 'flex' : 'none' }}>
             <Skin
               slots={{
                 header: (
@@ -659,7 +703,7 @@ export default function AccountCenterPage() {
                             detail="启动时默认扫描客户端（可在设置里关掉）；也可以点「添加账号」登录后入库。"
                           />
                         </div>
-                        {/* 一条账号都没有时也留着 ZCode 账号库的入口：它的「添加账号 / 保存登录」只在那里的工具条里 */}
+                        {/* 一条账号都没有时也留着 ZCode 账号库的入口：它的「添加国内版 / 添加国际版 / 保存登录」只在那里的工具条里 */}
                         <AccountList {...listProps} rows={[]} loading={false} />
                       </>
                     ) : (
@@ -669,6 +713,27 @@ export default function AccountCenterPage() {
                 ),
               }}
             />
+        </div>
+        {visited.usage && (
+          <div className="flex flex-col gap-4" style={{ display: tab === 'usage' ? 'flex' : 'none' }}>
+            <Suspense fallback={<TabChunkLoading />}>
+              <UsagePage />
+            </Suspense>
+          </div>
+        )}
+        {visited.config && (
+          <div className="flex flex-col gap-4" style={{ display: tab === 'config' ? 'flex' : 'none' }}>
+            <Suspense fallback={<TabChunkLoading />}>
+              <AccountConfigPage />
+            </Suspense>
+          </div>
+        )}
+        {visited.hub && (
+          <div className="flex flex-col gap-4" style={{ display: tab === 'hub' ? 'flex' : 'none' }}>
+            <Suspense fallback={<TabChunkLoading />}>
+              <HubPage />
+            </Suspense>
+          </div>
         )}
       </div>
 

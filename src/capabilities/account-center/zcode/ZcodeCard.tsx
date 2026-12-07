@@ -1,12 +1,11 @@
 // ZCode 账号卡：一张卡 = 账号库里的一条登录。额度按套餐逐行画「已用」进度条，
-// 右侧是这张卡自己的动作（刷新额度 / 改名 / 删除 / 切换）。
+// 右侧是这张卡自己的动作（领取 / 刷新额度 / 改名 / 删除 / 切换）。
 //
 // 卡片不自己发命令：忙碌锁一组只有一个（一次只能跑一个动作），动作统一由 ZcodeGroup
 // 经回调执行；这里只管「什么状态下可点、点了长什么样」，外加改名弹窗。
 import { useId, useRef, useState } from 'react';
 import { ArrowLeftRight, FileText, Gauge, Pencil, X } from 'lucide-react';
-import { Button, cn, Dialog, Field, Hint, Input, Tag, Tooltip } from '@/components/ui';
-import { fmtTime } from '@/lib/format';
+import { Button, cn, Dialog, Field, Hint, Input, Meter, Tag, Tooltip } from '@/components/ui';
 import type { AccountView, ClaimPlan, ZcodePlanQuota, ZcodeState } from '@/lib/types';
 import {
   expiryTone,
@@ -20,15 +19,18 @@ import {
   quotaUsage,
   zcodeDisplayName,
   zcodeEditionLabel,
-  type QuotaTone,
 } from './zcode-format';
 
 export interface ZcodeCardProps {
   row: AccountView;
   /** ZCode 当前的运行 / 登录现状；还没读到或读取失败时传 null，「当前」标记与切换都先按不可用处理 */
   state: ZcodeState | null;
-  /** 当前可领的套餐（「刷新资格」或「活动」面板查到的）；非空时在卡片上标出来 */
+  /** 当前可领的套餐（「刷新资格」查到的）；非空时卡片上给出「领取」按钮 */
   claimPlans?: ClaimPlan[];
+  /** 直接领取首个可领套餐，仍走验证码弹窗 */
+  onClaim: (row: AccountView, plan: ClaimPlan) => void;
+  /** 验证码队列里还有请求：一次只处理一个，领取按钮先禁用，避免连点排队 */
+  claimBusy: boolean;
   /** 本组正在跑的动作键（`quota:<iid>` / `switch:<iid>` …）；非空 = 有动作在跑，按钮全部禁用 */
   busyKey?: string | null;
   onRefreshQuota: (row: AccountView) => void;
@@ -45,13 +47,6 @@ export interface ZcodeCardProps {
 const ACTION_CLASS =
   'account-action h-6 w-6 rounded-md border-transparent bg-transparent px-0 text-fg2 shadow-none enabled:hover:bg-hover enabled:hover:text-fg';
 
-/** 进度条填充色：已用越高越警示。整串写死，保证构建时类名能被收集到。 */
-const FILL: Record<QuotaTone, string> = {
-  ok: 'bg-ok',
-  warn: 'bg-warn',
-  bad: 'bg-bad',
-};
-
 /** 超过这个长度的文本在卡片宽度下会被截断，才值得挂悬停补全；短文本不带气泡。 */
 const TRUNCATE_AT = 20;
 
@@ -65,46 +60,37 @@ function Truncated({ text, className }: { text: string; className: string }) {
   );
 }
 
-/** 一个套餐一行：套餐（或档位）与模型 / 已用进度 / 已用与总量 / 重置时刻。窄屏时上下堆叠。 */
+/** 一个套餐一块：标签、进度条、数值各占一行。三列窄卡下不再横排挤成一条。 */
 function PlanRow({ plan }: { plan: ZcodePlanQuota }) {
   const { percent, tone } = quotaUsage(plan);
+  // 条与文字统一说「剩余」：用完就是空槽，与 WorkBuddy 的额度条同一个语义。
+  // quotaUsage 的 tone 阈值按已用算（90% 已用 = 10% 剩余），与剩余口径对称，可直接沿用。
+  const left = percent === null ? null : 100 - percent;
   // 套餐名比档位更能区分额度池：活动套餐与基础套餐的档位一样，只看档位分不出哪行是哪份
   const label = plan.name.trim() || plan.tier.trim();
   return (
-    <div className="flex flex-col gap-1 py-0.5 sm:flex-row sm:items-center sm:gap-3">
-      {/* 定宽的标签列：同一张卡里几条进度条左端对齐，才好上下比。套餐名可截断，模型名不让位 */}
-      <div className="flex min-w-0 shrink-0 items-baseline gap-1.5 sm:w-56">
-        {label && <Truncated text={label} className="min-w-0 truncate font-medium text-fg" />}
-        {plan.model && (
-          <Truncated text={plan.model} className="shrink-0 text-xs text-muted" />
-        )}
+    <div className="flex flex-col gap-1 py-0.5">
+      <div className="flex min-w-0 items-baseline justify-between gap-2">
+        <div className="flex min-w-0 items-baseline gap-1.5">
+          {label && <Truncated text={label} className="min-w-0 truncate font-medium text-fg" />}
+          {plan.model && (
+            <Truncated text={plan.model} className="shrink-0 text-xs text-muted" />
+          )}
+        </div>
+        <span className="shrink-0 text-xs tabular-nums text-muted">{fmtResetAt(plan.resets_at)}</span>
       </div>
-      <div
-        role="progressbar"
-        aria-label={`${planTitle(plan)} 已用`}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={percent ?? undefined}
-        aria-valuetext={percent === null ? '用量未知' : `已用 ${percent}%`}
-        className="relative h-5 min-w-0 flex-1 overflow-hidden rounded-md bg-line"
-      >
-        {percent !== null && (
-          <div
-            className={cn(
-              'h-full rounded-md transition-[width] duration-[var(--dur-3)]',
-              FILL[tone],
-            )}
-            style={{ width: `${percent}%` }}
-          />
-        )}
-        {/* 百分比画在条内：浅色底与三档填充色上，深色文字都读得清 */}
-        <span className="absolute inset-0 grid place-items-center text-xs font-medium tabular-nums text-fg">
-          {percent === null ? '--' : `${percent}%`}
-        </span>
-      </div>
-      <div className="flex min-w-0 shrink-0 items-center justify-between gap-3 sm:justify-end">
+      {/* 进度条只表达剩余长短，数值交给下面一行 */}
+      <Meter
+        value={left}
+        tone={tone}
+        size="md"
+        label={`${label || planTitle(plan)}${plan.model ? ` ${plan.model}` : ''} 剩余额度`}
+      />
+      <div className="flex min-w-0 items-baseline justify-between gap-2">
         <span className="text-xs tabular-nums text-fg2">{fmtQuotaPair(plan.used, plan.total, plan.unit)}</span>
-        <span className="text-xs tabular-nums text-muted">{fmtResetAt(plan.resets_at)}</span>
+        <span className="text-xs font-medium tabular-nums text-fg">
+          {left === null ? '未知' : `剩 ${left}%`}
+        </span>
       </div>
     </div>
   );
@@ -174,6 +160,8 @@ export function ZcodeCard({
   row,
   state,
   claimPlans,
+  onClaim,
+  claimBusy,
   busyKey,
   onRefreshQuota,
   onRename,
@@ -191,12 +179,11 @@ export function ZcodeCard({
   const expiry = expiryTone(row.expires_at);
   const quota = quotaOf(row);
   const note = quotaNote(quota);
-  const claimable = claimPlans?.length ?? 0;
 
   return (
     <div
       className={cn(
-        'account-card flex min-w-0 flex-col gap-2.5 rounded-xl border border-line bg-bg p-3 shadow-card',
+        'account-card flex min-w-0 flex-col gap-2 rounded-xl border border-line bg-bg p-3 shadow-card',
         className,
       )}
     >
@@ -213,22 +200,19 @@ export function ZcodeCard({
             {legacy && <Tag tone="muted">旧记录</Tag>}
             {/* 停用只挡自动任务（自动领取），手动切换与刷新照常；和其余平台的卡片一样标出来 */}
             {!row.enabled && <Tag tone="muted">已停用</Tag>}
-            {claimable > 0 && (
-              <Tag tone="warn" dot>
-                可领 {claimable}
-              </Tag>
-            )}
           </div>
           <p
             className={cn(
               'mt-1 text-xs',
               expiry === 'bad' && 'text-bad-strong',
               expiry === 'warn' && 'text-warn',
-              !expiry && 'text-muted',
+              !expiry && 'text-fg2',
             )}
           >
             {row.expires_at == null ? '有效期未知' : `有效期至 ${fmtDateTime(row.expires_at)}`}
+            {/* 颜色之外的第二重线索：7 天内到期不能只靠一个琥珀色 */}
             {expiry === 'bad' && '（已过期）'}
+            {expiry === 'warn' && '（7 天内到期）'}
           </p>
           {legacy && (
             <p className="mt-1 text-xs text-muted">这条记录识别不出登录身份，确认不用后可以删除。</p>
@@ -285,6 +269,17 @@ export function ZcodeCard({
               <X size={14} />
             </Button>
           </Tooltip>
+          {claimPlans && claimPlans.length > 0 && (
+            <Button
+              size="sm"
+              variant="soft"
+              // 验证码一次只处理一个：队列里还有请求时先禁用，避免连点多张卡排出一串弹窗
+              disabled={locked || claimBusy}
+              onClick={() => onClaim(row, claimPlans[0])}
+            >
+              领取
+            </Button>
+          )}
           <Button
             size="sm"
             variant="soft"
@@ -302,11 +297,11 @@ export function ZcodeCard({
 
       {/* 旧记录没有可读的额度，也不再让人去刷：只留上面那句说明 */}
       {!legacy && (
-        <div className="min-w-0 rounded-xl bg-card/70 px-3 py-2.5 ring-1 ring-line/70">
+        <div className="min-w-0 rounded-md bg-card/70 px-3 py-2 ring-1 ring-line/70">
           <div className="flex items-center justify-between gap-2 text-xs text-muted">
-            {/* 写明口径：条与百分比、右边的「已用/总量」都是已用，不是剩余 */}
+            {/* 写明口径：条与百分比、下面的「已用/总量」都是已用，不是剩余 */}
             <span>已用额度</span>
-            {quota?.refreshed_at ? <span>更新于 {fmtTime(quota.refreshed_at)}</span> : null}
+            {quota?.refreshed_at ? <span>更新于 {fmtDateTime(quota.refreshed_at)}</span> : null}
           </div>
           {note ? (
             <p className={cn('mt-2 text-xs', quota?.error ? 'text-bad-strong' : 'text-muted')}>{note}</p>

@@ -244,7 +244,7 @@ async fn run(
     let nickname = session
         .cookies(&["https://www.jd.com"])
         .await
-        .map(|cookies| session::nickname_of(&cookies, &["unick", "pin"]))
+        .map(|cookies| session::nickname_of(&cookies, &["unick"]))
         .unwrap_or_default();
     Ok(FetchOutcome {
         pages,

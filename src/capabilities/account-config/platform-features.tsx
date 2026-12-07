@@ -4,7 +4,7 @@
 // 可用性来自能力表，勾选来自 config.features；这里只显示开关，不改平台能力、不停定时任务。
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { queryCmd, runCmd, useBusy } from '@/lib/cmd';
-import { Switch } from '@/components/ui';
+import { Section, SkeletonBlock, Switch } from '@/components/ui';
 import { cn } from '@/components/ui/button';
 import { toast } from '@/components/ui/toast';
 import { presentationFor } from '@/capabilities/account-center/platform-presentation';
@@ -45,10 +45,14 @@ export function PlatformFeatures() {
     });
 
   return (
-    <div className="rounded-[20px] border border-line bg-card p-4 shadow-card">
-      <h2 className="pb-3 text-md font-semibold tracking-tight text-fg">功能开关</h2>
+    <Section
+      title={<span className="text-md">功能开关</span>}
+      note="按平台能力显示，开关写入 config.features"
+      className="rounded-sm border-line-strong shadow-none"
+      bodyClassName="p-3"
+    >
       {!data ? (
-        <p className="py-8 text-center text-xs text-muted">正在读取平台能力…</p>
+        <SkeletonBlock rows={4} />
       ) : (
         <div className="flex flex-col gap-2">
           {data.platforms.map((row) => {
@@ -57,11 +61,11 @@ export function PlatformFeatures() {
               .filter(({ cell }) => cell?.available);
             const dot = presentationFor(row.key, row.key).dot;
             return (
-              <div key={row.key} className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl bg-bg px-3 py-2.5">
-                <div className="flex min-w-[150px] items-center gap-2">
+              <div key={row.key} className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-sm border border-line bg-bg px-3 py-2">
+                <div className="flex min-w-36 items-center gap-2">
                   <span className={cn('h-2 w-2 shrink-0 rounded-full', dot)} aria-hidden />
                   <span className="text-sm font-medium text-fg">{row.label}</span>
-                  <span className="shrink-0 text-[10px] tabular-nums text-muted">{usable.length} 项</span>
+                  <span className="shrink-0 text-xs tabular-nums text-muted">{usable.length} 项</span>
                 </div>
                 {usable.length === 0 ? (
                   <span className="text-xs text-muted">暂无可配置功能</span>
@@ -70,7 +74,7 @@ export function PlatformFeatures() {
                     {usable.map(({ feature, cell }) => (
                       <div
                         key={feature.key}
-                        className="flex items-center gap-2 rounded-full border border-line bg-card px-2.5 py-1"
+                        className="flex items-center gap-2 rounded-sm border border-line bg-card px-2 py-1"
                       >
                         <span className="text-xs text-fg2">{feature.label}</span>
                         <Switch
@@ -90,6 +94,6 @@ export function PlatformFeatures() {
           })}
         </div>
       )}
-    </div>
+    </Section>
   );
 }

@@ -88,6 +88,7 @@ import type {
   EffectiveTask,
   ModelFreeQuota,
   QuotaBatchReport,
+  AccountUsage,
   ZcodeState,
   ZcodeSettings,
   ZcodeAccountResult,
@@ -120,6 +121,7 @@ export interface CmdArgs {
   model_free_quota: { iid: string };
   model_free_quota_refresh: { iid: string; model: string };
   model_free_quota_refresh_all: { edition: 'cn' | 'intl' };
+  account_usage: { iid: string };
   account_reorder: { iids: string[] };
   account_delete: { iid: string };
   account_scan: void;
@@ -167,9 +169,10 @@ export interface CmdArgs {
   app_show_window: void;
   hub_snapshot: void;
   hub_skill_import_many: { target: string; names: string[] };
-  hub_skill_deploy: { name: string; targets: string[]; overwrite?: boolean | null };
+  hub_skill_deploy: { name: string; targets: string[] };
   hub_skill_remove: { name: string; targets: string[] };
   hub_skill_delete: { name: string };
+  hub_skill_delete_many: { names: string[] };
   hub_skill_import: { target: string; name: string };
   hub_skill_import_local: { path: string };
   hub_skill_create: { name: string; text: string };
@@ -342,6 +345,7 @@ export interface CmdReturn {
   model_free_quota: ModelFreeQuota[];
   model_free_quota_refresh: ModelFreeQuota | null;
   model_free_quota_refresh_all: QuotaBatchReport;
+  account_usage: AccountUsage;
   account_reorder: void;
   account_delete: boolean;
   account_scan: ScanReport;
@@ -388,6 +392,7 @@ export interface CmdReturn {
   hub_skill_deploy: DeployReport;
   hub_skill_remove: DeployReport;
   hub_skill_delete: DeployReport;
+  hub_skill_delete_many: DeployReport;
   hub_skill_import: { name: string };
   hub_skill_import_local: { name: string; description: string };
   hub_skill_create: { name: string; description: string };
@@ -585,6 +590,7 @@ const CMD_LABELS: Record<string, string> = {
   model_free_quota: '读取模型免费额度',
   model_free_quota_refresh: '刷新模型免费额度',
   model_free_quota_refresh_all: '一键刷新平台模型免费额度',
+  account_usage: '读取账号本地用量',
   account_reorder: '调整账号顺序',
   account_delete: '删除账号',
   account_scan: '扫描账号',
@@ -630,6 +636,7 @@ const CMD_LABELS: Record<string, string> = {
   hub_skill_deploy: '部署技能',
   hub_skill_remove: '移除技能',
   hub_skill_delete: '统一删除技能',
+  hub_skill_delete_many: '批量统一删除技能',
   hub_mcp_import: '导入 MCP',
   hub_mcp_deploy: '部署 MCP',
   hub_mcp_remove: '移除 MCP',
@@ -807,6 +814,7 @@ const KEY_ACTIONS = new Set<string>([
   'hub_skill_deploy',
   'hub_skill_remove',
   'hub_skill_delete',
+  'hub_skill_delete_many',
   'hub_mcp_import',
   'hub_mcp_deploy',
   'hub_mcp_remove',

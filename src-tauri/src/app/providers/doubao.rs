@@ -137,6 +137,7 @@ impl Provider for DoubaoProvider {
         CredentialShape {
             kind: CredentialKind::PastedCookie,
             label: "粘贴 Cookie".into(),
+            noun: "Cookie".into(),
             // 一份 Cookie = 一个账号，多号并存互不覆盖
             multi_account: true,
             switchable: false,

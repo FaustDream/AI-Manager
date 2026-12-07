@@ -2,7 +2,7 @@
 // 不做正文解析、不做状态归一，只回答「东西落在哪、多大、什么时候动过」，可逐条删除。
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { RefreshCw } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { PaneCard, hubListDensity } from './parts';
 import { confirmAction } from '@/components/ui/confirm';
 import { queryCmd, runCmd, useBusy } from '@/lib/cmd';
 import { errText } from '@/lib/ipc';
@@ -18,31 +18,6 @@ function fmtTime(ms: number): string {
   const d = new Date(ms);
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-function Card({
-  title,
-  hint,
-  actions,
-  children,
-}: {
-  title: string;
-  hint?: string;
-  actions?: ReactNode;
-  children: ReactNode;
-}) {
-  return (
-    <div className="overflow-hidden rounded-[20px] border border-line bg-card shadow-card">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-bg/60 px-4 py-3">
-        <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
-          <h2 className="text-md font-semibold text-fg">{title}</h2>
-          {hint && <span className="text-xs text-muted">{hint}</span>}
-        </div>
-        {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
-      </div>
-      <div className="overflow-x-auto">{children}</div>
-    </div>
-  );
 }
 
 export function SessionStoragePane() {
@@ -69,23 +44,23 @@ export function SessionStoragePane() {
 
   if (files.isLoading) {
     return (
-      <Card title="会话存储">
+      <PaneCard title="会话存储">
         <div className="px-4 py-6 text-xs text-muted" aria-busy="true">
           正在清点各平台的会话存储…
         </div>
-      </Card>
+      </PaneCard>
     );
   }
   if (files.isError) {
     return (
-      <Card title="会话存储">
+      <PaneCard title="会话存储">
         <StateBlock
           kind="error"
           title="读会话存储失败"
           detail={errText(files.error)}
           onRetry={() => files.refetch()}
         />
-      </Card>
+      </PaneCard>
     );
   }
 
@@ -99,7 +74,7 @@ export function SessionStoragePane() {
   }
 
   return (
-    <Card
+    <PaneCard
       title="会话存储"
       hint={`${data.entries.length} 项 · ${groups.size} 个平台 · 原样列出，不做解析；每个根目录最多列 600 项`}
       actions={
@@ -128,8 +103,7 @@ export function SessionStoragePane() {
               <span className="text-xs text-muted">{rows.length} 项</span>
             </div>
             <DataTable
-              dense
-              className="text-md [&_th]:py-2 [&_td]:py-2"
+              className={`text-md ${hubListDensity}`}
               columns={[
                 {
                   key: 'name',
@@ -208,6 +182,6 @@ export function SessionStoragePane() {
           </div>
         ))
       )}
-    </Card>
+    </PaneCard>
   );
 }

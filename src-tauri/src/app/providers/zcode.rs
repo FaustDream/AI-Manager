@@ -579,6 +579,7 @@ impl Provider for ZCodeProvider {
         CredentialShape {
             kind: CredentialKind::ClientToken,
             label: "客户端令牌".into(),
+            noun: "客户端令牌".into(),
             multi_account: false,
             switchable: true,
             // 智谱的令牌不含 exp：到期列只能说「未知」，不是「没登录」

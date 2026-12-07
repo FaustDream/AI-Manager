@@ -7,13 +7,13 @@
 // 数据全部来自本地库（点开一行才查），不打平台接口；弹窗开着时定时重读一次，
 // 后台签到/旅行写入即使漏了事件，领取记录也会很快自己出现。
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { queryCmd } from '@/lib/cmd';
 import { daysUntil, fmtAmount, fmtDay, fmtTime } from '@/lib/format';
 import { cn } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
-import { Hint, Notice, Tabs, Tag } from '@/components/ui';
+import { Hint, Meter, Notice, Tabs, Tag } from '@/components/ui';
 import type {
   AccountDetail,
   AccountView,
@@ -159,44 +159,6 @@ function leftTone(left: number | null): QuotaTone {
   return left <= 10 ? 'bad' : left <= 30 ? 'warn' : null;
 }
 
-/**
- * 额度利用率条：首次从 0 长到目标（延迟 80ms 让文字先落位），之后 used 变化直接过渡。
- * 刷新额度是低频动作，硬切的话用户看不出「这一条到底动没动」。
- * role=progressbar 让读屏能报出已用百分比，而不是只看到一行小字。
- */
-function QuotaBar({ used, tone }: { used: number; tone: QuotaTone }) {
-  const target = Math.min(100, used);
-  const [pct, setPct] = useState(0);
-  const mounted = useRef(false);
-  useEffect(() => {
-    if (mounted.current) {
-      setPct(target);
-      return;
-    }
-    mounted.current = true;
-    const timer = window.setTimeout(() => setPct(target), 80);
-    return () => window.clearTimeout(timer);
-  }, [target]);
-  return (
-    <div
-      role="progressbar"
-      aria-valuemin={0}
-      aria-valuemax={100}
-      aria-valuenow={Math.round(target)}
-      aria-label="额度已用比例"
-      className="h-1.5 overflow-hidden rounded-full bg-hover"
-    >
-      <div
-        className={cn(
-          'h-full rounded-full transition-[width,background-color] duration-[var(--dur-4)] ease-[var(--ease-std)]',
-          // 有余量时用强调色：这条度量的是用量，不是告警
-          tone === 'bad' ? 'bg-bad' : tone === 'warn' ? 'bg-warn' : 'bg-accent',
-        )}
-        style={{ width: `${pct}%` }}
-      />
-    </div>
-  );
-}
 
 function Stat({
   label,
@@ -275,6 +237,9 @@ export function AccountDetailDialog({
   onClose: () => void;
 }) {
   const [tab, setTab] = useState<DetailTab>('overview');
+  // 登录态名词按平台形态取：档案包 / 令牌 / 登录态 / Cookie / 登录令牌，
+  // 不再一律叫「凭据」；诊断路径没给登录态时回退通用说法。
+  const credNoun = account.login?.shape.noun ?? '登录态';
   // 哪个软件显示哪个入口由「设置 → 各软件功能」决定，这里不再写死平台名
   const features = usePlatformFeatures();
 
@@ -295,7 +260,7 @@ export function AccountDetailDialog({
     refetchInterval: 15_000,
   });
 
-  // CodeBuddy IDE / CodeBuddy 插件现在登的是谁——只展示，不在这里切。
+  // CodeBuddy IDE / 插件只问「有没有登录」——账号 ID 与名字都不进界面，切换在卡片上。
   const codebuddyTargets = useQuery<CodebuddyTargetStatus[]>({
     queryKey: ['codebuddy-targets'],
     queryFn: () => queryCmd('account_codebuddy_targets'),
@@ -303,10 +268,11 @@ export function AccountDetailDialog({
   });
 
   // 平台奖励积分明细：按包名聚合的完整口径。属于「看」而不是「操作」，
-  // 所以放在批次页里直接展示，不再让用户先点一个按钮才看得到。
+  // 批次页与用量页共用这一份查询，不再让用户先点一个按钮才看得到。
   const reward = useQuery<RewardCredits>({
     queryKey: ['reward-credits', account.iid],
     queryFn: () => queryCmd('account_reward_credits', { iid: account.iid }),
+    // 批次页读平台积分明细：不点进来就不查。
     enabled: tab === 'lots' && account.platform === 'workbuddy',
     retry: false,
   });
@@ -377,7 +343,10 @@ export function AccountDetailDialog({
   const tabs: { key: DetailTab; label: string }[] = [
     { key: 'overview', label: '概览' },
     { key: 'lots', label: `${unit}批次（${lots.length}）` },
-    { key: 'claims', label: `领取记录（${claims.length}）` },
+    // 国际版没有签到 / 活动领取玩法，详情里不展示领取记录
+    ...(platformKey === 'workbuddy_intl'
+      ? []
+      : [{ key: 'claims' as const, label: `领取记录（${claims.length}）` }]),
     ...(showTravel ? [{ key: 'travel' as const, label: '猫猫旅行' }] : []),
   ];
 
@@ -389,7 +358,7 @@ export function AccountDetailDialog({
       subtitle={
         <span className="flex flex-wrap items-center gap-1.5">
           {isCurrent && <Tag tone="ok">当前登录</Tag>}
-          {!account.has_secret && <Tag tone="warn">无凭据</Tag>}
+          {!account.has_secret && <Tag tone="warn">无{credNoun}</Tag>}
         </span>
       }
       onClose={onClose}
@@ -413,10 +382,10 @@ export function AccountDetailDialog({
                   strong
                 />
               ) : (
-                /* 没有到期批次、或这个平台没有签到体系：换成本地确实有的凭据到期，
+                /* 没有到期批次、或这个平台没有签到体系：换成本地确实有的登录形态到期，
                    不再占一格的「—」，让这一屏只显示对当前账号有意义的信息。 */
                 <Stat
-                  label="凭据到期"
+                  label={`${credNoun}到期`}
                   value={
                     account.expires_at
                       ? `${fmtDay(account.expires_at)}${
@@ -454,7 +423,7 @@ export function AccountDetailDialog({
               />
             </div>
 
-            {/* 账号信息：这是谁、凭据能不能用。UID 与复制在卡片上，这里不重复。 */}
+            {/* 账号信息：这是谁、登录态能不能用。 */}
             <section className="overflow-hidden rounded-lg border border-line bg-card shadow-card">
               <div className="border-b border-line px-4 py-2.5">
                 <CardTitle>账号信息</CardTitle>
@@ -462,13 +431,13 @@ export function AccountDetailDialog({
               <dl className="grid grid-cols-[max-content_minmax(0,1fr)_max-content_minmax(0,1fr)] gap-x-6 gap-y-2 px-4 py-3 text-sm">
                 <dt className="text-muted">平台</dt>
                 <dd className="truncate">{account.platform_label}</dd>
-                <dt className="text-muted">凭据</dt>
+                <dt className="text-muted">{credNoun}</dt>
                 <dd className="truncate">
                   {account.has_secret
                     ? `已保存${account.source ? `（${account.source}）` : ''}`
                     : '未保存'}
                 </dd>
-                <dt className="text-muted">凭据到期</dt>
+                <dt className="text-muted">{credNoun}到期</dt>
                 <dd
                   className={cn(
                     'truncate',
@@ -567,7 +536,12 @@ export function AccountDetailDialog({
                             已用 {used.toFixed(0)}% · 剩 {left.toFixed(0)}%
                           </span>
                         </div>
-                        <QuotaBar used={used} tone={tone} />
+                        <Meter
+                          value={left}
+                          tone={tone ?? 'ok'}
+                          size="sm"
+                          label={`${name} 剩余额度`}
+                        />
                       </div>
                     );
                   })}
@@ -583,7 +557,7 @@ export function AccountDetailDialog({
               </p>
             )}
 
-            {/* CodeBuddy 系登录状态：只展示当前登的是谁；切换在卡片上 */}
+            {/* CodeBuddy 系只回答「两端有没有登录」，账号 ID 与名字都不进界面。 */}
             {canSwitchCodebuddy && (
               <section className="overflow-hidden rounded-lg border border-line bg-card shadow-card">
                 <div className="border-b border-line px-4 py-2.5">
@@ -597,14 +571,7 @@ export function AccountDetailDialog({
                       {!t.installed ? (
                         <span className="text-muted">未安装</span>
                       ) : t.current_name ? (
-                        <span className="font-medium text-fg">
-                          {t.current_name}
-                          {t.edition === 'intl'
-                            ? '（国际版）'
-                            : t.edition === 'cn'
-                              ? '（国内版）'
-                              : ''}
-                        </span>
+                        <span className="font-medium text-fg">已登录</span>
                       ) : (
                         <span className="text-muted">未登录</span>
                       )}
@@ -695,7 +662,7 @@ export function AccountDetailDialog({
           </div>
         )}
 
-        {tab === 'claims' && (
+        {tab === 'claims' && platformKey !== 'workbuddy_intl' && (
           <section className="overflow-hidden rounded-lg border border-line bg-card shadow-card">
             <div className="border-b border-line px-4 py-2.5">
               <CardTitle right="最近 100 条 · 签到 / 活动 / 猫猫旅行">领取记录</CardTitle>
@@ -725,6 +692,7 @@ export function AccountDetailDialog({
             <TravelCard account={account} />
           </section>
         )}
+
       </div>
     </Dialog>
   );

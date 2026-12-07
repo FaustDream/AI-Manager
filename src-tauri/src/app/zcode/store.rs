@@ -1208,12 +1208,7 @@ mod tests {
             &fx.db,
             "zcode:80000000000000001",
             "工作号",
-            &creds(
-                "bigmodel",
-                "80000000000000001",
-                "tok-old-0000000",
-                "工作号",
-            ),
+            &creds("bigmodel", "80000000000000001", "tok-old-0000000", "工作号"),
             10,
         );
         seed(
@@ -1243,10 +1238,7 @@ mod tests {
                 .find(|row| row.iid == iid)
                 .map(|row| row.name)
         };
-        assert_eq!(
-            name_of("zcode:00000000@zai_cn").as_deref(),
-            Some("工作号")
-        );
+        assert_eq!(name_of("zcode:00000000@zai_cn").as_deref(), Some("工作号"));
         // 被藏起来的那条原样不动；再归并一次不多改也不改回
         assert_eq!(
             name_of("zcode:80000000000000001").as_deref(),
@@ -1254,10 +1246,7 @@ mod tests {
         );
         merge(&fx.db, &fx.provider(false)).unwrap();
         assert_eq!(fx.zcode_iids(false), shown);
-        assert_eq!(
-            name_of("zcode:00000000@zai_cn").as_deref(),
-            Some("工作号")
-        );
+        assert_eq!(name_of("zcode:00000000@zai_cn").as_deref(), Some("工作号"));
 
         // 两条都是手机号时无从挑选：保持最新那条的名字
         let fx = Fixture::new();
@@ -1814,5 +1803,60 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["zcode:c"]
         );
+    }
+
+    /// 授权登录入口（详情页「重新授权」走的那条）拿到同一账号的新凭据：库里已有这个号就
+    /// 更新原行。老记录的 iid 是早期按另一种标识拼出来的，按 iid 查库查不到，不能当成新账号。
+    #[test]
+    fn browser_login_updates_the_original_row_of_the_same_account() {
+        let fx = Fixture::new();
+        let mut legacy = serde_json::Map::new();
+        legacy.insert("oauth:active_provider".into(), json!("zai"));
+        legacy.insert("zcodejwttoken".into(), json!("tok-old-0000000"));
+        legacy.insert("oauth:zai:access_token".into(), json!("old-access"));
+        legacy.insert(
+            "oauth:zai:user_info".into(),
+            json!(json!({ "user_id": "u-7", "email": "7@example.com" }).to_string()),
+        );
+        seed(
+            &fx.db,
+            "zcode:10000001@zai",
+            "国际号",
+            &Value::Object(legacy),
+            10,
+        );
+
+        // `zcode_credential` 打出来的凭据包：user_info 来自登录回包的 user
+        let mut fresh = serde_json::Map::new();
+        fresh.insert("oauth:active_provider".into(), json!("zai"));
+        fresh.insert("zcodejwttoken".into(), json!("tok-new-0000000"));
+        fresh.insert("oauth:zai:access_token".into(), json!("new-access"));
+        fresh.insert(
+            "oauth:zai:user_info".into(),
+            json!(json!({ "user_id": "u-7", "id": "u-7" }).to_string()),
+        );
+        let mut credential = Credential {
+            token: "tok-new-0000000".into(),
+            ..Default::default()
+        };
+        credential.put("credentials", Value::Object(fresh));
+
+        let outcome = crate::app::accounts::login::store_zcode_login(
+            &fx.db,
+            &fx.provider(false),
+            &credential,
+            None,
+            "10000001@zai",
+            "ZCode z.ai",
+            "国际号",
+        )
+        .unwrap();
+        assert_eq!(outcome.iid, "zcode:10000001@zai", "沿用库里这一行的 iid");
+        assert_eq!(
+            fx.zcode_iids(true),
+            vec!["zcode:10000001@zai".to_string()],
+            "同一个号不能多出一行"
+        );
+        assert_eq!(fx.credential("zcode:10000001@zai").token, "tok-new-0000000");
     }
 }

@@ -42,6 +42,13 @@ fn blocked(by: &str, reason: impl Into<String>) -> EffectiveTask {
     }
 }
 
+/// 签到随账号自动参与的平台：账号卡片上不摆「参与签到」开关，
+/// 用户不需要手动决定哪个号签到（见 list.tsx / platform-presentation.ts 同一口径）。
+/// 账号级 flag 对这里的签到不再有否决权；账号总停用、平台总闸、能力、任务前提仍照旧。
+pub fn checkin_automatic(platform: &str) -> bool {
+    matches!(platform, "trae" | "ima")
+}
+
 /// 一次读完所有判据，避免每个账号每个任务都回查 kv。
 pub fn details(db: &Db) -> Result<BTreeMap<String, BTreeMap<String, EffectiveTask>>> {
     let rows = super::repo::list(db)?;
@@ -57,6 +64,9 @@ pub fn details(db: &Db) -> Result<BTreeMap<String, BTreeMap<String, EffectiveTas
         for def in task_registry::TASKS {
             // 账号级只认「显式写过」的值；没写过时用任务注册表的缺省（签到缺省关）。
             let explicit = own.and_then(|flags| flags.get(def.key)).copied();
+            // 自动签到的平台没有账号级开关：存量的 flag 不该继续挡住它，
+            // 也不必再等用户 opt-in。这里只放行账号级那一层，上面几道否决照旧。
+            let account_gate = !(def.key == "checkin" && checkin_automatic(&platform));
             let verdict = if !row.enabled {
                 blocked("account", "这个账号已总停用")
             } else if gate
@@ -66,13 +76,14 @@ pub fn details(db: &Db) -> Result<BTreeMap<String, BTreeMap<String, EffectiveTas
                 == Some(false)
             {
                 blocked("platform", "平台的任务总开关已关闭")
-            } else if explicit == Some(false) {
+            } else if account_gate && explicit == Some(false) {
                 blocked("account_task", "这个账号单独关掉了这项任务")
             } else if !crate::app::features::available(platform, def.capability) {
                 blocked("capability", "这个平台不支持这项自动任务")
             } else if let Some(reason) = task_condition(def.key, platform, &row, &travel_prefs) {
                 blocked("task_condition", reason)
-            } else if explicit.is_none() && !task_registry::default_enabled(def.key) {
+            } else if account_gate && explicit.is_none() && !task_registry::default_enabled(def.key)
+            {
                 // 签到按需参与：账号没打开就明确说「没参与」，而不是让它混进轮询
                 blocked("account_task", "这个账号还没打开这项自动任务")
             } else {
@@ -242,6 +253,50 @@ mod tests {
         )
         .unwrap();
         assert!(resolve(&db, "workbuddy:a", "checkin").unwrap().enabled);
+    }
+
+    /// Trae / ima 的签到随账号自动参与：没写过 flag 就跑，以前关掉的也不再挡路，
+    /// 但账号总停用、平台总闸这两道否决仍旧有效。
+    #[test]
+    fn checkin_is_automatic_on_trae_and_ima() {
+        let (_dir, db) = db();
+        seed(&db, "trae:a", "trae", true);
+        seed(&db, "ima:b", "ima", true);
+
+        for iid in ["trae:a", "ima:b"] {
+            let verdict = resolve(&db, iid, "checkin").unwrap();
+            assert!(verdict.enabled, "{iid} 的签到应缺省参与");
+            assert!(verdict.blocked_by.is_none());
+        }
+
+        // 存量 flag：以前手动关过也放行，因为卡片上已经没有这个开关了
+        crate::app::accounts::taskflags::set(
+            &db,
+            "trae:a",
+            BTreeMap::from([("checkin".to_string(), false)]),
+        )
+        .unwrap();
+        assert!(resolve(&db, "trae:a", "checkin").unwrap().enabled);
+
+        // 平台总闸仍能否决
+        platform_off(&db, "ima", "checkin");
+        let verdict = resolve(&db, "ima:b", "checkin").unwrap();
+        assert!(!verdict.enabled);
+        assert_eq!(verdict.blocked_by.as_deref(), Some("platform"));
+
+        // 账号总停用仍能否决
+        crate::app::accounts::repo::set_enabled(&db, "ima:b", false).unwrap();
+        assert_eq!(
+            resolve(&db, "ima:b", "checkin")
+                .unwrap()
+                .blocked_by
+                .as_deref(),
+            Some("account")
+        );
+
+        // 其它平台的签到仍是按需参与
+        seed(&db, "workbuddy:c", "workbuddy", true);
+        assert!(!resolve(&db, "workbuddy:c", "checkin").unwrap().enabled);
     }
 
     #[test]

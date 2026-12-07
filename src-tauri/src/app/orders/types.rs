@@ -70,7 +70,7 @@ impl OrderState {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Order {
-    /// 所属平台 = 适配器 id（xianyu / jd / taobao / pdd）
+    /// 所属平台 = 适配器 id（jd / taobao / pdd）
     pub platform: String,
     /// 归属账号标识（单账号场景为平台用户 id 或空串）
     pub account: String,
@@ -96,7 +96,7 @@ pub struct Order {
     pub paid_at: Option<String>,
     pub shipped_at: Option<String>,
     pub completed_at: Option<String>,
-    /// 平台特有字段（闲鱼币抵扣、Offer ID、发票四要素 …），导出为扩展列
+    /// 平台特有字段（Offer ID、发票四要素 …），导出为扩展列
     pub extra: BTreeMap<String, String>,
 }
 
@@ -238,7 +238,7 @@ pub struct CacheSummary {
 pub struct PageInfo {
     pub has_more: bool,
     pub total_count: Option<i64>,
-    /// 翻页游标（闲鱼 lastEndRow / 淘宝 nextPageIndex）
+    /// 翻页游标（淘宝 nextPageIndex 等）
     pub cursor: Option<String>,
 }
 

@@ -8,9 +8,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import type { LucideIcon } from 'lucide-react';
 import type { Capability } from '@/app/router';
 import { cn } from '@/components/ui/button';
-import { confirmAction } from '@/components/ui/confirm';
 import { Tooltip } from '@/components/ui/tooltip';
-import { runCmd } from '@/lib/cmd';
 import { trackSheen } from '@/lib/sheen';
 import { orderItems, reorderIds } from '@/lib/ui-state';
 import { navIcon } from './nav-icons';
@@ -49,8 +47,6 @@ export function MainDock({
   order: readonly string[];
   onOrderChange: (next: string[]) => void;
 }) {
-  const [quit, setQuit] = useState(false);
-  const [quitting, setQuitting] = useState(false);
   const [dragging, setDragging] = useState<string | null>(null);
   const [drop, setDrop] = useState<{ id: string; before: boolean } | null>(null);
   const [step, setStep] = useState(44);
@@ -64,22 +60,7 @@ export function MainDock({
   // 拖完 pointerup 会紧跟一次 click：不该顺手打开刚拖到的那个页面
   const suppressClick = useRef(false);
 
-  const doQuit = useCallback(async () => {
-    const ok = await confirmAction({
-      title: '退出 AI Manager',
-      message: '退出后后端进程结束，定时签到与自动任务都会停止。\n确定退出吗？',
-      danger: true,
-      okText: '退出',
-    });
-    if (!ok) return;
-    setQuitting(true);
-    // 正常回包是 null；后端退得太快连回包都断了也视为已经退出，不弹错误 toast。
-    await runCmd('app_quit', undefined, { onError: () => setQuit(true) });
-    setQuitting(false);
-    setQuit(true);
-  }, []);
-
-  // 能力页 + 三个非能力的系统入口，拉平后一起排序：Dock 上没有「固定区」，
+  // 能力页 + 搜索入口，拉平后一起排序：Dock 上没有「固定区」，
   // 否则用户拖过去的图标会在下一次渲染被弹回原组。
   const items = useMemo(() => {
     const list: DockItem[] = caps.map((cap) => ({
@@ -99,17 +80,9 @@ export function MainDock({
         group: '设置',
         run: onPalette,
       },
-      {
-        id: 'quit',
-        title: '关闭系统',
-        icon: navIcon('quit'),
-        active: false,
-        group: '设置',
-        run: () => void doQuit(),
-      },
     );
     return orderItems(list, (item) => item.id, order);
-  }, [caps, activeId, onNavigate, onPalette, doQuit, order]);
+  }, [caps, activeId, onNavigate, onPalette, order]);
 
   // 每组的第一项前面画竖线。顺序被用户改过也不重复画线：只认当前序列的分组切换。
   const groupStarts = useMemo(
@@ -176,7 +149,7 @@ export function MainDock({
   };
 
   const startDrag = (event: React.PointerEvent, id: string) => {
-    if (event.button !== 0 || quitting) return;
+    if (event.button !== 0) return;
     const button = event.currentTarget as HTMLButtonElement;
     // 一个位宽 = 图标宽 + gap。取布局宽度而不是 getBoundingClientRect：按下时图标可能正被放大；
     // 窄屏下按钮变小，按实际尺寸取，让位动画才不会跳动
@@ -258,7 +231,6 @@ export function MainDock({
         >
           {items.map((item, index) => {
             const Icon = item.icon;
-            const quittingItem = item.id === 'quit' && quitting;
             const scale = mag?.scales[index] ?? 1;
             const shift = dockShift(index, from, to, step) + (mag?.shifts[index] ?? 0);
             return (
@@ -272,8 +244,6 @@ export function MainDock({
                   data-dock-id={item.id}
                   aria-label={item.title}
                   aria-current={item.active ? 'page' : undefined}
-                  aria-busy={quittingItem || undefined}
-                  disabled={quittingItem}
                   onPointerMove={(event) => trackSheen(event.currentTarget, event)}
                   onPointerDown={(event) => startDrag(event, item.id)}
                   onKeyDown={(event) => {
@@ -308,15 +278,6 @@ export function MainDock({
           })}
         </nav>
       </div>
-      {quit && (
-        <div className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-bg/95 px-6 text-center backdrop-blur-sm">
-          <p className="text-base font-semibold text-fg">AI Manager 已退出</p>
-          <p className="text-sm text-muted">
-            后端进程已结束，定时任务不再运行。可以关闭此页面；
-            需要再用时从托盘启动器（或双击 start.cmd）重新启动。
-          </p>
-        </div>
-      )}
     </>
   );
 }

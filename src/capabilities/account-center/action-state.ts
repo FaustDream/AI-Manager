@@ -32,7 +32,7 @@ export const ACTION_FEATURES = {
 
 export type ToolbarAction = keyof typeof ACTION_FEATURES;
 
-const DISABLED_BY_SETTING = '该功能已在「设置 → 平台功能」中关闭';
+const DISABLED_BY_SETTING = '该功能已在「设置 → 常规 → 各软件功能」中关闭';
 const NO_PLATFORM = '当前账号所属平台都不提供这个功能';
 
 function cellOf(matrix: FeatureMatrix, platform: string, feature: string) {

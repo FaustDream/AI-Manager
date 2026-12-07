@@ -94,6 +94,11 @@ export interface DataTableProps<R> {
   /** 受控排序：给了它就由外部决定顺序，表头点击只回调 `onSortChange` */
   sort?: SortState | null;
   onSortChange?: (next: SortState | null) => void;
+  /**
+   * 表尾合计行：给一整行 `<tr>`，单元格由页面按列宽自己排。
+   * 只用来收口「合计」，不放操作——合计要跟着筛选一起变，放按钮会让人以为是全局操作。
+   */
+  footer?: ReactNode;
 }
 
 const headCls = (dense?: boolean) =>
@@ -182,6 +187,7 @@ export function DataTable<R>({
   defaultSort,
   sort,
   onSortChange,
+  footer,
 }: DataTableProps<R>) {
   const total = columns.length + (lead ? 1 : 0) + (trail ? 1 : 0);
   const [innerSort, setInnerSort] = useState<SortState | null>(
@@ -352,28 +358,35 @@ export function DataTable<R>({
                     {lead.cell(row)}
                   </td>
                 )}
-                {columns.map((col) => (
-                  <td
-                    key={col.key}
-                    className={cn(
-                      cellCls(dense),
-                      // 单行是默认：换行会把整行撑高，而同排其他列都单行
-                      !col.wrap && "whitespace-nowrap",
-                      col.truncate && "overflow-hidden text-ellipsis",
-                      col.align === "right" && "text-right tabular-nums",
-                      col.className,
-                    )}
-                  >
-                    <Hint
-                      content={col.title?.(row)}
-                      focusable={false}
-                      wide
-                      className="block"
+                {columns.map((col) => {
+                  // 截断值必须有到达完整值的路径。Tooltip 挂在格内 span 上且不可聚焦，
+                  // 行级键盘导航经过这里不会触发它；用原生 title 兜住这一条路径，
+                  // 鼠标悬停 Radix 提示照常。只给真正有值且被截断的格加，不铺满全表。
+                  const full = col.title?.(row);
+                  return (
+                    <td
+                      key={col.key}
+                      title={col.truncate && full ? full : undefined}
+                      className={cn(
+                        cellCls(dense),
+                        // 单行是默认：换行会把整行撑高，而同排其他列都单行
+                        !col.wrap && "whitespace-nowrap",
+                        col.truncate && "overflow-hidden text-ellipsis",
+                        col.align === "right" && "text-right tabular-nums",
+                        col.className,
+                      )}
                     >
-                      {col.cell(row)}
-                    </Hint>
-                  </td>
-                ))}
+                      <Hint
+                        content={full}
+                        focusable={false}
+                        wide
+                        className="block"
+                      >
+                        {col.cell(row)}
+                      </Hint>
+                    </td>
+                  );
+                })}
                 {trail && (
                   <td
                     className={cn(cellCls(dense), "whitespace-nowrap text-right")}
@@ -386,6 +399,10 @@ export function DataTable<R>({
           );
         })}
       </tbody>
+      {/* 合计行贴在表体下方：用 tfoot 而不是再拼一张表，列宽与表体自动对齐 */}
+      {footer ? (
+        <tfoot className="[&>tr>td]:border-t [&>tr>td]:border-line-strong">{footer}</tfoot>
+      ) : null}
     </table>
   );
 }

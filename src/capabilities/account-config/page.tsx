@@ -7,10 +7,10 @@
 // 所以先取最新配置再只覆盖本页编辑的字段，不静默写回别处的改动。
 // 各平台的开关改动各自即时保存，不跟着参数一起提交。
 import { useEffect, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Section } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/form';
+import { Input, StateBlock } from '@/components/ui/form';
 import { Picker } from '@/components/ui';
 import { toast } from '@/components/ui/toast';
 import { queryCmd, runCmd, useBusy } from '@/lib/cmd';
@@ -22,15 +22,43 @@ import { ScheduleCard } from './schedule-card';
 export default function AccountConfigPage() {
   const qc = useQueryClient();
   const { busy, run } = useBusy();
-  const [draft, setDraft] = useState<AppConfig | null>(null);
-
+  // 配置是本地文件：走查询缓存，空闲预取过就直接有值，不必等一次请求再把整页留白。
+  const config = useQuery<AppConfig>({
+    queryKey: ['config'],
+    queryFn: () => queryCmd('config_get'),
+    staleTime: 60_000,
+  });
+  const [draft, setDraft] = useState<AppConfig | null>(config.data ?? null);
   useEffect(() => {
-    void queryCmd('config_get')
-      .then(setDraft)
-      .catch(() => {});
-  }, []);
+    if (!draft && config.data) setDraft(config.data);
+  }, [config.data, draft]);
 
-  if (!draft) return null;
+  // 下面这只是「运行参数」区：另外两张卡片不依赖 draft，先渲染出来，
+  // 本地配置没到时只留一处细提示，不让整页跟着转圈。
+  if (!draft) {
+    return (
+      <div className="flex flex-col gap-4">
+        <PlatformConfigCard />
+        <div id="account-task-schedule" className="scroll-mt-6">
+          <ScheduleCard />
+        </div>
+        {config.isError ? (
+          <div className="rounded-sm border border-line bg-card">
+            <StateBlock
+              kind="error"
+              title="读取本地配置失败"
+              detail="重启后端后再试；也可以点这里重试。"
+              onRetry={() => void config.refetch()}
+            />
+          </div>
+        ) : (
+          <div className="rounded-sm border border-line bg-card px-4 py-3 text-xs text-muted" role="status">
+            <span className="skeleton-in">正在读取本地配置…</span>
+          </div>
+        )}
+      </div>
+    );
+  }
   const patch = (change: Partial<AppConfig>) => setDraft({ ...draft, ...change });
 
   const save = () =>
@@ -52,18 +80,24 @@ export default function AccountConfigPage() {
     });
 
   const restore = () =>
-    void queryCmd('config_get')
-      .then(setDraft)
-      .catch(() => toast('读取配置失败'));
+    void config.refetch().then((result) => {
+      if (result.data) setDraft(result.data);
+      else toast('读取配置失败');
+    });
 
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col gap-4">
     <PlatformConfigCard />
     <div id="account-task-schedule" className="scroll-mt-6">
       <ScheduleCard />
     </div>
-    <Section title="运行参数" note="data\config.toml · 越界值保存时按允许范围修正">
-      <div className="grid gap-4 md:grid-cols-2">
+    <Section
+      title={<span className="text-md">运行参数</span>}
+      note="data\config.toml · 越界值保存时按允许范围修正"
+      className="rounded-sm border-line-strong shadow-none"
+      bodyClassName="p-4"
+    >
+      <div className="grid gap-x-6 gap-y-3 md:grid-cols-2">
         <label className="flex items-center gap-4 text-sm">
           <span className="w-28 shrink-0 text-muted">签到并发</span>
           <Picker
@@ -95,7 +129,7 @@ export default function AccountConfigPage() {
             type="number"
             min={3}
             max={120}
-            className="w-24"
+            className="w-24 tabular-nums"
             value={draft.network.timeout_secs}
             onChange={(e) =>
               patch({
@@ -122,7 +156,7 @@ export default function AccountConfigPage() {
             type="number"
             min={10}
             max={500}
-            className="w-24"
+            className="w-24 tabular-nums"
             value={draft.activity.travel_events_limit}
             onChange={(e) =>
               patch({
@@ -153,9 +187,9 @@ export default function AccountConfigPage() {
       </div>
 
       {/* CodeBuddy 两个客户端的数据目录：改过安装/配置目录才需要填。 */}
-      <div className="mt-3 border-t border-line pt-3">
-        <div className="mb-1 text-xs font-semibold text-fg2">CodeBuddy 客户端目录（可选）</div>
-        <div className="grid gap-4 md:grid-cols-2">
+      <div className="mt-4 border-t border-line pt-3">
+        <div className="mb-2 text-xs font-semibold text-fg2">CodeBuddy 客户端目录（可选）</div>
+        <div className="grid gap-x-6 gap-y-3 md:grid-cols-2">
           <label className="flex items-center gap-4 text-sm">
             <span className="w-28 shrink-0 text-muted">CodeBuddy IDE</span>
             <Input
@@ -181,9 +215,9 @@ export default function AccountConfigPage() {
         </div>
       </div>
 
-      <details className="mt-4 rounded-xl border border-line bg-bg/50 px-4 py-2.5 text-xs text-muted">
+      <details className="mt-4 border-t border-line pt-3 text-xs text-muted">
         <summary className="cursor-pointer font-medium text-fg2">参数说明</summary>
-        <dl className="mt-3 grid gap-x-8 gap-y-2 md:grid-cols-2">
+        <dl className="mt-3 grid gap-x-6 gap-y-2 md:grid-cols-2">
           {[
             ['签到并发', '同时跑几个账号的签到。调大更快，但同一平台短时间请求过多更容易被限流；网络差或常失败时调回 1-2。'],
             ['账号间隔', '两个账号之间等多久再发下一个。调大更稳、更不容易被限流，代价是一轮签到更慢；0 = 不等待。'],
@@ -203,11 +237,24 @@ export default function AccountConfigPage() {
       </details>
 
       <div className="mt-3 flex items-center gap-2">
-        <Button size="sm" variant="primary" loading={busy === 'config'} disabled={busy === 'config'} onClick={save}>
+        <Button
+          size="sm"
+          variant="primary"
+          className="rounded-sm shadow-none"
+          loading={busy === 'config'}
+          disabled={busy === 'config'}
+          onClick={save}
+        >
           保存配置
         </Button>
-        <Button size="sm" variant="ghost" disabled={busy === 'config'} onClick={restore}>
-          还原
+        <Button
+          size="sm"
+          variant="ghost"
+          className="rounded-sm shadow-none"
+          disabled={busy === 'config'}
+          onClick={restore}
+        >
+          重新读取
         </Button>
       </div>
     </Section>

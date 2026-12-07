@@ -3,7 +3,7 @@ import type { OrderState } from "./OrderState";
 
 export type Order = { 
 /**
- * 所属平台 = 适配器 id（xianyu / jd / taobao / pdd）
+ * 所属平台 = 适配器 id（jd / taobao / pdd）
  */
 platform: string, 
 /**
@@ -23,6 +23,6 @@ status: string,
  */
 orderState: OrderState, shopName: string, receiverName: string, receiverAddress: string, receiverPhone: string, logisticsCompany: string, trackingNo: string, paidAt: string | null, shippedAt: string | null, completedAt: string | null, 
 /**
- * 平台特有字段（闲鱼币抵扣、Offer ID、发票四要素 …），导出为扩展列
+ * 平台特有字段（Offer ID、发票四要素 …），导出为扩展列
  */
 extra: { [key: string]: string }, };

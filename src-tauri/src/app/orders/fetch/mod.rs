@@ -1,6 +1,6 @@
 //! 抓取编排：取消、增量基准、进度事件、写库与收尾。
 //!
-//! 平台差异收在各自文件里（jd / taobao / pdd / xianyu），这一层只做三件事：
+//! 平台差异收在各自文件里（jd / taobao / pdd），这一层只做三件事：
 //! - 同一平台同一时刻只跑一轮（`active` 表就是锁）；
 //! - 每页解析出的订单走同一条 `ingest`（去重写库 + `orders:captured` 事件）；
 //! - 生命周期事件 `orders:fetch` 的 started / progress / completed 由这里统一发。
@@ -8,7 +8,6 @@
 pub mod jd;
 pub mod pdd;
 pub mod taobao;
-pub mod xianyu;
 
 use crate::app::config::OrdersConfig;
 use crate::app::error::{AppError, ErrorKind, Result};
@@ -243,7 +242,6 @@ impl FetchManager {
             "jd" => jd::fetch(&ctx, &request).await,
             "taobao" => taobao::fetch(&ctx, &request).await,
             "pdd" => pdd::fetch(&ctx, &request).await,
-            "xianyu" => xianyu::fetch(&ctx, &request).await,
             _ => Err(AppError::new(ErrorKind::Invalid, "未知平台")),
         };
 

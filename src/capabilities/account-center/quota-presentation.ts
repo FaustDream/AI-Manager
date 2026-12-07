@@ -17,16 +17,31 @@ export const QUOTA_POLL_MS = 15_000;
 export const HY4_PROBE_MODEL = 'hy4flash-free';
 export const DEEPSEEK_PROBE_MODEL = 'deepseek-v4.1-flash';
 
-/** 展示行：label 与后端下发的 label 对齐，probeModel 用于发刷新命令。 */
-export const FREE_QUOTA_MODELS: ReadonlyArray<{ label: string; probeModel: string }> = [
-  { label: 'Hy4 flash', probeModel: HY4_PROBE_MODEL },
-  { label: 'DeepSeek V4.1 Flash', probeModel: DEEPSEEK_PROBE_MODEL },
-];
+type FreeQuotaModel = { label: string; probeModel: string };
+
+const HY4_ROW: FreeQuotaModel = { label: 'Hy4 flash', probeModel: HY4_PROBE_MODEL };
+const DEEPSEEK_ROW: FreeQuotaModel = {
+  label: 'DeepSeek V4.1 Flash',
+  probeModel: DEEPSEEK_PROBE_MODEL,
+};
+
+/** 国内版默认只有 Hy4；国内版账号不显示 DeepSeek，也不为它发探测请求。 */
+export const FREE_QUOTA_MODELS: ReadonlyArray<FreeQuotaModel> = [HY4_ROW];
+
+/**
+ * 按版本给出免费额度行：国际版多一行 DeepSeek，与后端按版本下发的额度行一致。
+ */
+export function freeQuotaModels(intl: boolean): ReadonlyArray<FreeQuotaModel> {
+  return intl ? [HY4_ROW, DEEPSEEK_ROW] : FREE_QUOTA_MODELS;
+}
+
+/** SSE 用两版模型并集按 label 查：国际版 DeepSeek 的推送才不会丢读数。 */
+const ALL_FREE_QUOTA_MODELS: ReadonlyArray<FreeQuotaModel> = [HY4_ROW, DEEPSEEK_ROW];
 
 /**
  * SSE 推送按 iid 分组，界面按 `iid|模型` 索引，这里做一次转换。
  * 用 label 而不是 model 对齐：后端 model 口径有 hy4flash-free / hy4-flash-free /
- * hy4-flash 多种写法，而 label 始终收敛到 FREE_QUOTA_MODELS 的两类，不会因换口径漏读。
+ * hy4-flash 多种写法，而 label 始终收敛到两版模型的两类，不会因换口径漏读。
  */
 export function quotaPayloadToLiveMap(
   payload: Record<string, ModelFreeQuota[]>,
@@ -35,7 +50,7 @@ export function quotaPayloadToLiveMap(
   for (const [iid, rows] of Object.entries(payload)) {
     if (!Array.isArray(rows)) continue;
     for (const quota of rows) {
-      const probe = FREE_QUOTA_MODELS.find((m) => m.label === quota?.label)?.probeModel;
+      const probe = ALL_FREE_QUOTA_MODELS.find((m) => m.label === quota?.label)?.probeModel;
       if (!probe) continue;
       out[`${iid}|${probe}`] = quota;
     }

@@ -8,9 +8,11 @@ import { cn } from './button';
 // （文本输入被鼠标点中也匹配 :focus-visible，所以打字时环一定在）、
 // invalid 转危险色、disabled 降透明度并换光标。
 const FIELD_BASE =
-  'rounded-md border border-line bg-bg px-2.5 py-1.5 text-sm text-fg placeholder:text-muted ' +
+  // 输入框边界用控件档（line-strong）而不是装饰档（line）：后者为透亮减淡后，
+  // 表单会跟着一起消失。hover 再深一档到 fg2，指向性明确。
+  'rounded-md border border-line-strong bg-card px-2.5 py-1.5 text-sm text-fg placeholder:text-muted ' +
   'transition-[border-color,background-color,opacity] duration-[var(--dur-1)] ' +
-  'hover:border-line-strong disabled:cursor-default disabled:opacity-55';
+  'hover:border-fg2 disabled:cursor-default disabled:opacity-55';
 
 const invalidCls = (invalid?: boolean) => invalid && 'border-bad hover:border-bad';
 
@@ -60,7 +62,13 @@ export function Checkbox({ className, ...props }: InputHTMLAttributes<HTMLInputE
   return (
     <input
       type="checkbox"
-      className={cn('h-3.5 w-3.5 shrink-0 cursor-pointer accent-[var(--color-accent)]', className)}
+      className={cn(
+        // 可见尺寸维持密集表格的 14px，命中区用伪元素扩到 WCAG 2.5.8 的 24px；
+        // 伪元素放在控件自身，装饰层不能吞掉相邻控件的点击。
+        'relative h-3.5 w-3.5 shrink-0 cursor-pointer accent-[var(--color-accent)]',
+        'after:absolute after:-inset-[5px] after:content-[""]',
+        className,
+      )}
       {...props}
     />
   );

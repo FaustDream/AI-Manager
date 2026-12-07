@@ -77,6 +77,14 @@ const CONFIG: Record<string, Partial<PlatformPresentation>> = {
   },
 };
 
+/**
+ * 签到随账号自动参与的平台：卡片上不摆「参与自动签到」开关，也不必手动打开。
+ * 与后端 `task_resolver::checkin_automatic` 同一口径；只决定入口显隐，不改任何任务行为。
+ */
+const AUTO_CHECKIN_PLATFORMS = new Set(['trae', 'ima']);
+export const checkinIsAutomatic = (platform: string): boolean =>
+  AUTO_CHECKIN_PLATFORMS.has(platform);
+
 export function presentationFor(key: string, platform: string): PlatformPresentation {
   const configured = CONFIG[key] ?? {};
   return {

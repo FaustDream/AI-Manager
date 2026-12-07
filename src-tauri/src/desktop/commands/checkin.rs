@@ -6,6 +6,8 @@ use super::*;
 
 /// 「刷新积分」：刷余额，需要签到的平台顺带刷签到状态（否则平台侧已签的账号
 /// 会一直停在「待查询」）。真正的并发与失败兜底在 `Service::credits_batch`。
+/// 这批里的 ZCode 账号顺带刷新额度：等它刷完再返回，界面在命令返回后重取列表，
+/// 卡片上的额度与积分就是同一时刻的。
 /// `trigger` 由客户端声明（按钮点击缺省 `user`、总览页自动补刷传 `auto`），
 /// 未知值经 `normalize_trigger` 归一化为 `user`，任意字符串不透传进动作日志。
 pub async fn checkin_credits(
@@ -13,14 +15,17 @@ pub async fn checkin_credits(
     iids: Vec<String>,
     trigger: Option<String>,
 ) -> std::result::Result<Vec<(String, crate::types::CreditSnapshot)>, String> {
+    let trigger = crate::app::checkin::normalize_trigger(trigger.as_deref());
     // 并发、失败兜底与逐条失败日志都在 Service::credits_batch 里，命令层只转接
-    Ok(state
-        .checkin
-        .credits_batch(
-            &iids,
-            crate::app::checkin::normalize_trigger(trigger.as_deref()),
-        )
-        .await)
+    let report = state.checkin.credits_batch(&iids, trigger).await;
+    crate::app::zcode::quota::refresh_alongside_credits(
+        state.db.clone(),
+        state.checkin.http().clone(),
+        &iids,
+        trigger,
+    )
+    .await;
+    Ok(report)
 }
 
 /// 「签到 · 积分」：一个入口先刷余额，再对今天还没签的账号签到。

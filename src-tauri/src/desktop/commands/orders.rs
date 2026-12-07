@@ -61,6 +61,13 @@ pub async fn orders_all(state: &AppState) -> std::result::Result<Vec<Order>, Str
     runtime::blocking(move || store.all())
         .await
         .map_err(err_text)?
+        // 只返回仍注册的平台：已下线平台的历史订单留在库里不动，
+        // 但不再出现在列表、统计与导出里，否则界面会冒出一个点不进去的平台。
+        .map(|rows| {
+            rows.into_iter()
+                .filter(|order| crate::app::orders::is_known_platform(&order.platform))
+                .collect::<Vec<_>>()
+        })
         .map_err(err_text)
 }
 

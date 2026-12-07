@@ -147,6 +147,7 @@ impl Provider for WorkBuddyProvider {
         CredentialShape {
             kind: CredentialKind::ProfilePack,
             label: "会话档案包".into(),
+            noun: "登录档案".into(),
             // 一个 uid 一份档案 = 一个账号；国内版与国际版各自独立
             multi_account: true,
             switchable: true,
@@ -335,12 +336,13 @@ impl Provider for WorkBuddyProvider {
 
     async fn checkin(&self, cred: &Credential, http: &dyn Http) -> Result<ActionResult> {
         if !self.requires_checkin() {
+            // 国际版没有签到玩法：归到「跳过」，不能算签到失败。
             return Ok(ActionResult {
-                ok: false,
+                ok: true,
                 message: "WorkBuddy 国际版无需签到".into(),
                 granted: None,
                 validity_days: None,
-                already: false,
+                already: true,
             });
         }
         let body = self.post(cred, http, "daily-checkin", &json!({})).await?;

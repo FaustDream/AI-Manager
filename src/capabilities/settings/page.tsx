@@ -1,7 +1,6 @@
-// 设置中心：通用（主题/桌面通知）、维护（本地服务/空间/回收站）与关于。
+// 设置中心：通用（主题/桌面通知）、维护（本地服务/空间）与关于。
 // 日志页收在这里做二级标签；capabilities/logs 只提供内容，不再占一级导航。
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { confirmAction } from '@/components/ui/confirm';
 import { queryCmd, runCmd, useBusy } from '@/lib/cmd';
 import { useEffect, useMemo, useState } from 'react';
 import { Info, SlidersHorizontal, Wrench, type LucideIcon } from 'lucide-react';
@@ -12,7 +11,6 @@ import { fmtSize } from '@/lib/format';
 import { numOr } from '@/lib/num';
 import { Button } from '@/components/ui/button';
 import { Section } from '@/components/ui/card';
-import { Dialog } from '@/components/ui/dialog';
 import { Input, SkeletonBlock, StateBlock } from '@/components/ui/form';
 import { Hint, Switch, Tabs, Tag, Tooltip } from '@/components/ui';
 import { toast } from '@/components/ui/toast';
@@ -34,11 +32,10 @@ import type {
   CapabilityMatrix,
   HealthReport,
   SelfcheckReport,
-  SpaceEntry,
   SpaceReport,
 } from '@/lib/types';
 
-// 设置页只留三块：常规（外观 / 页面入口 / 通知）、维护（空间 / 回收站）、
+// 设置页只留三块：常规（外观 / 页面入口 / 通知）、维护（空间）、
 // 关于（自检 / 已知限制 / 版本）。定时任务在账号配置页，日志收在本页二级标签。
 type TabKey = 'general' | 'maintenance' | 'about';
 
@@ -55,12 +52,7 @@ export default function SettingsPage() {
           <ConfigPane />
         </>
       )}
-      {tab === 'maintenance' && (
-        <>
-          <RuntimePane />
-          <MaintenancePane />
-        </>
-      )}
+      {tab === 'maintenance' && <RuntimePane />}
       {tab === 'about' && (
         <>
           {/* 顺序固定为 网络自检 → 已知限制 → 关于与更新：先排障，再看约束，最后才是版本 */}
@@ -595,121 +587,4 @@ function RuntimePane() {
   );
 }
 
-function MaintenancePane() {
-  const qc = useQueryClient();
-  const { busy, run: runBusy } = useBusy();
-  const trash = useQuery<SpaceEntry[]>({
-    queryKey: ['maint-trash'],
-    queryFn: () => queryCmd('maintenance_trash'),
-  });
-  // 批次明细收进对话框：设置页只留一行摘要
-  const [trashOpen, setTrashOpen] = useState(false);
-  return (
-    <div className="flex min-w-0 flex-col gap-5">
-      {/* 摘要行：批次明细与逐批删除收进对话框，设置页不再被回收站列表撑高 */}
-      <Section
-        title="平台技能回收站"
-        note={
-          (trash.isError
-            ? '读取失败'
-            : (trash.data ?? []).length > 0
-              ? `${(trash.data ?? []).length} 个批次 · 共 ${fmtSize((trash.data ?? []).reduce((sum, batch) => sum + batch.size, 0))}`
-              : '空的') + ' · 移除技能时副本先进这里，确认后再清空；会话删除不进回收站'
-        }
-        actions={
-          (trash.data ?? []).length > 0 && (
-            <>
-              <Button size="sm" onClick={() => setTrashOpen(true)}>
-                查看批次
-              </Button>
-              <Button
-                size="sm"
-                variant="danger"
-                loading={busy === 'purge'}
-                disabled={!!busy}
-                onClick={() =>
-                  runBusy('purge', async () => {
-                    if (!(await confirmAction({ title: '确认操作', message: '清空整个回收站？不可恢复。', danger: true }))) return;
-                    const bytes = await runCmd('maintenance_purge_trash', { tag: null });
-                    if (bytes === undefined) return;
-                    toast(`已释放 ${fmtSize(bytes)}`);
-                    qc.invalidateQueries({ queryKey: ['maint-trash'] });
-                    qc.invalidateQueries({ queryKey: ['space'] });
-                  })
-                }
-              >
-                清空
-              </Button>
-            </>
-          )
-        }
-      />
-
-      <Dialog
-        open={trashOpen}
-        title="平台技能回收站"
-        subtitle="移除平台技能时副本先放这里；会话删除不进回收站"
-        onClose={() => setTrashOpen(false)}
-        wide
-        footer={
-          <>
-            {(trash.data ?? []).length > 0 && (
-              <Button
-                variant="danger"
-                loading={busy === 'purge'}
-                disabled={!!busy}
-                onClick={() =>
-                  runBusy('purge', async () => {
-                    if (!(await confirmAction({ title: '确认操作', message: '清空整个回收站？不可恢复。', danger: true }))) return;
-
-                      const bytes = await runCmd('maintenance_purge_trash', { tag: null });
-
-                      if (bytes === undefined) return;
-                      toast(`已释放 ${fmtSize(bytes)}`);
-                      qc.invalidateQueries({ queryKey: ['maint-trash'] });
-                      qc.invalidateQueries({ queryKey: ['space'] });
-
-                  })
-                }
-              >
-                清空回收站
-              </Button>
-            )}
-            <Button onClick={() => setTrashOpen(false)}>关闭</Button>
-          </>
-        }
-      >
-        {(trash.data ?? []).length === 0 && <p className="text-sm text-muted">空的。</p>}
-        {(trash.data ?? []).map((batch) => (
-          <div key={batch.path} className="flex items-center gap-2 border-b border-line px-1 py-1.5 text-sm last:border-b-0">
-            <Hint className="flex-1 truncate font-mono text-xs" content={batch.path}>{batch.name}</Hint>
-            <span className="tabular-nums text-muted">{fmtSize(batch.size)}</span>
-            <Button
-              size="sm"
-              variant="danger"
-              loading={busy === `purge:${batch.name}`}
-              disabled={!!busy}
-              onClick={() =>
-                runBusy(`purge:${batch.name}`, async () => {
-                  if (!(await confirmAction({ title: '确认操作', message: `彻底删除批次 ${batch.name}？不可恢复。`, danger: true }))) return;
-
-                    const bytes = await runCmd('maintenance_purge_trash', { tag: batch.name });
-
-                    if (bytes === undefined) return;
-                    toast(`已释放 ${fmtSize(bytes)}`);
-                    qc.invalidateQueries({ queryKey: ['maint-trash'] });
-                    qc.invalidateQueries({ queryKey: ['space'] });
-
-                })
-              }
-            >
-              删除
-            </Button>
-          </div>
-        ))}
-      </Dialog>
-
-    </div>
-  );
-}
 

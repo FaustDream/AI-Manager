@@ -382,7 +382,7 @@ pub fn snapshot(hub: &Hub) -> HubSnapshot {
     let skills = skills::scan(hub)
         .into_iter()
         .map(|info| {
-            let origin = origins.get(&info.name).cloned().unwrap_or_default();
+            let origin = origins.get(&info.folder).cloned().unwrap_or_default();
             SkillRow {
                 states: skills::states(hub, &info)
                     .into_iter()

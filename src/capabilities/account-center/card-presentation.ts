@@ -9,7 +9,7 @@ import { TRANSIENT_FAIL, type Cell } from './columns';
 
 export type Tone = NonNullable<Cell['tone']>;
 
-/** 色点的口径：比文字色多一档「中性」——有结论，但不带任何警示（如「凭据已保存」）。 */
+/** 色点的口径：比文字色多一档「中性」——有结论，但不带任何警示（如「登录态已保存」）。 */
 export type DotTone = Tone | 'neutral';
 
 const LOGIN_DOT: Record<LoginStateKind, DotTone> = {
@@ -29,7 +29,7 @@ export function loginDotTone(kind: LoginStateKind): DotTone {
 
 /**
  * Token 有效期：只给「完整凭据 + 平台可写回」的账号显示。
- * 与凭据到期分开读——这里只认 token 自带的 exp，刷新也只是重扫客户端取最新值。
+ * 与登录形态到期分开读——这里只认 token 自带的 exp，刷新也只是重扫客户端取最新值。
  */
 export function tokenState(token: { value: number | null | undefined; error: boolean }): {
   text: string;

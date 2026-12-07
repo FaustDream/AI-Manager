@@ -72,6 +72,18 @@ fn client_key(edition: &str) -> &'static str {
     }
 }
 
+/// 会话归属改写：只更新 `user_id` 这一列，正文与任务一个字节都不碰。
+/// 同一软件的多账号共用一份会话，账号只是持有引用——恢复即建立引用，不是复制副本。
+/// 抽出来是为了让这条语义能被单测锁定，防止以后被改成搬正文。
+fn reassign_ownership(conn: &rusqlite::Connection, uid: &str) -> Result<usize> {
+    conn.execute(
+        "UPDATE sessions SET user_id = ?1
+         WHERE transport = 'local' AND user_id <> ?1",
+        [uid],
+    )
+    .map_err(|e| AppError::new(ErrorKind::Sqlite, format!("改归属失败：{e}")))
+}
+
 /// `edition` 取 `cn` / `intl`。`uid` 是目标账号的 uid，`subject` 是执行记录里的主体名。
 pub fn account(roots: &Roots, edition: &str, uid: &str, subject: &str) -> Result<RestoreReport> {
     run(roots, edition, uid, subject)
@@ -182,15 +194,7 @@ fn run(roots: &Roots, edition: &str, uid: &str, subject: &str) -> Result<Restore
         return Err(e);
     }
 
-    let changed = conn
-        .execute(
-            "UPDATE sessions SET user_id = ?1
-             WHERE transport = 'local' AND user_id <> ?1",
-            [uid],
-        )
-        .map_err(|e| AppError::new(ErrorKind::Sqlite, format!("改归属失败：{e}")));
-
-    let changed = match changed {
+    let changed = match reassign_ownership(&conn, uid) {
         Ok(changed) => changed,
         Err(e) => {
             fail("改写归属", "写会话库失败", "重新授权该账号后可重试", &e);
@@ -263,5 +267,52 @@ mod tests {
         assert_eq!(edition_of("u1@intl"), "intl");
         assert_eq!(edition_of("u1"), "cn");
         assert_eq!(uid_of("u1@intl"), "u1");
+    }
+
+    /// 恢复只改归属引用：同一会话换账号后仍是同一行、同一正文，
+    /// 不会因为「给另一个账号用」而复制出第二份。云端会话不参与。
+    #[test]
+    fn restore_reassigns_owner_without_copying_body() {
+        use rusqlite::Connection;
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sessions (
+                id TEXT PRIMARY KEY,
+                user_id TEXT,
+                transport TEXT,
+                title TEXT,
+                cwd TEXT
+             );
+             INSERT INTO sessions VALUES
+                ('s1', 'alice', 'local', '会话A', '/p1'),
+                ('s2', 'bob',   'local', '会话B', '/p2'),
+                ('s3', 'alice', 'cloud', '会话C', '/p3');",
+        )
+        .unwrap();
+
+        let changed = reassign_ownership(&conn, "bob").unwrap();
+        // alice 的本地会话转到 bob；bob 自己的不算变化；cloud 不碰
+        assert_eq!(changed, 1);
+
+        let rows: Vec<(String, String, String, String)> = {
+            let mut stmt = conn
+                .prepare("SELECT id, user_id, transport, title FROM sessions ORDER BY id")
+                .unwrap();
+            let iter = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                    ))
+                })
+                .unwrap();
+            iter.filter_map(|row| row.ok()).collect()
+        };
+        assert_eq!(rows.len(), 3, "行数不变：没有复制、没有删除");
+        assert_eq!(rows[0], ("s1".into(), "bob".into(), "local".into(), "会话A".into()));
+        assert_eq!(rows[1], ("s2".into(), "bob".into(), "local".into(), "会话B".into()));
+        assert_eq!(rows[2], ("s3".into(), "alice".into(), "cloud".into(), "会话C".into()), "云端会话归属不动");
     }
 }

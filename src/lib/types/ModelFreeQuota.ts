@@ -6,7 +6,7 @@ export type ModelFreeQuota = {
  */
 model: string, 
 /**
- * 界面短名；只展示 Hy4 flash / DeepSeek V4.1 Flash 两类
+ * 界面短名；国内版只展示 Hy4 flash，国际版还展示 DeepSeek V4.1 Flash
  */
 label: string, 
 /**

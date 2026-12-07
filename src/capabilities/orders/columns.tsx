@@ -44,7 +44,7 @@ export function orderColumns(platforms: PlatformInfo[]): Column<Order>[] {
       sortValue: (order) => amountOf(order),
       cell: (order) =>
         order.paidAmount ? (
-          <span className="tabular-nums text-fg">¥{fmtAmount(amountOf(order))}</span>
+          <span className="font-medium tabular-nums text-fg">¥{fmtAmount(amountOf(order))}</span>
         ) : (
           <span className="text-muted">—</span>
         ),

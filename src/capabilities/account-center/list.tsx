@@ -13,14 +13,13 @@ import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useQueries } from '@tanstack/react-query';
 import { cn } from '@/components/ui/button';
 import { SkeletonBlock } from '@/components/ui/form';
-import { Switch, Tooltip } from '@/components/ui';
-import { ICONS, IconCopy, IconLoading, type IconName } from '@/components/ui/icons';
+import { Meter, Switch } from '@/components/ui';
+import { ICONS, IconLoading, type IconName } from '@/components/ui/icons';
 import { toast } from '@/components/ui/toast';
 import type { CapabilityCheck } from '@/lib/capabilities';
 import { errMsg, queryCmd } from '@/lib/cmd';
 import { listen } from '@/lib/events';
 import { featurePlatform } from '@/lib/features';
-import { errText } from '@/lib/ipc';
 import type {
   AccountLoginState,
   AccountView,
@@ -44,6 +43,7 @@ import {
 } from './card-presentation';
 import { COLUMNS, WEB_LOGIN_SOURCE, type Cell } from './columns';
 import {
+  checkinIsAutomatic,
   gateUsable,
   gateVisible,
   groupAccounts,
@@ -54,7 +54,7 @@ import {
   type GroupActionKey,
 } from './platform-presentation';
 import {
-  FREE_QUOTA_MODELS,
+  freeQuotaModels,
   QUOTA_NO_SOURCE_TOAST,
   QUOTA_POLL_MS,
   quotaLeft,
@@ -105,7 +105,7 @@ function Dot({ tone }: { tone: DotTone }) {
  */
 function SegmentedRow({ items }: { items: React.ReactNode[] }) {
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-xs leading-tight">
+    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 text-xs">
       {items.map((item, at) => (
         <span key={at} className="inline-flex min-w-0 max-w-full items-center gap-1.5">
           {at > 0 && (
@@ -127,7 +127,7 @@ function SummaryText({ segment }: { segment: SummarySegment }) {
     return (
       <span className={cn('inline-flex min-w-0 items-baseline gap-1', tone)}>
         <span className="text-muted">{segment.label}</span>
-        <span className="truncate text-base font-semibold tracking-tight tabular-nums">{segment.text}</span>
+        <span className="truncate text-lg font-semibold tracking-tight tabular-nums">{segment.text}</span>
       </span>
     );
   }
@@ -139,8 +139,15 @@ function SummaryText({ segment }: { segment: SummarySegment }) {
  * 只回答「这个号现在能不能用」；凭据形态是点开详情才关心的细节，不在卡片上占位。
  */
 function LoginPill({ state }: { state: AccountLoginState }) {
+  // 当前登录是这一屏的主锚点：只给它强调色底，其余结论保持中性，不跟状态色抢注意力。
+  const current = state.kind === 'current';
   return (
-    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-card px-2 py-1 text-xs font-medium leading-none text-fg2 ring-1 ring-inset ring-line">
+    <span
+      className={cn(
+        'inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-1 text-xs font-medium leading-none ring-1 ring-inset',
+        current ? 'bg-accent-soft text-accent-strong ring-accent/20' : 'bg-card text-fg2 ring-line',
+      )}
+    >
       <Dot tone={loginDotTone(state.kind)} />
       {state.label}
     </span>
@@ -194,42 +201,6 @@ function CellText({
       </span>
       {cell.sub && <span className="block truncate text-xs leading-tight text-muted">{cell.sub}</span>}
     </span>
-  );
-}
-
-/**
- * UID 复制：按需取一次（列表载荷不带 uid），点一下复制，悬浮给气泡说明。
- *
- * 不在挂载时给每张卡发一次请求——那会把「打开页面」变成 N 次读库；
- * 也不在卡片上铺开 UID 文本，它属于「用到才看」的元信息。
- */
-function UidButton({ iid, name }: { iid: string; name: string }) {
-  const [busy, setBusy] = useState(false);
-  const copy = async () => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      const uid = await queryCmd('account_uid', { iid });
-      if (!uid) return;
-      await navigator.clipboard.writeText(uid);
-      toast(`已复制「${name}」的 UID`);
-    } catch (e) {
-      toast(`UID 读取失败：${errText(e)}`);
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <Tooltip content={'复制 UID\n把账号 ID 复制到剪贴板'}>
-      <button
-        type="button"
-        onClick={() => void copy()}
-        aria-label={`复制「${name}」的 UID`}
-        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-sm text-muted transition-colors duration-[var(--dur-1)] hover:bg-hover hover:text-accent"
-      >
-        {busy ? <IconLoading size={13} className="animate-spin" /> : <IconCopy size={13} />}
-      </button>
-    </Tooltip>
   );
 }
 
@@ -336,7 +307,7 @@ function DragHandle({
   return (
     <button
       type="button"
-      className="cursor-grab select-none rounded-sm px-0.5 text-xs text-muted/0 transition-colors duration-[var(--dur-1)] hover:text-muted group-hover:text-muted"
+      className="cursor-grab select-none rounded-sm px-0.5 text-xs text-muted/40 transition-colors duration-[var(--dur-1)] hover:text-muted group-hover:text-muted"
       onPointerDown={(e) => props.startDrag(e, row.iid)}
       onKeyDown={(e) => {
         if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
@@ -512,6 +483,11 @@ function platformOf(row: AccountView): string {
   return featurePlatform(row.platform, row.iid);
 }
 
+/** 国际版账号才展示 DeepSeek 额度行；国内版只留 Hy4。 */
+function isIntl(row: AccountView): boolean {
+  return platformOf(row) === 'workbuddy_intl';
+}
+
 function rowState(row: AccountView, props: AccountListProps) {
   const isDragging = props.dragging === row.iid;
   const dropBefore = props.dropAt?.iid === row.iid && props.dropAt.before;
@@ -599,14 +575,14 @@ export function AccountList(props: AccountListProps) {
       retry: false,
     })),
   });
-  const freeQuotaOf = (iid: string): ModelFreeQuota[] => {
+  const freeQuotaOf = (iid: string, intl: boolean): ModelFreeQuota[] => {
     const at = rows.findIndex((row) => row.iid === iid);
     const snapshot = quotaQueries[at]?.data ?? [];
     const byLabel = new Map<string, ModelFreeQuota>();
     for (const item of snapshot) byLabel.set(item.label, item);
     // 实时探测结果优先；本地快照只作参考，不能覆盖服务端刚下发的值。
     // 国内版本地快照为空，刷新拿到的读数必须自己占一行，否则永远显示不出来。
-    for (const { probeModel } of FREE_QUOTA_MODELS) {
+    for (const { probeModel } of freeQuotaModels(intl)) {
       const live = liveQuotas[`${iid}|${probeModel}`];
       if (live) byLabel.set(live.label, live);
     }
@@ -620,7 +596,9 @@ export function AccountList(props: AccountListProps) {
     () =>
       rows
         .filter((row) => row.platform === 'workbuddy' && row.enabled)
-        .flatMap((row) => FREE_QUOTA_MODELS.map((m) => ({ iid: row.iid, model: m.probeModel }))),
+        .flatMap((row) =>
+          freeQuotaModels(isIntl(row)).map((m) => ({ iid: row.iid, model: m.probeModel })),
+        ),
     [rows],
   );
   const liveQueries = useQueries({
@@ -699,7 +677,7 @@ export function AccountList(props: AccountListProps) {
   const zcodeMissing = !groups.some((group) => group.key === 'zcode');
 
   return (
-    <div className="flex flex-col gap-5" aria-label="账号列表">
+    <div className="flex flex-col gap-6" aria-label="账号列表">
       {groups.map((group) =>
         group.key === 'zcode' ? (
           <ZcodeSection key={group.key} group={group} props={props} />
@@ -707,7 +685,7 @@ export function AccountList(props: AccountListProps) {
           <section key={group.key} data-group={group.key} className="min-w-0">
             <GroupHeader group={group} props={props} />
 
-            <ul className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3" aria-label={`${group.label}账号`}>
+            <ul className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3" aria-label={`${group.label}账号`}>
               {group.rows.map((row) => {
                 const state = rowState(row, props);
                 const badge = groupBadge(row, props);
@@ -716,10 +694,11 @@ export function AccountList(props: AccountListProps) {
                 const expiringCell = cell('expiring', row);
                 const checkinCell = cell('checkin', row);
               const token = row.login?.switchable ? tokenState(tokenExpiryOf(row.iid)) : null;
-              // WorkBuddy 的签到由任务板统一管，卡片上不再摆参与开关
+              // WorkBuddy 由任务板统一管、Trae CN / ima 随账号自动签到：这几种卡片上都不摆参与开关
               const checkinEffective = props.effective?.[row.iid]?.checkin;
               const showCheckinSwitch =
                 group.key !== 'workbuddy' &&
+                !checkinIsAutomatic(group.key) &&
                 row.requires_checkin &&
                 props.featureOn(platformOf(row), 'checkin') &&
                 !!checkinEffective;
@@ -764,7 +743,7 @@ export function AccountList(props: AccountListProps) {
                     data-iid={row.iid}
                     data-platform={group.key}
                     className={cn(
-                      'group relative flex flex-col gap-2.5 rounded-xl border border-line bg-bg p-3',
+                      'group relative flex flex-col gap-3 rounded-xl border border-line bg-bg p-4',
                       'shadow-card account-card transition-[box-shadow,opacity] duration-[var(--dur-1)]',
                       state.selectedRow && 'bg-accent-soft/60 ring-1 ring-accent/25',
                       props.switchingIid === row.iid && 'switch-pending',
@@ -784,8 +763,7 @@ export function AccountList(props: AccountListProps) {
                             openLabel={`打开「${row.name}」的账号详情`}
                           />
                           {/* 后端没给登录态（诊断 / 导出路径）时不画胶囊：不猜结论，旧口径的结论在摘要行 */}
-                        {/* 后端没给登录态（诊断 / 导出路径）时不画胶囊：不猜结论，旧口径的结论在摘要行 */}
-                        {row.login && <LoginPill state={row.login} />}
+                          {row.login && <LoginPill state={row.login} />}
                         {badge?.text !== '当前登录' && <BadgeView badge={badge} />}
                           {!row.enabled && (
                             <span className="shrink-0 rounded-full bg-hover px-2 py-1 text-xs font-medium leading-none text-fg2 ring-1 ring-inset ring-line">
@@ -801,24 +779,19 @@ export function AccountList(props: AccountListProps) {
                       </div>
                       <div className="flex shrink-0 items-center gap-1">
                         <CardActions actions={actions} />
-                        <UidButton iid={row.iid} name={row.name} />
                       </div>
                     </div>
 
                     {(summaryItems.length > 0 || !!codebuddy || row.platform === 'workbuddy') && (
                       /* 积分制平台：一行摘要 + CodeBuddy 落位 + 免费额度；没有值的段不画。 */
-                      <div className="flex flex-col gap-1.5 border-t border-line pt-2.5">
+                      <div className="flex flex-col gap-1.5 border-t border-line pt-3">
                         {summaryItems.length > 0 && <SegmentedRow items={summaryItems} />}
+                        {/* CodeBuddy 侧 ID 是机器标识，不进界面；这里只回答两端有没有登录。 */}
                         {codebuddy && (
                           <SegmentedRow
                             items={[
-                              <span key="id" className="inline-flex min-w-0 items-baseline gap-1">
-                                <span className="shrink-0 text-muted">CodeBuddy</span>
-                                {codebuddy.id && (
-                                  <span className="truncate text-fg2" title={codebuddy.id}>
-                                    {codebuddy.id}
-                                  </span>
-                                )}
+                              <span key="label" className="shrink-0 text-muted">
+                                CodeBuddy
                               </span>,
                               <CodebuddyEndView key="ide" name="IDE" end={codebuddy.ide} />,
                               <CodebuddyEndView key="plugin" name="插件" end={codebuddy.plugin} />,
@@ -827,9 +800,11 @@ export function AccountList(props: AccountListProps) {
                         )}
                         {row.platform === 'workbuddy' && (
                           <div className="flex flex-col gap-1.5">
-                            {FREE_QUOTA_MODELS.map(({ label, probeModel }) => {
+                            {freeQuotaModels(isIntl(row)).map(({ label, probeModel }) => {
                               const now = Date.now();
-                              const free = freeQuotaOf(row.iid).find((q) => q.label === label);
+                              const free = freeQuotaOf(row.iid, isIntl(row)).find(
+                                (q) => q.label === label,
+                              );
                               const isLive = !!liveQuotas[`${row.iid}|${probeModel}`];
                               const left = quotaLeft(free, now);
                               const text = quotaStatusText({ free, left, now });
@@ -862,17 +837,13 @@ export function AccountList(props: AccountListProps) {
                                       </button>
                                     </span>
                                   </div>
-                                  {left !== null && (
-                                    <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-line">
-                                      <div
-                                        className={cn(
-                                          'quota-bar h-full rounded-full',
-                                          `quota-bar-${tone}`,
-                                        )}
-                                        style={{ width: `${left}%` }}
-                                      />
-                                    </div>
-                                  )}
+                                  <Meter
+                                    value={left}
+                                    tone={tone}
+                                    size="sm"
+                                    label={`${label} 剩余额度`}
+                                    className="mt-1"
+                                  />
                                 </div>
                               );
                             })}
@@ -887,7 +858,7 @@ export function AccountList(props: AccountListProps) {
           </section>
         ),
       )}
-      {/* 账号库里一条 ZCode 都没有时也保留这一组：「保存登录」「添加账号」只在这个分组的工具条里，
+      {/* 账号库里一条 ZCode 都没有时也保留这一组：「保存登录」「添加国内版 / 添加国际版」只在这个分组的工具条里，
           删掉最后一条后入口不能跟着消失 */}
       {zcodeMissing && (
         <ZcodeSection

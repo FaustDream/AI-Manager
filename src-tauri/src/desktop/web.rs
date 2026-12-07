@@ -341,6 +341,10 @@ pub async fn dispatch(state: &AppState, name: &str, v: &Value) -> Result<Value, 
             let edition = arg(v, "edition")?;
             to_json(cmd::accounts::model_free_quota_refresh_all(state, edition).await)
         }
+        "account_usage" => {
+            let iid = arg(v, "iid")?;
+            to_json(cmd::accounts::account_usage(state, iid).await)
+        }
         "account_set_enabled" => {
             let (iid, enabled) = (arg(v, "iid")?, arg(v, "enabled")?);
             to_json(cmd::accounts::account_set_enabled(state, iid, enabled).await)
@@ -499,9 +503,8 @@ pub async fn dispatch(state: &AppState, name: &str, v: &Value) -> Result<Value, 
             to_json(cmd::hub::hub_mcp_claim(state, name, source, targets).await)
         }
         "hub_skill_deploy" => {
-            let (name, targets, overwrite) =
-                (arg(v, "name")?, arg(v, "targets")?, arg(v, "overwrite")?);
-            to_json(cmd::hub::hub_skill_deploy(state, name, targets, overwrite).await)
+            let (name, targets) = (arg(v, "name")?, arg(v, "targets")?);
+            to_json(cmd::hub::hub_skill_deploy(state, name, targets).await)
         }
         "hub_skill_remove" => {
             let (name, targets) = (arg(v, "name")?, arg(v, "targets")?);
@@ -510,6 +513,10 @@ pub async fn dispatch(state: &AppState, name: &str, v: &Value) -> Result<Value, 
         "hub_skill_delete" => {
             let name = arg(v, "name")?;
             to_json(cmd::hub::hub_skill_delete(state, name).await)
+        }
+        "hub_skill_delete_many" => {
+            let names = arg(v, "names")?;
+            to_json(cmd::hub::hub_skill_delete_many(state, names).await)
         }
         "hub_skill_import" => {
             let (target, name) = (arg(v, "target")?, arg(v, "name")?);

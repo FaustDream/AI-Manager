@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { AccountView } from '@/lib/types';
 import {
+  checkinIsAutomatic,
   gateUsable,
   gateVisible,
   groupAccounts,
@@ -41,6 +42,14 @@ describe('账号中心平台分组', () => {
     expect(presentationFor('ima', 'ima').creditLabel).toBe('算力');
     expect(presentationFor('workbuddy', 'workbuddy').creditLabel).toBe('积分');
     expect(presentationFor('zcode', 'zcode').creditLabel).toBe('余额 / 配额');
+  });
+
+  it('只有 Trae / ima 的签到随账号自动参与', () => {
+    expect(checkinIsAutomatic('trae')).toBe(true);
+    expect(checkinIsAutomatic('ima')).toBe(true);
+    for (const key of ['workbuddy', 'workbuddy_intl', 'qoder', 'zcode', 'doubao', '']) {
+      expect(checkinIsAutomatic(key)).toBe(false);
+    }
   });
 });
 

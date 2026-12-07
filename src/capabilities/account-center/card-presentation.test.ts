@@ -14,6 +14,7 @@ const loginState = (over: Partial<AccountLoginState> = {}): AccountLoginState =>
   shape: {
     kind: 'profile_pack',
     label: '会话档案包',
+    noun: '登录档案',
     multi_account: true,
     switchable: true,
     expiry_known: true,

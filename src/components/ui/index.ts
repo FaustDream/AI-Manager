@@ -18,6 +18,8 @@ export {
 } from './form';
 export { Hint, Tooltip, TooltipProvider } from './tooltip';
 export { Switch } from './switch';
+export { Meter } from './meter';
+export type { MeterTone } from './meter';
 export { Picker } from './picker';
 export type { PickerOption } from './picker';
 export { ContextMenu, DropdownMenu } from './menu';

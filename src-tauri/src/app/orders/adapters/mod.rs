@@ -6,4 +6,3 @@
 pub mod jd;
 pub mod pdd;
 pub mod taobao;
-pub mod xianyu;

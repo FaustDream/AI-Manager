@@ -173,6 +173,7 @@ const login = COLUMNS.find((c) => c.key === 'login')!;
 const shape = (over: Record<string, unknown> = {}) => ({
   kind: 'profile_pack',
   label: '会话档案包',
+  noun: '登录档案',
   multi_account: true,
   switchable: true,
   expiry_known: true,

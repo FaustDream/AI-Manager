@@ -113,7 +113,7 @@ fn unique_hex(label: &str) -> String {
 pub struct ModelFreeQuota {
     /// 模型 id；服务端口径（hy4flash-free / hy4-flash / deepseek-v4.1-flash …）
     pub model: String,
-    /// 界面短名；只展示 Hy4 flash / DeepSeek V4.1 Flash 两类
+    /// 界面短名；国内版只展示 Hy4 flash，国际版还展示 DeepSeek V4.1 Flash
     pub label: String,
     /// 服务端下发的**已用**百分比（0–100）；实测连续对话后该值上升。
     /// 界面显示的「剩余」需用 100 减它，不能把它直接当剩余。
@@ -173,17 +173,20 @@ fn quota_of_line(line: &str) -> Option<(i64, ModelFreeQuota)> {
     ))
 }
 
-/// 只认这两类模型：Hy4 flash（免费档与其付费档共用同一个额度窗口）与 DS V4.1 Flash。
-/// 服务端真实 id 是 `hy4flash-free`（无连字符）和 `deepseek-v4.1-flash`；
-/// 老快照里带连字符的 `hy4-flash-free` 同样归到 Hy4 flash，历史读数不丢。
-/// 其余模型的 quota 不进界面，免得把无关读数当成用户的免费额度。
-/// 返回显示名与排序权重（Hy4 在前）。
-fn model_label(model: &str) -> Option<(&'static str, u8)> {
+/// 按版本认模型：Hy4 flash 两版都展示（免费档与付费档共用一个额度窗口，快照里
+/// 带连字符的 `hy4-flash-free` 同样归到这一类，历史读数不丢）；DeepSeek V4.1 Flash
+/// 只在国际版展示，`-economy` 是另一计费档，不能混进同一行。
+/// 其余模型的 quota 不进界面，也不为它们发探测请求。返回显示名与排序权重（Hy4 在前）。
+fn model_label(model: &str, intl: bool) -> Option<(&'static str, u8)> {
     let m = model.to_ascii_lowercase();
     if m.contains("hy4") && m.contains("flash") {
         Some(("Hy4 flash", 0))
-    } else if m.contains("deepseek") && m.contains("v4.1") && m.contains("flash") && !m.contains("economy") {
-        // -economy 是另一计费档，与标准 flash 不是同一个额度窗口，不能混进同一行
+    } else if intl
+        && m.contains("deepseek")
+        && m.contains("v4.1")
+        && m.contains("flash")
+        && !m.contains("economy")
+    {
         Some(("DeepSeek V4.1 Flash", 1))
     } else {
         None
@@ -255,7 +258,7 @@ fn session_ids_of(src: &SnapshotSource, uid: &str) -> Result<HashSet<String>> {
 }
 
 /// 从流式对话响应里取最后一帧 `usage.quota`。服务端只在这一发下发实时额度。
-fn quota_from_sse(sse: &str) -> Option<ModelFreeQuota> {
+fn quota_from_sse(sse: &str, intl: bool) -> Option<ModelFreeQuota> {
     let mut found = None;
     for line in sse.lines() {
         let Some(text) = line.strip_prefix("data:") else {
@@ -279,7 +282,7 @@ fn quota_from_sse(sse: &str) -> Option<ModelFreeQuota> {
             continue;
         };
         let resets_at = parse_reset_ms(quota.get("reset_at"));
-        let Some((label, _)) = model_label(model) else {
+        let Some((label, _)) = model_label(model, intl) else {
             continue;
         };
         found = Some(ModelFreeQuota {
@@ -367,7 +370,7 @@ pub async fn probe(
             "model_quota",
             format!("额度探测 429：code={:?} msg={}", info.code, info.msg),
         );
-        let (label, _) = model_label(model).unwrap_or((model, u8::MAX));
+        let (label, _) = model_label(model, intl).unwrap_or((model, u8::MAX));
         return Ok(Some(ModelFreeQuota {
             model: model.to_string(),
             label: label.to_string(),
@@ -396,13 +399,19 @@ pub async fn probe(
             format!("HTTP {}（额度探测）：{hint}", resp.status),
         ));
     }
-    Ok(quota_from_sse(&resp.body))
+    Ok(quota_from_sse(&resp.body, intl))
 }
 
 // ---------------------------------------------------------------- 批量刷新
 
-/// 一轮批量刷新逐个探测的两个模型；顺序即事件数组里的顺序（Hy4 flash 在前）。
-pub const QUOTA_MODELS: [&str; 2] = ["hy4flash-free", "deepseek-v4.1-flash"];
+/// 按版本选一轮批量刷新探测的模型：国内版只 Hy4 flash，国际版还含 DeepSeek V4.1 Flash。
+/// 顺序即事件数组里的顺序（Hy4 在前）。为界面看不到的读数发对话请求是白耗额度，
+/// 所以这里与 `model_label` 同口径。
+fn quota_models(intl: bool) -> &'static [&'static str] {
+    const CN: &[&str] = &["hy4flash-free"];
+    const INTL: &[&str] = &["hy4flash-free", "deepseek-v4.1-flash"];
+    if intl { INTL } else { CN }
+}
 
 /// 进度事件的动作键：界面按它认领「这条进度属于哪颗按钮」。
 pub const BATCH_ACTION: &str = "quota_batch";
@@ -476,7 +485,7 @@ pub struct QuotaBatchReport {
     pub message: String,
 }
 
-/// 一个账号两档模型的探测结论，与 `QUOTA_MODELS` 同序。
+/// 一个账号各模型的探测结论，与所选版本的 `quota_models` 同序。
 /// 成败怎么归类交给调用方：手动命令「任一档失败即失败」，定时轮「有数据即成功」。
 #[derive(Debug)]
 pub struct AccountQuota {
@@ -606,8 +615,11 @@ async fn refresh_one<U, UF, P, PF, A, AF>(
         return;
     }
 
-    let mut results = Vec::with_capacity(QUOTA_MODELS.len());
-    for model in QUOTA_MODELS {
+    // 探测循环与下面的失败归因共用同一份版本列表，否则国际版 DeepSeek 会被
+    // 发出请求却漏掉失败记账（或反过来）。版本只从账号 iid 判定。
+    let models = quota_models(accounts::is_intl_account(&row.iid));
+    let mut results = Vec::with_capacity(models.len());
+    for model in models {
         let result = probe(&row.iid, model).await;
         if let Err(err) = &result {
             log::fail(
@@ -634,8 +646,8 @@ async fn refresh_one<U, UF, P, PF, A, AF>(
         push_account(&row.iid).await;
     }
 
-    // 一档成功一档失败也算失败：界面拿到了部分读数，但这一行不能记成「刷新成功」
-    let failures: Vec<(&str, &AppError)> = QUOTA_MODELS
+    // 任一模型探测失败就把这轮记成失败：日志要留失败证据，不能因为个别账号有读数就当成功
+    let failures: Vec<(&str, &AppError)> = models
         .iter()
         .zip(&results)
         .filter_map(|(model, result)| result.as_ref().err().map(|e| (*model, e)))
@@ -679,7 +691,7 @@ fn note_skip(subject: &str, batch: &str, reason: &str, started: Instant) {
 
 /// 扫描指定版本客户端的会话记录，按模型给出最近一次读数。
 /// 给 uid 时只认该账号的会话，杜绝同版本账号串读数。
-/// 每个模型只保留最新一条；顺序固定为 Hy4 flash → DeepSeek V4.1 Flash。
+/// 每个模型只保留最新一条；展示哪些模型按版本由 `model_label` 决定。
 pub fn latest(roots: &Roots, intl: bool, uid: Option<&str>) -> Result<Vec<ModelFreeQuota>> {
     // key 是模型 id，保证免费档（hy4flash-free）与付费档（hy4-flash）不会互相覆盖
     let mut newest: BTreeMap<String, (i64, ModelFreeQuota)> = BTreeMap::new();
@@ -707,7 +719,7 @@ pub fn latest(roots: &Roots, intl: bool, uid: Option<&str>) -> Result<Vec<ModelF
                     continue;
                 }
                 if let Some((at, mut quota)) = quota_of_line(line) {
-                    let Some((label, _)) = model_label(&quota.model) else {
+                    let Some((label, _)) = model_label(&quota.model, intl) else {
                         continue;
                     };
                     quota.label = label.to_string();
@@ -726,18 +738,18 @@ pub fn latest(roots: &Roots, intl: bool, uid: Option<&str>) -> Result<Vec<ModelF
     // 只留读数更新的一条（read_at 更大），模型 id 仍如实保留。
     let hy4_latest = rows
         .iter()
-        .filter(|q| model_label(&q.model).is_some_and(|(_, order)| order == 0))
+        .filter(|q| model_label(&q.model, intl).is_some_and(|(_, order)| order == 0))
         .filter_map(|q| q.read_at.map(|at| (at, q.model.clone())))
         .max_by_key(|(at, _)| *at)
         .map(|(_, model)| model);
     if let Some(keep) = hy4_latest {
         rows.retain(|q| {
-            model_label(&q.model).is_none_or(|(_, order)| order != 0) || q.model == keep
+            model_label(&q.model, intl).is_none_or(|(_, order)| order != 0) || q.model == keep
         });
     }
     // reset_at 保持服务端原值：过期即上一周期，前端据此不显示已失效的百分比。
     rows.sort_by_key(|q| {
-        model_label(&q.model)
+        model_label(&q.model, intl)
             .map(|(_, order)| order)
             .unwrap_or(u8::MAX)
     });
@@ -749,7 +761,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn latest_quota_reads_newest_per_model_and_orders_hy4_first() {
+    fn cn_latest_reads_newest_hy4_and_ignores_other_models() {
         let base = tempfile::tempdir().unwrap();
         let dir = base.path().join(".workbuddy").join("projects").join("demo");
         fs::create_dir_all(&dir).unwrap();
@@ -760,13 +772,11 @@ mod tests {
         fs::write(dir.join("chat.jsonl"), format!("{old}\n{new}\n{ds}\n{noise}")).unwrap();
         let roots = Roots::at(base.path(), ".", ".");
         let rows = latest(&roots, false, None).unwrap();
-        assert_eq!(rows.len(), 2, "无关模型不能混进来");
+        assert_eq!(rows.len(), 1, "DeepSeek 等无关模型不能混进来");
         assert_eq!(rows[0].label, "Hy4 flash");
         assert_eq!(rows[0].percent, 46.0, "同模型取最新一条");
         assert_eq!(rows[0].resets_at, Some(3_000_000), "重置时刻保持服务端原值");
         assert_eq!(rows[0].read_at, Some(2000));
-        assert_eq!(rows[1].label, "DeepSeek V4.1 Flash");
-        assert_eq!(rows[1].percent, 30.0);
     }
 
     #[test]
@@ -796,8 +806,14 @@ mod tests {
         fs::write(cn.join("a.jsonl"), cn_rec).unwrap();
         fs::write(intl.join("b.jsonl"), intl_rec).unwrap();
         let roots = Roots::at(base.path(), ".", ".");
-        assert_eq!(latest(&roots, false, None).unwrap()[0].model, "hy4flash-free");
-        assert_eq!(latest(&roots, true, None).unwrap()[0].model, "deepseek-v4.1-flash");
+        let cn_rows = latest(&roots, false, None).unwrap();
+        assert_eq!(cn_rows.len(), 1);
+        assert_eq!(cn_rows[0].percent, 80.0, "国内版只读国内版快照");
+        assert_eq!(cn_rows[0].model, "hy4flash-free", "国内版仍不展示 DeepSeek");
+        let intl_rows = latest(&roots, true, None).unwrap();
+        assert_eq!(intl_rows.len(), 1);
+        assert_eq!(intl_rows[0].model, "deepseek-v4.1-flash", "国际版恢复 DeepSeek");
+        assert_eq!(intl_rows[0].percent, 30.0, "国际版只读国际版快照");
     }
 
     /// 国内版客户端把会话写在 ~/.codebuddy/projects，不在 ~/.workbuddy/projects。
@@ -812,10 +828,9 @@ mod tests {
         fs::write(cli.join("chat.jsonl"), format!("{hy4}\n{ds}")).unwrap();
         let roots = Roots::at(base.path(), ".", ".");
         let rows = latest(&roots, false, None).unwrap();
-        assert_eq!(rows.len(), 2, "国内版从 codebuddy CLI 快照读到两个模型");
+        assert_eq!(rows.len(), 1, "国内版从 codebuddy CLI 快照读到 Hy4，DeepSeek 仍不出现");
         assert_eq!(rows[0].model, "hy4flash-free");
         assert_eq!(rows[0].percent, 12.0);
-        assert_eq!(rows[1].model, "deepseek-v4.1-flash");
     }
 
     /// 两个来源都有同一模型时取读数更新的一条，不能因为遍历顺序被旧值覆盖。
@@ -836,7 +851,7 @@ mod tests {
         assert_eq!(rows[0].percent, 20.0, "两个来源取最新读数");
     }
 
-    /// -economy 是另一计费档，不进免费额度展示。
+    /// -economy 是另一计费档，即便国际版恢复了 DeepSeek 也不能混进标准档。
     #[test]
     fn economy_tier_is_not_mixed_into_free_quota() {
         let base = tempfile::tempdir().unwrap();
@@ -847,8 +862,27 @@ mod tests {
         fs::write(dir.join("chat.jsonl"), format!("{normal}\n{economy}")).unwrap();
         let roots = Roots::at(base.path(), ".", ".");
         let rows = latest(&roots, true, None).unwrap();
-        assert_eq!(rows.len(), 1);
+        assert_eq!(rows.len(), 1, "-economy 不能混进免费额度展示");
         assert_eq!(rows[0].model, "deepseek-v4.1-flash");
+        assert_eq!(rows[0].percent, 30.0, "取标准档读数，不能取 -economy 的");
+    }
+
+    /// 国际版两档都在快照里时都要读出来，顺序固定 Hy4 在前、DeepSeek 在后。
+    #[test]
+    fn intl_latest_reads_both_models_in_order() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join(".workbuddy-ai").join("projects").join("demo");
+        fs::create_dir_all(&dir).unwrap();
+        let ds = r#"{"timestamp":900,"providerData":{"rawUsage":{"quota":{"model":"deepseek-v4.1-flash","percent":30,"reset_at":"1800"}}}}"#;
+        let hy4 = r#"{"timestamp":1000,"providerData":{"rawUsage":{"quota":{"model":"hy4flash-free","percent":80,"reset_at":"2000"}}}}"#;
+        fs::write(dir.join("chat.jsonl"), format!("{ds}\n{hy4}")).unwrap();
+        let roots = Roots::at(base.path(), ".", ".");
+        let rows = latest(&roots, true, None).unwrap();
+        assert_eq!(rows.len(), 2, "国际版两档都展示");
+        assert_eq!(rows[0].label, "Hy4 flash");
+        assert_eq!(rows[0].percent, 80.0);
+        assert_eq!(rows[1].label, "DeepSeek V4.1 Flash");
+        assert_eq!(rows[1].percent, 30.0);
     }
 
     #[test]
@@ -892,7 +926,7 @@ mod tests {
             "data: [DONE]",
         ]
         .join("\n");
-        let quota = quota_from_sse(&sse).unwrap();
+        let quota = quota_from_sse(&sse, false).unwrap();
         assert_eq!(quota.percent, 46.0, "取最后一帧的实时读数");
         assert_eq!(quota.resets_at, Some(1_800_000_100_000));
         assert_eq!(quota.label, "Hy4 flash");
@@ -901,7 +935,7 @@ mod tests {
     #[test]
     fn quota_from_sse_ignores_unknown_models() {
         let sse = "data: {\"usage\":{\"quota\":{\"model\":\"glm-5.3\",\"percent\":9,\"reset_at\":\"1800000000\"}}}";
-        assert!(quota_from_sse(sse).is_none());
+        assert!(quota_from_sse(sse, true).is_none());
     }
 
     #[tokio::test]
@@ -959,28 +993,49 @@ mod tests {
     }
 
     #[test]
-    fn model_label_recognizes_server_ids() {
-        assert_eq!(model_label("hy4flash-free"), Some(("Hy4 flash", 0)));
-        assert_eq!(model_label("hy4-flash-free"), Some(("Hy4 flash", 0)), "历史快照仍认");
+    fn model_label_recognizes_server_ids_by_edition() {
+        assert_eq!(model_label("hy4flash-free", false), Some(("Hy4 flash", 0)));
+        assert_eq!(model_label("hy4flash-free", true), Some(("Hy4 flash", 0)));
+        assert_eq!(model_label("hy4-flash-free", false), Some(("Hy4 flash", 0)), "历史快照仍认");
         assert_eq!(
-            model_label("deepseek-v4.1-flash"),
-            Some(("DeepSeek V4.1 Flash", 1))
+            model_label("deepseek-v4.1-flash", false),
+            None,
+            "国内版仍不展示 DeepSeek"
         );
-        assert_eq!(model_label("glm-5.3-flash"), None);
+        assert_eq!(
+            model_label("deepseek-v4.1-flash", true),
+            Some(("DeepSeek V4.1 Flash", 1)),
+            "国际版恢复 DeepSeek"
+        );
+        assert_eq!(
+            model_label("deepseek-v4.1-flash-economy", true),
+            None,
+            "-economy 是另一计费档"
+        );
+        assert_eq!(model_label("glm-5.3-flash", true), None);
     }
 
     #[test]
-    fn deepseek_quota_null_yields_none() {
+    fn null_quota_yields_none() {
         let sse = [
             "data: {\"usage\":null}",
             "data: {\"usage\":{\"quota\":null}}",
-            "data: {\"usage\":{\"quota\":{\"model\":\"deepseek-v4.1-flash\",\"percent\":null,\"reset_at\":null}}}",
+            "data: {\"usage\":{\"quota\":{\"model\":\"hy4flash-free\",\"percent\":null,\"reset_at\":null}}}",
             "data: [DONE]",
         ]
         .join("\n");
         assert!(
-            quota_from_sse(&sse).is_none(),
-            "只有 quota 确实为 null 才算无数据（国内版 DeepSeek 如此），不能按模型名预设"
+            quota_from_sse(&sse, false).is_none(),
+            "只有 quota 确实为 null 才算无数据，不能按模型名预设"
+        );
+        let sse_ds = [
+            "data: {\"usage\":null}",
+            "data: {\"usage\":{\"quota\":{\"model\":\"deepseek-v4.1-flash\",\"percent\":null,\"reset_at\":null}}}",
+        ]
+        .join("\n");
+        assert!(
+            quota_from_sse(&sse_ds, true).is_none(),
+            "国际版 DeepSeek 的 null 同样不算数据"
         );
     }
 
@@ -1062,20 +1117,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn probe_sends_official_client_shape_intl_and_reads_deepseek() {
+    async fn probe_sends_official_client_shape_intl_and_reads_hy4() {
         use crate::app::net::MockHttp;
 
         let http = MockHttp::new();
         http.on(
             CHAT_INTL,
             200,
-            "data: {\"usage\":{\"quota\":{\"model\":\"deepseek-v4.1-flash\",\"percent\":0,\"reset_at\":\"1796469951\"}}}",
+            "data: {\"usage\":{\"quota\":{\"model\":\"hy4flash-free\",\"percent\":0,\"reset_at\":\"1796469951\"}}}",
         );
-        let quota = probe(&Credential::default(), &http, true, "deepseek-v4.1-flash")
+        let quota = probe(&Credential::default(), &http, true, "hy4flash-free")
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(quota.label, "DeepSeek V4.1 Flash");
+        assert_eq!(quota.label, "Hy4 flash");
         assert_eq!(quota.percent, 0.0);
         assert_eq!(quota.resets_at, Some(1_796_469_951_000));
         assert_eq!(http.last_header(CHAT_INTL, "User-Agent").as_deref(), Some(UA_INTL));
@@ -1094,6 +1149,28 @@ mod tests {
         assert_eq!(http.last_header(CHAT_INTL, "Origin").as_deref(), Some(ORIGIN_INTL));
     }
 
+    #[tokio::test]
+    async fn probe_intl_reads_deepseek_quota() {
+        use crate::app::net::MockHttp;
+
+        let http = MockHttp::new();
+        http.on(
+            CHAT_INTL,
+            200,
+            "data: {\"usage\":{\"quota\":{\"model\":\"deepseek-v4.1-flash\",\"percent\":18,\"reset_at\":\"1796469951\"}}}",
+        );
+        let quota = probe(&Credential::default(), &http, true, "deepseek-v4.1-flash")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(quota.label, "DeepSeek V4.1 Flash");
+        assert_eq!(quota.percent, 18.0);
+        // 请求的模型名要如实透传，不能因为恢复 DeepSeek 就改回 Hy4
+        let body: Value = serde_json::from_str(&http.last_body(CHAT_INTL).unwrap()).unwrap();
+        assert_eq!(body["model"], "deepseek-v4.1-flash");
+        assert_eq!(http.last_header(CHAT_INTL, "User-Agent").as_deref(), Some(UA_INTL));
+    }
+
     // -------------------------------------------------------------- 批量刷新
 
     use crate::app::accounts::AccountIdentity;
@@ -1104,8 +1181,9 @@ mod tests {
     const HY4: &str = "hy4flash-free";
     const DS: &str = "deepseek-v4.1-flash";
 
+    /// 构造期望的额度行；两版共用的模型名按国际版口径取标签，国内版只用 HY4。
     fn quota(model: &str, percent: f64) -> ModelFreeQuota {
-        let label = model_label(model).map_or(model, |(label, _)| label);
+        let label = model_label(model, true).map_or(model, |(label, _)| label);
         ModelFreeQuota {
             model: model.into(),
             label: label.into(),
@@ -1326,6 +1404,98 @@ mod tests {
         );
     }
 
+    /// 国内版账号只探 Hy4，国际版账号探 Hy4 + DeepSeek：调用顺序、事件时间线、
+    /// 报告分组各自按版本正确。
+    #[tokio::test]
+    async fn batch_probes_edition_models_and_groups_events() {
+        let mut fake = FakeProbe::new();
+        let rows = vec![
+            row("workbuddy:cn-1", true),
+            row("workbuddy:intl-1@intl", true),
+        ];
+        fake.answer("workbuddy:cn-1", HY4, Ok(Some(quota(HY4, 11.0))));
+        fake.answer("workbuddy:intl-1@intl", HY4, Ok(Some(quota(HY4, 22.0))));
+        fake.answer("workbuddy:intl-1@intl", DS, Ok(Some(quota(DS, 33.0))));
+
+        let mut rx = events::subscribe();
+        let outcome = run(&fake, &rows, Edition::Both, "t-models").await;
+
+        let expected: Vec<String> = [
+            "uid workbuddy:cn-1".to_string(),
+            format!("→ workbuddy:cn-1|{HY4}"),
+            format!("← workbuddy:cn-1|{HY4}"),
+            "push workbuddy:cn-1".to_string(),
+            "uid workbuddy:intl-1@intl".to_string(),
+            format!("→ workbuddy:intl-1@intl|{HY4}"),
+            format!("← workbuddy:intl-1@intl|{HY4}"),
+            format!("→ workbuddy:intl-1@intl|{DS}"),
+            format!("← workbuddy:intl-1@intl|{DS}"),
+            "push workbuddy:intl-1@intl".to_string(),
+        ]
+        .to_vec();
+        assert_eq!(
+            fake.calls(),
+            expected,
+            "逐账号、逐模型顺序发且不并发：国内版一档、国际版两档"
+        );
+        assert_eq!(outcome.probed[0].results.len(), 1);
+        assert_eq!(outcome.probed[1].results.len(), 2);
+        let report = outcome.report();
+        assert_eq!(
+            (report.total, report.refreshed, report.failed, report.skipped),
+            (2, 2, 0, 0)
+        );
+
+        let iids = ["workbuddy:cn-1", "workbuddy:intl-1@intl"];
+        let seen = drain(&mut rx, "t-models", &iids);
+        assert_eq!(
+            timeline(&seen),
+            ["start", "quota", "push", "tick ok", "quota", "push", "tick ok", "end"]
+        );
+        let quota_events: Vec<&Value> = seen
+            .iter()
+            .filter(|(name, _)| name == "quota:refreshed")
+            .map(|(_, payload)| payload)
+            .collect();
+        assert_eq!(
+            quota_events,
+            vec![
+                &json!({ "workbuddy:cn-1": [quota(HY4, 11.0)] }),
+                &json!({ "workbuddy:intl-1@intl": [quota(HY4, 22.0), quota(DS, 33.0)] }),
+            ],
+            "两版各自分组，国际版两行按 Hy4 → DeepSeek 顺序"
+        );
+    }
+
+    /// 失败归因必须用该账号版本的模型列表：国际版 DeepSeek 失败不能按国内版
+    /// 只有 Hy4 的列表被当成成功。
+    #[tokio::test]
+    async fn batch_failure_attribution_uses_edition_models() {
+        let mut fake = FakeProbe::new();
+        let rows = vec![row("workbuddy:intl-fail@intl", true)];
+        fake.answer("workbuddy:intl-fail@intl", HY4, Ok(Some(quota(HY4, 7.0))));
+        fake.fail("workbuddy:intl-fail@intl", DS, "HTTP 401/403（登录态可能过期）");
+
+        let mut rx = events::subscribe();
+        let outcome = run(&fake, &rows, Edition::Intl, "t-attr").await;
+
+        assert_eq!(outcome.probed[0].results.len(), 2, "国际版两档都要探测");
+        assert_eq!(outcome.report().failed, 1);
+        assert!(
+            fake.calls()
+                .iter()
+                .any(|call| call == &format!("→ workbuddy:intl-fail@intl|{DS}")),
+            "DeepSeek 必须真的被探测：{:?}",
+            fake.calls()
+        );
+        let seen = drain(&mut rx, "t-attr", &["workbuddy:intl-fail@intl"]);
+        assert_eq!(
+            timeline(&seen),
+            ["start", "quota", "push", "tick fail", "end"],
+            "DeepSeek 失败要把本账号记成失败，不能按国内版只有 Hy4 的列表判成功"
+        );
+    }
+
     /// 没有可用凭据的行计入跳过：无 secret 不去解凭据，有 secret 但取不到 uid（或读凭据出错）
     /// 同样一次请求都不发。
     #[tokio::test]
@@ -1340,7 +1510,6 @@ mod tests {
         fake.set_uid("workbuddy:nouid-1", None);
         fake.set_uid_error("workbuddy:badsec-1");
         fake.answer("workbuddy:ok-1", HY4, Ok(Some(quota(HY4, 12.0))));
-        fake.answer("workbuddy:ok-1", DS, Ok(None));
 
         let mut rx = events::subscribe();
         let outcome = run(&fake, &rows, Edition::Cn, "t-skip").await;
@@ -1376,7 +1545,7 @@ mod tests {
         );
         let probes: Vec<&String> = calls.iter().filter(|call| call.starts_with("→ ")).collect();
         assert!(
-            probes.iter().all(|call| call.contains("ok-1")) && probes.len() == 2,
+            probes.iter().all(|call| call.contains("ok-1")) && probes.len() == 1,
             "跳过的行一次探测都不能发：{calls:?}"
         );
 
@@ -1399,7 +1568,7 @@ mod tests {
         assert_eq!(seen[0].1["total"], 4, "分母是纳入的账号数，跳过的也算在内");
     }
 
-    /// 单个账号失败不中断整批；一档成功一档失败时拿到的那档照常推给界面，但该账号记失败。
+    /// 单个账号失败不中断整批；失败的账号没有额度行也不推，后续账号照常探测。
     #[tokio::test]
     async fn batch_keeps_going_after_a_failed_account() {
         let mut fake = FakeProbe::new();
@@ -1409,29 +1578,27 @@ mod tests {
             row("workbuddy:c-1", true),
         ];
         fake.answer("workbuddy:a-1", HY4, Ok(Some(quota(HY4, 3.0))));
-        fake.answer("workbuddy:a-1", DS, Ok(Some(quota(DS, 4.0))));
         fake.fail("workbuddy:b-1", HY4, "HTTP 401/403（登录态可能过期）");
-        fake.answer("workbuddy:b-1", DS, Ok(Some(quota(DS, 9.0))));
         fake.answer("workbuddy:c-1", HY4, Ok(Some(quota(HY4, 5.0))));
-        fake.answer("workbuddy:c-1", DS, Ok(None));
 
         let mut rx = events::subscribe();
         let outcome = run(&fake, &rows, Edition::Cn, "t-fail").await;
 
-        // 六发探测全部发出，且严格顺序：每个账号先取 uid，再逐模型「进 / 出」交替，
-        // 产出额度行后重推一次账号行（三个账号都至少拿到一档）
-        let expected: Vec<String> = ["a-1", "b-1", "c-1"]
+        // 三发探测严格顺序：每个账号先取 uid，再逐模型「进 / 出」交替；
+        // 只有产出额度行的账号才重推账号行，失败的 b-1 不推。
+        let expected: Vec<String> = [("a-1", true), ("b-1", false), ("c-1", true)]
             .iter()
-            .flat_map(|name| {
+            .flat_map(|(name, pushed)| {
                 let iid = format!("workbuddy:{name}");
-                [
+                let mut calls = vec![
                     format!("uid {iid}"),
                     format!("→ {iid}|{HY4}"),
                     format!("← {iid}|{HY4}"),
-                    format!("→ {iid}|{DS}"),
-                    format!("← {iid}|{DS}"),
-                    format!("push {iid}"),
-                ]
+                ];
+                if *pushed {
+                    calls.push(format!("push {iid}"));
+                }
+                calls
             })
             .collect();
         assert_eq!(
@@ -1461,8 +1628,6 @@ mod tests {
                 "quota",
                 "push",
                 "tick ok",
-                "quota",
-                "push",
                 "tick fail",
                 "quota",
                 "push",
@@ -1471,11 +1636,23 @@ mod tests {
             ]
         );
         assert_eq!(seen[0].1["total"], 3);
-        // b-1 一档失败：拿到的那一档照常推（时间线下标 4），载荷里只有一行
-        assert_eq!(seen[4].1, json!({ "workbuddy:b-1": [quota(DS, 9.0)] }));
+        // 失败账号不产额度行：只推成功账号的行，不把 b-1 的读数串进别的 iid
+        let quota_events: Vec<&Value> = seen
+            .iter()
+            .filter(|(name, _)| name == "quota:refreshed")
+            .map(|(_, payload)| payload)
+            .collect();
+        assert_eq!(
+            quota_events,
+            vec![
+                &json!({ "workbuddy:a-1": [quota(HY4, 3.0)] }),
+                &json!({ "workbuddy:c-1": [quota(HY4, 5.0)] }),
+            ],
+            "失败的账号不该推额度行"
+        );
     }
 
-    /// `quota:refreshed` 的载荷保持 iid → 行数组（按探测顺序）；两档都没数据的账号不推。
+    /// `quota:refreshed` 的载荷保持 iid → 行数组（按探测顺序）；没数据的账号不推。
     #[tokio::test]
     async fn batch_pushes_only_accounts_that_produced_rows() {
         let mut fake = FakeProbe::new();
@@ -1484,7 +1661,6 @@ mod tests {
             row("workbuddy:empty-1", true),
         ];
         fake.answer("workbuddy:full-1", HY4, Ok(Some(quota(HY4, 1.0))));
-        fake.answer("workbuddy:full-1", DS, Ok(Some(quota(DS, 2.0))));
 
         let mut rx = events::subscribe();
         let outcome = run(&fake, &rows, Edition::Cn, "t-rows").await;
@@ -1497,7 +1673,7 @@ mod tests {
         );
         assert_eq!(
             seen[1].1,
-            json!({ "workbuddy:full-1": [quota(HY4, 1.0), quota(DS, 2.0)] })
+            json!({ "workbuddy:full-1": [quota(HY4, 1.0)] })
         );
         assert_eq!(
             probed_iids(&outcome).len(),
@@ -1584,7 +1760,7 @@ mod tests {
                 repo::set_secret(&db, iid, secret.as_bytes(), None).unwrap();
             }
         }
-        // 两档都回「没有 quota」：不产额度行，也就不会去推账号行（那要读本机客户端登录态）
+        // 探测回「没有 quota」：不产额度行，也就不会去推账号行（那要读本机客户端登录态）
         let http = Arc::new(MockHttp::new());
         http.on(CHAT_CN, 200, r#"data: {"choices":[],"usage":null}"#);
         http.on(CHAT_INTL, 200, r#"data: {"choices":[],"usage":null}"#);
@@ -1604,7 +1780,7 @@ mod tests {
             .await;
         assert_eq!(probed_iids(&cn), ["workbuddy:svc-cn"]);
         assert_eq!(cn.skipped, ["workbuddy:svc-nouid", "workbuddy:svc-nosec"]);
-        assert_eq!(http.call_count(CHAT_CN), 2, "国内版账号两档各一发");
+        assert_eq!(http.call_count(CHAT_CN), 1, "国内版账号只探测 Hy4 一档");
         assert_eq!(http.call_count(CHAT_INTL), 0);
 
         let intl = service
@@ -1612,8 +1788,8 @@ mod tests {
             .await;
         assert_eq!(probed_iids(&intl), ["workbuddy:svc-intl@intl"]);
         assert!(intl.skipped.is_empty());
-        assert_eq!(http.call_count(CHAT_INTL), 2, "国际版账号打国际版端点");
-        assert_eq!(http.call_count(CHAT_CN), 2, "国内版账号不在这一批里");
+        assert_eq!(http.call_count(CHAT_INTL), 2, "国际版账号两档各打一发国际版端点");
+        assert_eq!(http.call_count(CHAT_CN), 1, "国内版账号不在这一批里，只探 Hy4 一档");
         assert_eq!(intl.report().message, "1 个账号：成功 1 · 失败 0 · 跳过 0");
     }
 }

@@ -10,6 +10,11 @@ export type CredentialShape = { kind: CredentialKind,
  */
 label: string, 
 /**
+ * 拼登录态文案用的名词：档案 / 令牌 / 登录态 / Cookie / 令牌。
+ * 与 label 分开——label 是完整形态说明（如「设备绑定只读」），不适合说「未保存设备绑定只读」。
+ */
+noun: string, 
+/**
  * 该平台是否「一份凭据 = 一个账号」（多账号并存，互不覆盖）
  */
 multi_account: boolean, 

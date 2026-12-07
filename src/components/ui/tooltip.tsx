@@ -105,7 +105,13 @@ export function Hint({
   if (!content || !content.trim()) return <>{children}</>;
   return (
     <Tooltip content={content} side={side} align={align} wide={wide}>
-      <span tabIndex={focusable ? 0 : undefined} className={cn('outline-none', className)}>
+      <span
+        tabIndex={focusable ? 0 : undefined}
+        className={cn(
+          'rounded-sm outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent',
+          className,
+        )}
+      >
         {children}
       </span>
     </Tooltip>

@@ -19,14 +19,8 @@ pub struct PlatformMeta {
     pub login_url: &'static str,
 }
 
-/// 注册顺序即界面侧栏顺序：闲鱼 → 京东 → 淘宝 → 拼多多。
+/// 注册顺序即界面侧栏顺序：京东 → 淘宝 → 拼多多。
 pub const PLATFORMS: &[PlatformMeta] = &[
-    PlatformMeta {
-        id: "xianyu",
-        name: "闲鱼",
-        home_url: "https://www.goofish.com/bought",
-        login_url: "https://passport.goofish.com/mini_login.htm?lang=zh_cn&appName=xianyu&appEntrance=web&styleType=vertical",
-    },
     PlatformMeta {
         id: "jd",
         name: "京东",

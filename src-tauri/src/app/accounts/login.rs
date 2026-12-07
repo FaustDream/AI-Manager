@@ -816,31 +816,60 @@ async fn wait_zcode(db: &Db, ticket: &str) -> Result<LoginOutcome> {
         return Err(AppError::new(ErrorKind::Io, "登录超时（5 分钟）"));
     };
     let (account_id, nickname, expires_at, credential) = zcode_credential(&data, &flow).await?;
-    // 账号库里的行按稳定身份归并（族 + 用户标识），不再按登录族的后缀各建一行
-    let (iid, account_id) = match credential
-        .meta_json("credentials")
-        .and_then(crate::app::zcode::identity::of_credentials)
-    {
-        Some(ident) => (ident.iid(), ident.account_id()),
-        None => (format!("zcode:{account_id}"), account_id),
-    };
-    save(
+    store_zcode_login(
         db,
-        AccountIdentity {
-            iid,
-            platform: "zcode".into(),
-            platform_label: zcode_provider::family_label(&flow.variant).to_string(),
-            account_id,
-            name: nickname.clone(),
-            expires_at,
-            source: "浏览器登录".into(),
-            requires_checkin: false,
-            has_secret: true,
-        },
+        &zcode_provider::ZCodeProvider::new(),
         &credential,
         expires_at,
+        &account_id,
+        zcode_provider::family_label(&flow.variant),
         &nickname,
     )
+}
+
+/// 把授权登录拿到的 ZCode 凭据存进账号库：**按账号身份找库里已有的那一行更新**，找不到才新建。
+/// 不能拿身份拼出 iid 再查库——老记录的 iid 是早期按别的标识拼的，查不到就会被当成新账号，
+/// 同一个号每登录一次多一行。`account_id` / `family_label` 是登录族口径的兜底值，
+/// 只在凭据里识别不出账号身份时用来落行。
+pub(crate) fn store_zcode_login(
+    db: &Db,
+    provider: &zcode_provider::ZCodeProvider,
+    credential: &Credential,
+    expires_at: Option<i64>,
+    account_id: &str,
+    family_label: &str,
+    nickname: &str,
+) -> Result<LoginOutcome> {
+    let Some(ident) = credential
+        .meta_json("credentials")
+        .and_then(crate::app::zcode::identity::of_credentials)
+    else {
+        let iid = format!("zcode:{account_id}");
+        return save(
+            db,
+            AccountIdentity {
+                iid,
+                platform: "zcode".into(),
+                platform_label: family_label.to_string(),
+                account_id: account_id.to_string(),
+                name: nickname.to_string(),
+                expires_at,
+                source: "浏览器登录".into(),
+                requires_checkin: false,
+                has_secret: true,
+            },
+            credential,
+            expires_at,
+            nickname,
+        );
+    };
+    let imported =
+        crate::app::zcode::store::import_login(db, provider, &ident, credential, expires_at)?;
+    Ok(LoginOutcome {
+        ok: true,
+        message: imported.message,
+        iid: imported.iid.unwrap_or_default(),
+    })
 }
 
 /// 把轮询拿到的登录数据打成账号库的凭据包：`credentials.json` 的结构，外加一份

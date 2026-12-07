@@ -398,6 +398,7 @@ impl Provider for QoderProvider {
         CredentialShape {
             kind: CredentialKind::ClientToken,
             label: "客户端令牌".into(),
+            noun: "客户端令牌".into(),
             multi_account: false,
             // 写回 auth.v1.dat 能换号，但能力表未对 Qoder 开放切换（会话侧无法同步）
             switchable: false,

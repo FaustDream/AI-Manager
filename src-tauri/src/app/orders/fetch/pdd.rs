@@ -114,7 +114,7 @@ async fn run(ctx: &FetchCtx, session: &mut CdpSession) -> Result<FetchOutcome> {
             message: Some("直连通道不完整，尝试页面风控参数通道…".into()),
             ..Default::default()
         });
-        if let Some(ac) = capture_anti_content().await? {
+        if let Some(ac) = capture_anti_content(session).await? {
             let outcome = fetch_with_ac(ctx, &http, &url, &headers, &ac, &mut pages, &mut orders).await?;
             complete = outcome;
         }
@@ -219,9 +219,9 @@ async fn fetch_with_ac(
     Ok(complete)
 }
 
-/// 打开订单页让拼多多自己发一次订单请求，截获 `anti_content`。
-async fn capture_anti_content() -> Result<Option<String>> {
-    let mut session = CdpSession::open("pdd", PDD_HOME_URL, BrowserMode::Offscreen).await?;
+/// 复用抓取会话让拼多多自己发一次订单请求，截获 `anti_content`。
+/// 另开同一 profile 会被进程内互斥拒绝，钩子必须挂在已打开的那一会话上。
+async fn capture_anti_content(session: &mut CdpSession) -> Result<Option<String>> {
     session.add_init_script(PDD_HOOK).await.ok();
     session.navigate(PDD_HOME_URL).await.ok();
     session.wait_ready(Duration::from_secs(20)).await.ok();
@@ -233,9 +233,7 @@ async fn capture_anti_content() -> Result<Option<String>> {
             .unwrap_or(Value::Null);
         if let Some(ac) = value.get("ac").and_then(Value::as_str) {
             if ac.len() > 32 {
-                let ac = ac.to_string();
-                session.close().await;
-                return Ok(Some(ac));
+                return Ok(Some(ac.to_string()));
             }
         }
         if tokio::time::Instant::now() >= deadline {
@@ -243,7 +241,6 @@ async fn capture_anti_content() -> Result<Option<String>> {
         }
         tokio::time::sleep(Duration::from_millis(1000)).await;
     }
-    session.close().await;
     Ok(None)
 }
 

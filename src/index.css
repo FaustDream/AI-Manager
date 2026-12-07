@@ -29,38 +29,49 @@
      （表头、代码块、进度轨道）。四层分开，深色主题下才有层次而不是一团黑。 */
   /* 层次：向 WorkBuddy Manager 的近白/中性灰对齐；主色只给行动与选中，语义色用于状态 */
   --color-canvas: oklch(100% 0 0);
-  --color-bg: oklch(96.7% 0.001 286.375);
+  /* 内容面提到近白：原来 96.7% 的浅灰铺满页面，叠加后就是「芝麻糊」的底。
+     现在 99% 只比纯白深一点，灰感来自留白与边框，而不是整片底色。 */
+  --color-bg: oklch(99% 0.001 286.375);
   --color-card: oklch(100% 0 0);
-  --color-sunken: oklch(94% 0.001 286.375);
-  --color-hover: oklch(92% 0.004 286.375);
+  /* 内凹井与悬停面只比内容面深一档：够分辨，但不把界面压成灰块 */
+  --color-sunken: oklch(97% 0.001 286.375);
+  --color-hover: oklch(96% 0.004 286.375);
   --color-scrim: rgb(0 0 0 / 0.16);
 
   --color-fg: oklch(14.1% 0.005 285.823);
-  --color-fg2: oklch(37% 0.01 285.823);
-  --color-muted: oklch(55.2% 0.016 285.938);
-  --color-line: oklch(92% 0.004 286.32);
-  --color-line-strong: oklch(83% 0.01 286.32);
+  /* 文字反而要更黑：底色提亮后，浅灰文字只会更糊。
+     fg2 33% / muted 47%，在近白底上分别 11.89:1 与 6.66:1，
+     次要文字与图标都清楚，层次也还在。 */
+  --color-fg2: oklch(33% 0.01 285.823);
+  --color-muted: oklch(47% 0.016 285.938);
+  /* 边框减淡：透亮靠「少线条」而不是「加深线条」。93% 是发丝级分隔，
+     结构靠留白与阴影撑，不靠一圈圈灰边把界面切成格子。 */
+  --color-line: oklch(93% 0.004 286.32);
+  /* 控件边界（输入框、可交互描边）单独留一档，别让表单跟着装饰线一起淡掉 */
+  --color-line-strong: oklch(84% 0.01 286.32);
   /* 开关关闭态：比 sunken 明显更深，白卡片上也能看出「关」的轨道与白色滑块的边界 */
   --color-switch-off: color-mix(in oklab, var(--color-fg) 20%, var(--color-sunken));
 
-  /* ── 主色：墨蓝，承担主按钮 / 选中 / 链接；对比度 6:1，亮面不刺眼 ── */
-  --color-accent: oklch(50% 0.16 258);
-  --color-accent-strong: oklch(42% 0.15 258);
-  --color-accent-soft: oklch(94% 0.035 258);
+  /* ── 主色：提亮半档、提高饱和，近白底上更「精神」；
+     仍是墨蓝，不往亮蓝走，避免主按钮在浅色界面里刺眼 ── */
+  --color-accent: oklch(52% 0.17 258);
+  --color-accent-strong: oklch(44% 0.16 258);
+  --color-accent-soft: oklch(96% 0.035 258);
   --color-on-accent: oklch(99% 0.005 258);
 
-  /* ── 语义色：青绿 / 琥珀 / 珊瑚，各自压得住浅灰底 ── */
-  --color-iris: oklch(55% 0.12 195);
-  --color-info: oklch(47% 0.14 190);
-  --color-magenta: oklch(52% 0.14 350);
-  --color-ok: oklch(53% 0.13 155);
-  --color-warn: oklch(56% 0.13 70);
-  --color-bad: oklch(54% 0.17 20);
-  --color-bad-strong: oklch(46% 0.17 20);
-  --color-ok-soft: oklch(95% 0.035 155);
-  --color-warn-soft: oklch(95% 0.04 70);
-  --color-bad-soft: oklch(95% 0.035 20);
-  --color-info-soft: oklch(95% 0.04 190);
+  /* ── 语义色：提亮半档并提高饱和，在近白底上更清楚；
+     浅色底同步提到 97%，避免「色块压白字」的闷感 ── */
+  --color-iris: oklch(57% 0.13 195);
+  --color-info: oklch(48% 0.15 190);
+  --color-magenta: oklch(54% 0.15 350);
+  --color-ok: oklch(52% 0.14 155);
+  --color-warn: oklch(53% 0.14 70);
+  --color-bad: oklch(55% 0.18 20);
+  --color-bad-strong: oklch(47% 0.18 20);
+  --color-ok-soft: oklch(97% 0.035 155);
+  --color-warn-soft: oklch(97% 0.04 70);
+  --color-bad-soft: oklch(97% 0.035 20);
+  --color-info-soft: oklch(97% 0.04 190);
 
   /* ── 页面底纹：目标页是纯白底，这里保留色相键位但把透明度收到 0 ── */
   --mesh-1: oklch(92% 0.05 258);
@@ -87,11 +98,12 @@
   --radius-2xl: 20px;
   --radius-3xl: 24px;
 
-  /* ── 字阶：按目标页实测 11/12/14/18/20px 对齐，行高同比例 ── */
-  --text-xs: 11px;
+  /* ── 字阶：整体抬半档。原 xs 11px / sm 12px 在中文下笔画发糊，
+     12/13px 才是可读下限；行高同比例调整，不改变布局网格。 ── */
+  --text-xs: 12px;
   --text-xs--line-height: 1.5;
-  --text-sm: 12px;
-  --text-sm--line-height: 1.333;
+  --text-sm: 13px;
+  --text-sm--line-height: 1.4;
   --text-md: 14px;
   --text-md--line-height: 1.429;
   --text-lg: 18px;
@@ -106,8 +118,10 @@
   --font-mono: "Inter", Consolas, "Cascadia Mono", monospace;
 
   /* ── 阴影：轻边框 + 低透明度阴影，静置一档、悬浮一档、浮层一档 ── */
-  --shadow-card: 0 1px 2px rgb(16 24 40 / 0.02);
-  --shadow-card-hover: 0 6px 18px -8px rgb(16 24 40 / 0.1);
+  /* 阴影改「轻而散」：近处只留一层极淡的接触影，远处用大扩散托起表面。
+     原来那种小而深的阴影会在白底上糊成一圈灰边，正是「粘稠感」的来源。 */
+  --shadow-card: 0 1px 2px rgb(16 24 40 / 0.03), 0 8px 24px -14px rgb(16 24 40 / 0.10);
+  --shadow-card-hover: 0 2px 6px rgb(16 24 40 / 0.04), 0 14px 32px -16px rgb(16 24 40 / 0.16);
   /* 开关滑块：普通卡片阴影太淡，压不住关闭态的深轨道 */
   --shadow-switch: 0 1px 3px rgb(16 24 40 / 0.28);
   --shadow-pop: 0 24px 60px rgb(15 23 42 / 0.1);
@@ -133,8 +147,8 @@
  * 纯显示偏好，由 localStorage（aim.ui.font）驱动 data-font，不进 config.toml。
  */
 [data-font="large"] {
-  --text-xs: 12px;
-  --text-sm: 14px;
+  --text-xs: 13px;
+  --text-sm: 15px;
   --text-md: 16px;
   --text-lg: 20px;
   --text-xl: 24px;
@@ -167,18 +181,8 @@ body::before {
     radial-gradient(64% 52% at 50% 104%, var(--mesh-3), transparent 72%);
   transition: opacity var(--dur-3) var(--ease-std);
 }
-/* 颗粒：两条极淡的斜向细线织成纸纹，纯 CSS 渐变、无外部资源、不产生请求 */
-body::after {
-  content: "";
-  position: fixed;
-  inset: 0;
-  z-index: 0;
-  pointer-events: none;
-  opacity: 0.5;
-  background-image:
-    repeating-linear-gradient(45deg, color-mix(in oklab, var(--color-fg) 2%, transparent) 0 1px, transparent 1px 3px),
-    repeating-linear-gradient(-45deg, color-mix(in oklab, var(--color-fg) 1.5%, transparent) 0 1px, transparent 1px 4px);
-}
+/* 不再铺全屏纸纹：那层斜向细线以 0.5 透明度叠在所有文字与卡片上，
+   看着就是「灰蒙蒙、发糊」。底色保持纯净，层次交给表面色与边框。 */
 #root {
   position: relative;
   z-index: 1;
@@ -432,6 +436,21 @@ tr.switch-flash > td {
   animation: skeleton-sweep 1.45s var(--ease-std) infinite;
 }
 
+/* 柱图入场：柱子从基线长到实际高度，按列错开相位。
+   只动 transform 不动 height——高度由数据决定，改它会让筛选时整排柱子重排。 */
+@keyframes bar-grow {
+  from {
+    transform: scaleY(0);
+  }
+  to {
+    transform: scaleY(1);
+  }
+}
+.bar-grow {
+  transform-origin: 50% 100%;
+  animation: bar-grow var(--dur-4) var(--ease-out) both;
+}
+
 /* 侧栏选中项的左侧指示条：从 0 长到满高，切页时看得出「焦点移过来了」 */
 @keyframes nav-marker {
   from {
@@ -489,9 +508,10 @@ tr.switch-flash > td {
   height: var(--dock-item);
   position: relative;
   border-radius: 50%;
-  border: 1px solid rgb(16 24 40 / 0.055);
+  border: 1px solid rgb(16 24 40 / 0.07);
   background: rgb(255 255 255 / 0.42);
-  color: #888f9a;
+  /* 图标走令牌而不是写死的灰：Dock 是主导航，灰得发虚就整屏都没精神 */
+  color: var(--color-fg2);
   display: grid;
   place-items: center;
   cursor: grab;
@@ -665,21 +685,115 @@ button[data-variant="danger"].sheen-glow::before {
   box-shadow: var(--shadow-card-hover);
 }
 
-/* 额度进度条：静态渐变 + 宽度过渡。数值由旁边文字承担，
-   进度条本身只表达「剩多少」——常驻流动会把列表变成动效背景板。 */
-.quota-bar {
+/* 额度进度条（.meter，WorkBuddy 与 ZCode 共用）：语义固定为「剩余」，
+   数值越小条越短，用完就是一条空槽。数值由旁边文字承担，条只表达剩多少。
+   两处同一套外观：统一高度、圆角、渐变与流光，不因所在页面分档。
+   动效：首次从 0 展开、数值变化平滑过渡、一道低对比流光持续扫过填充段
+   （复用 skeleton-sweep 的思路，只动 background-position，不触发 layout），
+   极低额度时右端轻呼吸。减少动效偏好下全部关闭，数值本身始终可读。 */
+.meter {
+  /* 槽内浅阴影让空槽也有实体感，剩余段压在上面 */
+  box-shadow: inset 0 1px 2px color-mix(in oklab, var(--color-fg) 7%, transparent);
+}
+.meter-fill {
   position: relative;
+  height: 100%;
+  width: var(--meter-value, 0%);
+  border-radius: inherit;
+  overflow: hidden;
   background-image: linear-gradient(
     90deg,
-    color-mix(in oklab, var(--color-accent) 88%, white),
-    var(--color-accent) 55%,
+    color-mix(in oklab, var(--color-accent) 82%, white),
+    var(--color-accent) 58%,
     var(--color-info)
   );
-  transition: width var(--dur-3) var(--ease-out);
+  transition: width var(--dur-4) var(--ease-out);
+  animation: meter-grow var(--dur-4) var(--ease-out) both;
 }
-.quota-bar-warn {
-  background-image: linear-gradient(90deg, var(--color-warn), #e9a23b);
+/* 流光层：一道窄高光缓慢扫过已填充部分。对比压得很低，不构成「动效背景板」；
+   放在填充层内随宽度裁切，空槽不流，读屏数值与文字不受影响。 */
+.meter-fill::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-image: linear-gradient(
+    100deg,
+    transparent 24%,
+    color-mix(in oklab, white 46%, transparent) 48%,
+    transparent 72%
+  );
+  background-size: 55% 100%;
+  background-repeat: no-repeat;
+  background-position: 180% 0;
+  animation: meter-sweep 2.8s linear infinite;
+  /* 盖在 ::after 的顶部柔光之上，流光才看得见；两者都是装饰层 */
+  z-index: 1;
+  pointer-events: none;
 }
-.quota-bar-bad {
-  background-image: linear-gradient(90deg, var(--color-bad), #e5484d);
+/* 顶部一层柔光：细条也有厚度，不再是一块纯色 */
+.meter-fill::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-image: linear-gradient(
+    180deg,
+    color-mix(in oklab, white 34%, transparent),
+    transparent 62%
+  );
+  pointer-events: none;
+}
+.meter[data-tone='warn'] .meter-fill {
+  background-image: linear-gradient(
+    90deg,
+    var(--color-warn),
+    color-mix(in oklab, var(--color-warn) 68%, white)
+  );
+}
+.meter[data-tone='bad'] .meter-fill {
+  background-image: linear-gradient(
+    90deg,
+    var(--color-bad),
+    color-mix(in oklab, var(--color-bad) 66%, white)
+  );
+}
+/* 只剩最后一点时右端轻轻呼吸：只动高光透明度，不改长度、不遮数字 */
+.meter[data-tone='bad'] .meter-fill::after {
+  animation: meter-pulse 2.6s ease-in-out infinite;
+}
+@keyframes meter-grow {
+  from {
+    width: 0;
+  }
+}
+@keyframes meter-sweep {
+  0% {
+    background-position: 180% 0;
+  }
+  100% {
+    background-position: -80% 0;
+  }
+}
+@keyframes meter-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .meter-fill {
+    animation: none;
+  }
+  .meter-fill::before {
+    animation: none;
+    background-position: 180% 0;
+  }
+  .meter[data-tone='bad'] .meter-fill::after {
+    animation: none;
+    opacity: 1;
+  }
 }

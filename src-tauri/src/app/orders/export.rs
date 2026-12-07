@@ -58,9 +58,7 @@ pub fn extra_columns() -> Vec<ExportColumn> {
         col("freight", "运费", 8, "number"),
         col("bizType", "业务类型", 10, "text"),
         col("priceLabel", "价格标签", 10, "text"),
-        col("idleBizCode", "闲鱼业务码", 12, "text"),
         col("alipayTradeNo", "支付宝交易号", 24, "text"),
-        col("coinDiscount", "闲鱼币抵扣", 12, "text"),
         col("mallId", "店铺ID", 14, "text"),
         col("goodsId", "商品ID", 16, "text"),
         col("subOrderIds", "子订单号", 24, "text"),
@@ -173,6 +171,8 @@ pub fn export(store: &OrderStore, request: ExportRequest) -> Result<OrdersExport
     let orders: Vec<Order> = store
         .all()?
         .into_iter()
+        // 已下线平台的历史订单留在库里，但不进导出：与界面列表同一口径。
+        .filter(|order| crate::app::orders::is_known_platform(&order.platform))
         .filter(|order| matches(order, &request))
         .collect();
     if orders.is_empty() {

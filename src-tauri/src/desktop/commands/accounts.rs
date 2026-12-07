@@ -126,6 +126,35 @@ pub async fn model_free_quota_refresh_all(
     Ok(report)
 }
 
+/// 本地用量统计：从客户端会话 jsonl 的 `providerData.rawUsage` 汇总 token 与积分。
+/// 只有 WorkBuddy 两版有本地记录，其它平台直接给「不可用」；按账号 uid 归集会话，
+/// 同版本不同账号不串号。全程只读落盘记录，不发对话请求（发一次本身就消耗额度）。
+pub async fn account_usage(
+    state: &AppState,
+    iid: String,
+) -> std::result::Result<crate::app::usage::AccountUsage, String> {
+    // 非 WorkBuddy 平台不读盘：直接回「暂未接入」，界面据此显示原因而不是一堆 0
+    if let Some(usage) = crate::app::usage::unsupported_result(&iid) {
+        return Ok(usage);
+    }
+    let intl = crate::app::usage::intl_of(&iid);
+    let (_, cred) = crate::app::accounts::load_credential(state.db.clone(), &iid)
+        .await
+        .map_err(err_text)?;
+    let uid = cred.meta_str("uid").map(str::to_string).unwrap_or_default();
+    if uid.is_empty() {
+        return Ok(crate::app::usage::AccountUsage::unavailable(
+            "凭据里没有账号 uid，无法定位本地会话",
+        ));
+    }
+    let roots = crate::app::clients::Roots::system();
+    // 扫 jsonl 是纯磁盘活：放阻塞线程，别让界面在等结果期间变灰
+    crate::app::runtime::blocking(move || crate::app::usage::for_uid(&roots, intl, &uid))
+        .await
+        .map_err(|e| err_text(AppError::new(ErrorKind::Io, e.to_string())))?
+        .map_err(err_text)
+}
+
 /// 启用/停用账号：只影响自动签到与自动积分轮询，手动单账号操作仍可执行。
 pub async fn account_set_enabled(
     state: &AppState,

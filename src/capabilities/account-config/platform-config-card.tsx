@@ -14,14 +14,18 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ChevronDown, ChevronRight, Search } from 'lucide-react';
 import { queryCmd, runCmd, useBusy } from '@/lib/cmd';
-import { Button, Checkbox, Switch } from '@/components/ui';
+import { Button, Checkbox, Section, SkeletonBlock, StateBlock, Switch } from '@/components/ui';
+import { DataTable, type Column } from '@/components/ui/table';
 import { cn } from '@/components/ui/button';
 import { confirmAction } from '@/components/ui/confirm';
 import { toast } from '@/components/ui/toast';
 import { usePlatformCapabilities } from '@/lib/capabilities';
 import { featurePlatform } from '@/lib/features';
 import { AccountDetailDialog } from '@/capabilities/account-center/detail';
-import { groupAccounts } from '@/capabilities/account-center/platform-presentation';
+import {
+  checkinIsAutomatic,
+  groupAccounts,
+} from '@/capabilities/account-center/platform-presentation';
 import { sameBoard, toggleTask, toStored } from './board';
 import type {
   AccountView,
@@ -46,6 +50,16 @@ const GATE_FEATURES = [
 ] as const;
 type Filter = 'all' | 'enabled' | 'disabled' | 'checkin-on' | 'checkin-off' | 'credential' | 'failed';
 
+const FILTERS = [
+  ['all', '全部'],
+  ['enabled', '已启用'],
+  ['disabled', '已停用'],
+  ['checkin-on', '签到已开'],
+  ['checkin-off', '签到未开'],
+  ['credential', '凭据异常'],
+  ['failed', '查询失败'],
+] as const;
+
 /**
  * 列表里的一行：平台总闸行或账号行。
  *
@@ -53,16 +67,7 @@ type Filter = 'all' | 'enabled' | 'disabled' | 'checkin-on' | 'checkin-off' | 'c
  * 天然对齐在同一列上，不必再用两块界面表达同一件事。
  */
 type ListRow =
-  | {
-      kind: 'platform';
-      key: string;
-      platform: string;
-      label: string;
-      count: number;
-      dot: string;
-      tasks: number;
-      collapsed: boolean;
-    }
+  | { kind: 'platform'; key: string; platform: string; label: string }
   | { kind: 'account'; key: string; platform: string; row: AccountView; index: number };
 
 export function PlatformConfigCard() {
@@ -75,6 +80,7 @@ export function PlatformConfigCard() {
   const board = useQuery<TaskBoard>({
     queryKey: ['account-task-board'],
     queryFn: () => queryCmd('account_task_board'),
+    staleTime: 60_000,
   });
   const effective = useQuery<Record<string, Record<string, EffectiveTask>>>({
     queryKey: ['account-task-effective'],
@@ -84,11 +90,13 @@ export function PlatformConfigCard() {
   const features = useQuery<FeatureMatrix>({
     queryKey: ['platform-features'],
     queryFn: () => queryCmd('platform_features'),
+    staleTime: 60_000,
   });
   // 功能开关独立存一份 kv：总闸控按钮显隐，账号开关控单个号能不能用。
   const gates = useQuery<FeatureGates>({
     queryKey: ['account-feature-gates'],
     queryFn: () => queryCmd('account_feature_gates'),
+    staleTime: 60_000,
   });
   const capabilities = usePlatformCapabilities();
   const rows = accounts.data ?? [];
@@ -331,23 +339,36 @@ export function PlatformConfigCard() {
 
   /** 平台总闸启停：逐号走同一条写链，整组共用一次提示与一次失效。 */
   const togglePlatformAll = (label: string, groupRows: AccountView[], next: boolean) =>
-    runBusy(`platform-enabled:${label}`, async () => {
-      for (const row of groupRows) {
-        if (!(await applyEnabled(row, next))) return;
-      }
-      toast(
-        next
-          ? `已启用「${label}」的 ${groupRows.length} 个账号`
-          : `已停用「${label}」的 ${groupRows.length} 个账号`,
-      );
-      await Promise.all([
-        invalidateAccountData(),
-        ...groupRows.map((row) =>
-          qc.invalidateQueries({ queryKey: ['account-task-flags', row.iid] }),
-        ),
-        qc.invalidateQueries({ queryKey: ['account-feature-gates'] }),
-      ]);
-    });
+    void (async () => {
+      // 一次拨掉整组账号的自动任务，影响面远大于单个开关，必须先说清后果。
+      if (
+        !next &&
+        !(await confirmAction({
+          title: `停用「${label}」的 ${groupRows.length} 个账号？`,
+          message: `停用后这 ${groupRows.length} 个账号的全部自动任务立即停止，手动操作不受影响；可在列表里逐个重新启用。`,
+          danger: true,
+          okText: '停用整组',
+        }))
+      )
+        return;
+      await runBusy(`platform-enabled:${label}`, async () => {
+        for (const row of groupRows) {
+          if (!(await applyEnabled(row, next))) return;
+        }
+        toast(
+          next
+            ? `已启用「${label}」的 ${groupRows.length} 个账号`
+            : `已停用「${label}」的 ${groupRows.length} 个账号`,
+        );
+        await Promise.all([
+          invalidateAccountData(),
+          ...groupRows.map((row) =>
+            qc.invalidateQueries({ queryKey: ['account-task-flags', row.iid] }),
+          ),
+          qc.invalidateQueries({ queryKey: ['account-feature-gates'] }),
+        ]);
+      });
+    })();
 
   const invalidateAccountData = () =>
     Promise.all([
@@ -355,26 +376,6 @@ export function PlatformConfigCard() {
       qc.invalidateQueries({ queryKey: ['detail'] }),
       qc.invalidateQueries({ queryKey: ['account-task-effective'] }),
     ]);
-
-  // ---- 账号级批量操作 ----
-  const batch = (action: 'enable' | 'disable' | 'checkin-on') => {
-    const iids = rows.filter((row) => selected.has(row.iid)).map((row) => row.iid);
-    if (iids.length === 0) return;
-    void runBusy(`batch:${action}`, async () => {
-      const results = await Promise.all(
-        iids.map((iid) =>
-          action === 'checkin-on'
-            ? runCmd('account_task_flags_set', { iid, flags: { ...flagsOf(iid), checkin: true } })
-            : runCmd('account_set_enabled', { iid, enabled: action === 'enable' }),
-        ),
-      );
-      if (results.some((result) => result === undefined)) return;
-      await invalidateAccountData();
-      setSelected(new Set());
-      const label = action === 'checkin-on' ? '已打开签到' : action === 'enable' ? '已启用' : '已停用';
-      toast(`${label} ${iids.length} 个账号`);
-    });
-  };
 
   // ---- 视图：搜索 / 筛选 ----
   const visible = useMemo(() => {
@@ -406,6 +407,50 @@ export function PlatformConfigCard() {
       .filter((group) => group.rows.length > 0);
   }, [rows, query, filter, effective.data]);
 
+  // 批量名单只取当前视图内的勾选项：按钮计数、确认文案、实际执行共用这一个来源。
+  // 筛选态下视图外的勾选项留在 selected 里但不参与本次操作，避免误操作看不见的账号。
+  const selectedIids = visible
+    .flatMap((group) => group.rows)
+    .filter((row) => selected.has(row.iid))
+    .map((row) => row.iid);
+
+  // ---- 账号级批量操作 ----
+  const batch = (action: 'enable' | 'disable' | 'checkin-on') => {
+    const iids = selectedIids;
+    if (iids.length === 0) return;
+    void (async () => {
+      if (
+        action === 'disable' &&
+        !(await confirmAction({
+          title: `停用选中的 ${iids.length} 个账号？`,
+          message: `停用后这 ${iids.length} 个账号的全部自动任务立即停止，手动操作不受影响；可在列表里逐个重新启用。`,
+          danger: true,
+          okText: '停用账号',
+        }))
+      )
+        return;
+      await runBusy(`batch:${action}`, async () => {
+        const results = await Promise.all(
+          iids.map((iid) =>
+            action === 'checkin-on'
+              ? runCmd('account_task_flags_set', { iid, flags: { ...flagsOf(iid), checkin: true } })
+              : runCmd('account_set_enabled', { iid, enabled: action === 'enable' }),
+          ),
+        );
+        if (results.some((result) => result === undefined)) return;
+        await invalidateAccountData();
+        // 只清本次真正处理的项；视图外的勾选项保留，切回全部时不会被悄悄清空。
+        setSelected((current) => {
+          const next = new Set(current);
+          for (const iid of iids) next.delete(iid);
+          return next;
+        });
+        const label = action === 'checkin-on' ? '已打开签到' : action === 'enable' ? '已启用' : '已停用';
+        toast(`${label} ${iids.length} 个账号`);
+      });
+    })();
+  };
+
   const toggleCheck = (iid: string, on: boolean) =>
     setSelected((current) => {
       const next = new Set(current);
@@ -419,6 +464,15 @@ export function PlatformConfigCard() {
    * 调用方只把这家平台支持的任务传进来，不支持的能力不再画占位开关。
    */
   const switchCell = (task: BoardTask, item: ListRow) => {
+    // 自动签到的平台没有账号级开关：写了 flag 也不生效，摆出来只会是拨了没反应的假开关。
+    // 平台总闸仍由下一分支保留——它否决的是整组，不是单个账号。
+    if (
+      item.kind === 'account' &&
+      task.key === 'checkin' &&
+      checkinIsAutomatic(item.platform)
+    ) {
+      return <span className="text-xs text-muted">自动签到</span>;
+    }
     if (item.kind === 'platform') {
       return (
         <Switch
@@ -453,92 +507,136 @@ export function PlatformConfigCard() {
     );
   };
 
-  const rowClass = 'grid items-center gap-2 px-3 py-2';
-  const loading = board.isLoading || accounts.isLoading || features.isLoading;
+  // 只有「一份数据都还没有」才显示骨架；切回来时已有缓存就照常渲染，
+  // 后台重取只给一条轻提示，不让整页退回加载态。
+  const loading = [accounts, board, features].some((q) => q.isPending && !q.data && !q.isError);
+  const refreshing =
+    [accounts, board, features, effective, gates, current].some((q) => q.isFetching) ||
+    flagQueries.some((q) => q.isFetching);
   const failed = board.isError;
+  const hasFilter = query.trim() !== '' || filter !== 'all';
+  const activeFilterLabel = FILTERS.find(([key]) => key === filter)?.[1] ?? '全部';
+  const clearFilters = () => {
+    setQuery('');
+    setFilter('all');
+  };
 
   return (
-    <div className="rounded-[20px] border border-line bg-card p-4 shadow-card">
-      {/* 顶部工具条：账号相关操作收敛在这里，不铺解释文字 */}
-      <div className="flex flex-wrap items-center gap-2 pb-3">
-        <h2 className="mr-1 text-md font-semibold tracking-tight text-fg">平台配置</h2>
-        <label className="flex h-8 min-w-[190px] items-center gap-2 rounded-full border border-line bg-bg px-3">
-          <Search size={13} className="shrink-0 text-muted" aria-hidden />
-          <input
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="搜索账号 / 平台"
-            aria-label="搜索账号或平台"
-            className="h-full min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-muted/70"
-          />
-        </label>
-        <div className="flex items-center gap-0.5 rounded-full bg-hover/60 p-0.5">
-          {([
-            ['all', '全部'],
-            ['enabled', '已启用'],
-            ['disabled', '已停用'],
-            ['checkin-on', '签到已开'],
-            ['checkin-off', '签到未开'],
-            ['credential', '凭据异常'],
-            ['failed', '查询失败'],
-          ] as const).map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => setFilter(key)}
-              aria-pressed={filter === key}
-              className={cn(
-                'rounded-full px-2.5 py-1 text-[11px] transition-colors duration-[var(--dur-1)]',
-                filter === key ? 'bg-card text-fg shadow-card' : 'text-muted hover:text-fg',
-              )}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-        <span className="flex-1" />
-        <Button
-          variant="ghost"
-          size="sm"
-          loading={busy === 'board-reset'}
-          disabled={!!busy}
-          onClick={() => void resetBoard()}
-        >
-          恢复默认
-        </Button>
-      </div>
-
-      {/* 勾选后出现批量动作，避免常驻一排用不到的按钮 */}
-      {selected.size > 0 && (
-        <div className="mb-2 flex flex-wrap items-center gap-2 rounded-xl bg-accent-soft/40 px-3 py-2 text-xs">
-          <span className="font-medium text-fg">已选 {selected.size} 个账号</span>
+    <>
+    <Section
+      title={<span className="text-md">平台配置</span>}
+      note="任务总闸与逐号开关 · 改动即时保存"
+      className="rounded-sm border-line-strong shadow-none"
+      bodyClassName="p-3"
+      actions={
+        <>
+          {refreshing && (
+            <span className="inline-flex items-center gap-1.5 text-xs text-muted" role="status" aria-live="polite">
+              <span className="skeleton-in h-1 w-10 animate-pulse rounded-full bg-line-strong" aria-hidden />
+              刷新中
+            </span>
+          )}
+          <label className="flex h-7 w-44 items-center gap-2 rounded-sm border border-line bg-bg px-2">
+            <Search size={13} className="shrink-0 text-muted" aria-hidden />
+            <input
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="搜索账号 / 平台"
+              aria-label="搜索账号或平台"
+              className="h-full min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-muted/70"
+            />
+          </label>
+          <div className="flex items-center gap-0.5 rounded-sm border border-line bg-sunken p-0.5">
+            {FILTERS.map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setFilter(key)}
+                aria-pressed={filter === key}
+                className={cn(
+                  'rounded-sm px-2 py-1 text-xs transition-colors duration-[var(--dur-1)]',
+                  filter === key
+                    ? 'border border-line-strong bg-card text-fg'
+                    : 'border border-transparent text-muted hover:text-fg',
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="rounded-sm shadow-none"
+            loading={busy === 'board-reset'}
+            disabled={!!busy}
+            onClick={() => void resetBoard()}
+          >
+            恢复默认开关
+          </Button>
+        </>
+      }
+    >
+      {/* 勾选后出现批量动作，避免常驻一排用不到的按钮；计数只算当前视图内的勾选项 */}
+      {selectedIids.length > 0 && (
+        <div className="mb-3 flex flex-wrap items-center gap-2 rounded-sm border border-line bg-sunken px-3 py-2 text-xs">
+          <span className="font-medium tabular-nums text-fg">已选 {selectedIids.length} 个账号</span>
           <span className="flex-1" />
-          <Button variant="soft" size="sm" disabled={!!busy} onClick={() => batch('enable')}>批量启用</Button>
-          <Button variant="soft" size="sm" disabled={!!busy} onClick={() => batch('disable')}>批量停用</Button>
-          <Button variant="soft" size="sm" disabled={!!busy} onClick={() => batch('checkin-on')}>批量打开签到</Button>
-          <Button variant="ghost" size="sm" disabled={!!busy} onClick={() => setSelected(new Set())}>取消选择</Button>
+          <Button variant="soft" size="sm" className="rounded-sm shadow-none" disabled={!!busy} onClick={() => batch('enable')}>批量启用</Button>
+          <Button variant="soft" size="sm" className="rounded-sm shadow-none" disabled={!!busy} onClick={() => batch('disable')}>批量停用</Button>
+          <Button variant="soft" size="sm" className="rounded-sm shadow-none" disabled={!!busy} onClick={() => batch('checkin-on')}>批量打开签到</Button>
+          <Button variant="ghost" size="sm" className="rounded-sm shadow-none" disabled={!!busy} onClick={() => setSelected(new Set())}>取消选择</Button>
         </div>
       )}
 
       {failed ? (
-        <p className="py-8 text-center text-xs text-bad">
-          读取账号配置失败：重启后端后再试（新增命令需要后端同步更新）
-        </p>
+        <StateBlock
+          kind="error"
+          title="读取账号配置失败"
+          detail="重启后端后再试，新增命令需要后端同步更新。"
+          onRetry={() => void board.refetch()}
+        />
       ) : loading ? (
-        <p className="py-8 text-center text-xs text-muted">正在读取账号配置…</p>
+        <SkeletonBlock rows={4} />
       ) : rows.length === 0 ? (
-        <p className="py-8 text-center text-xs text-muted">还没有账号，先到账号中心添加</p>
+        <StateBlock
+          kind="empty"
+          title="还没有账号"
+          detail="到账号中心添加账号后，这里才能配置任务总闸与逐号开关。"
+        />
       ) : visible.length === 0 ? (
-        <p className="py-8 text-center text-xs text-muted">没有符合条件的账号</p>
+        <StateBlock
+          kind="empty"
+          title="没有符合条件的账号"
+          detail={
+            hasFilter
+              ? `当前筛选「${activeFilterLabel}」下没有匹配项；换个条件或清掉筛选。`
+              : undefined
+          }
+          action={
+            hasFilter ? (
+              <Button size="sm" variant="soft" className="rounded-sm shadow-none" onClick={clearFilters}>清除筛选</Button>
+            ) : undefined
+          }
+        />
       ) : (
-        /* 每个平台一张卡：只画它自己有的任务与显示开关，不给无关能力留占位列 */
-        <div className="flex flex-col gap-3">
+        /* 每个平台一张控制台表：共享列定义保证表头语义与逐列对齐，窄屏横向滚动。 */
+        <div className="flex flex-col gap-2">
           {visible.map((group) => {
             const platformTasks = tasks.filter((task) =>
               (support[task.key] ?? []).includes(group.key),
             );
             const groupIids = group.rows.map((row) => row.iid);
             const groupChecked = groupIids.length > 0 && groupIids.every((iid) => selected.has(iid));
+            const groupMixed = groupIids.some((iid) => selected.has(iid)) && !groupChecked;
+            // 原生复选框的半选靠 indeterminate 属性，aria-checked 只作读屏补充。
+            // 共享 Checkbox 把透传属性交给 input，React 19 的 ref 也是普通 prop，
+            // 因此回调 ref 直接落到 input 上，不必改共享组件。
+            const groupCheckboxRef = {
+              ref: (input: HTMLInputElement | null) => {
+                if (input) input.indeterminate = groupMixed;
+              },
+            };
             const featureRow = features.data?.platforms.find((item) => item.key === group.key);
             const usableFeatures = (features.data?.features ?? [])
               .map((feature, index) => ({ feature, cell: featureRow?.cells[index] }))
@@ -550,23 +648,184 @@ export function PlatformConfigCard() {
             const platformGates = GATE_FEATURES.filter((feature) =>
               capabilities.available(group.key, feature.capability),
             );
-            const gridStyle = {
-              gridTemplateColumns: `32px 40px minmax(180px, 1fr) 84px repeat(${platformTasks.length}, 104px) repeat(${platformGates.length}, 104px)`,
-              minWidth: `${344 + (platformTasks.length + platformGates.length) * 104}px`,
-            };
+            const offGateCount = platformGates.filter(
+              (feature) => !gateOnFor(group.key, feature.key),
+            ).length;
             const gateItem: ListRow = {
               kind: 'platform',
               key: `g:${group.key}`,
               platform: group.key,
               label: group.label,
-              count: group.rows.length,
-              dot: group.presentation.dot,
-              tasks: platformTasks.length,
-              collapsed: isCollapsed,
             };
+            const tableRows: ListRow[] = [
+              ...(platformTasks.length > 0 || platformGates.length > 0 ? [gateItem] : []),
+              ...group.rows.map(
+                (row, index): ListRow => ({
+                  kind: 'account',
+                  key: `a:${row.iid}`,
+                  platform: group.key,
+                  row,
+                  index: index + 1,
+                }),
+              ),
+            ];
+            const columns: Column<ListRow>[] = [
+              {
+                key: 'index',
+                header: '#',
+                width: 40,
+                align: 'right',
+                cell: (item) =>
+                  item.kind === 'account' ? (
+                    <span className="tabular-nums text-muted/70">
+                      {String(item.index).padStart(2, '0')}
+                    </span>
+                  ) : null,
+              },
+              {
+                key: 'name',
+                header: '平台 / 账号',
+                width: 184,
+                truncate: true,
+                title: (item) =>
+                  item.kind === 'account' ? `${item.row.name} · ${item.row.iid}` : undefined,
+                cell: (item) => {
+                  if (item.kind === 'platform') {
+                    return (
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="text-xs font-semibold text-fg2">整组总闸</span>
+                        <span className="text-xs tabular-nums text-muted">
+                          {group.rows.length} 个账号
+                        </span>
+                        {offGateCount > 0 && (
+                          <span className="shrink-0 text-xs text-muted">
+                            {offGateCount} 项入口关闭
+                          </span>
+                        )}
+                      </div>
+                    );
+                  }
+                  // 禁用原因必须有可见文字，不能只靠开关变灰与悬停提示。
+                  // 口径与 blocked_by 一致：只标总闸级别的限制（平台总闸、平台级入口开关）；
+                  // 账号自己关掉的逐项开关（account_task / 账号级入口开关）不算「受总闸限制」。
+                  const blocked =
+                    offGateCount > 0 ||
+                    platformTasks.some((task) => {
+                      const by = effective.data?.[item.row.iid]?.[task.key]?.blocked_by;
+                      return by === 'platform' || by === 'account';
+                    });
+                  return (
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        aria-label={`打开「${item.row.name}」的账号详情`}
+                        onClick={() => setDetailIid(item.row.iid)}
+                        className="min-w-0 truncate text-left text-sm font-medium text-fg transition-colors duration-[var(--dur-1)] hover:text-accent hover:underline underline-offset-2"
+                      >
+                        {item.row.name}
+                      </button>
+                      {!item.row.enabled && (
+                        <span className="shrink-0 rounded-sm bg-hover px-1.5 py-0.5 text-xs leading-none text-muted">
+                          已停用
+                        </span>
+                      )}
+                      {item.row.enabled && blocked && (
+                        <span className="shrink-0 rounded-sm bg-hover px-1.5 py-0.5 text-xs leading-none text-muted">
+                          受总闸限制
+                        </span>
+                      )}
+                    </div>
+                  );
+                },
+              },
+              {
+                key: 'enabled',
+                header: '启停',
+                width: 80,
+                cell: (item) =>
+                  item.kind === 'platform' ? (
+                    <Switch
+                      checked={allOn}
+                      disabled={!!busy}
+                      label={`${group.label}：启停（整组总闸）`}
+                      hint={
+                        allOn
+                          ? '整组总闸：关掉后这个平台所有账号的自动任务都不跑'
+                          : `整组总闸：${wholePlatform.filter((row) => row.enabled).length}/${wholePlatform.length} 个账号启用中，拨一下统一整组`
+                      }
+                      size="sm"
+                      onCheckedChange={(next) =>
+                        void togglePlatformAll(group.label, wholePlatform, next)
+                      }
+                    />
+                  ) : (
+                    <Switch
+                      checked={item.row.enabled}
+                      disabled={!!busy}
+                      label={`${item.row.name}：参与自动任务`}
+                      hint="关掉后这个账号的全部自动任务都不跑；手动操作不受影响"
+                      size="sm"
+                      onCheckedChange={(next) => void toggleAll(item.row, next)}
+                    />
+                  ),
+              },
+              ...platformTasks.map(
+                (task): Column<ListRow> => ({
+                  key: task.key,
+                  header: task.label,
+                  width: 96,
+                  cell: (item) => switchCell(task, item),
+                }),
+              ),
+              ...platformGates.map(
+                (feature): Column<ListRow> => ({
+                  key: feature.key,
+                  header: feature.label,
+                  width: 96,
+                  cell: (item) => {
+                    if (item.kind === 'platform') {
+                      return (
+                        <Switch
+                          checked={gateOnFor(group.key, feature.key)}
+                          disabled={!!busy}
+                          label={`${group.label}：${feature.label}（整组总闸）`}
+                          hint="关掉后这个平台所有账号的对应按钮都不再显示"
+                          size="sm"
+                          onCheckedChange={(next) =>
+                            void toggleFeatureGate('platform', group.key, feature.key, next)
+                          }
+                        />
+                      );
+                    }
+                    const platformVisible = gateOnFor(group.key, feature.key);
+                    return (
+                      <Switch
+                        checked={accountGateOn(item.row.iid, feature.key)}
+                        disabled={!!busy || !platformVisible || !item.row.enabled}
+                        label={`${item.row.name}：${feature.label}`}
+                        hint={
+                          !platformVisible
+                            ? '平台总闸已关，入口不显示'
+                            : !item.row.enabled
+                              ? '账号已停用'
+                              : '关掉后这个账号的对应按钮置灰不可点'
+                        }
+                        size="sm"
+                        onCheckedChange={(next) =>
+                          void toggleFeatureGate('account', item.row.iid, feature.key, next)
+                        }
+                      />
+                    );
+                  },
+                }),
+              ),
+            ];
+            const tableMinWidth =
+              32 + 40 + 184 + 80 + (platformTasks.length + platformGates.length) * 96;
+
             return (
-              <section key={group.key} className="min-w-0 rounded-2xl border border-line bg-bg p-3">
-                <header className="flex flex-wrap items-center gap-x-2 gap-y-2 pb-3">
+              <section key={group.key} className="min-w-0 rounded-sm border border-line bg-bg">
+                <header className="flex flex-wrap items-center gap-x-2 gap-y-2 border-b border-line px-3 py-2">
                   <button
                     type="button"
                     aria-label={`${isCollapsed ? '展开' : '收起'}「${group.label}」的账号`}
@@ -584,16 +843,16 @@ export function PlatformConfigCard() {
                     {isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
                   </button>
                   <span className={cn('h-2 w-2 shrink-0 rounded-full', group.presentation.dot)} aria-hidden />
-                  <span className="text-sm font-semibold text-fg">{group.label}</span>
+                  <h3 className="text-sm font-semibold text-fg">{group.label}</h3>
                   <span className="text-xs tabular-nums text-muted">{group.rows.length} 个账号</span>
                   {!isCollapsed && usableFeatures.length > 0 && (
                     <div className="ml-auto flex flex-wrap items-center gap-1.5">
                       {usableFeatures.map(({ feature, cell }) => (
                         <div
                           key={feature.key}
-                          className="flex items-center gap-1.5 rounded-full border border-line bg-card px-2 py-1"
+                          className="flex items-center gap-1.5 rounded-sm border border-line bg-card px-2 py-1"
                         >
-                          <span className="text-[11px] text-fg2">{feature.label}</span>
+                          <span className="text-xs text-fg2">{feature.label}</span>
                           <Switch
                             checked={cell!.enabled}
                             disabled={!!busy}
@@ -610,148 +869,45 @@ export function PlatformConfigCard() {
 
                 {!isCollapsed && (
                   <div className="overflow-x-auto">
-                    <div className={cn(rowClass, 'pb-2 text-[10px] font-medium tracking-wider text-muted')} style={gridStyle}>
-                      <Checkbox
-                        checked={groupChecked}
-                        aria-label={`选择「${group.label}」的全部账号`}
-                        onChange={(event) =>
-                          setSelected((current) => {
-                            const next = new Set(current);
-                            for (const iid of groupIids) {
-                              if (event.target.checked) next.add(iid);
-                              else next.delete(iid);
+                    <DataTable<ListRow>
+                      columns={columns}
+                      rows={tableRows}
+                      rowKey={(item) => item.key}
+                      lead={{
+                        head: (
+                          <Checkbox
+                            {...groupCheckboxRef}
+                            checked={groupChecked}
+                            aria-checked={groupMixed ? 'mixed' : undefined}
+                            aria-label={`选择「${group.label}」的全部账号`}
+                            onChange={(event) =>
+                              setSelected((current) => {
+                                const next = new Set(current);
+                                for (const iid of groupIids) {
+                                  if (event.target.checked) next.add(iid);
+                                  else next.delete(iid);
+                                }
+                                return next;
+                              })
                             }
-                            return next;
-                          })
-                        }
-                      />
-                      <span>#</span>
-                      <span>平台 / 账号</span>
-                      <span>启停</span>
-                      {platformTasks.map((task) => <span key={task.key}>{task.label}</span>)}
-                      {platformGates.map((feature) => (
-                        <span key={feature.key}>{feature.label}</span>
-                      ))}
-                    </div>
-
-                    {(platformTasks.length > 0 || platformGates.length > 0) && (
-                      <div className={cn(rowClass, 'rounded-xl bg-accent-soft/30')} style={gridStyle}>
-                        <span />
-                        <span />
-                        <span className="text-xs text-muted">整组总闸</span>
-                        <Switch
-                          checked={allOn}
-                          disabled={!!busy}
-                          label={`${group.label}：启停（整组总闸）`}
-                          hint={
-                            allOn
-                              ? '整组总闸：关掉后这个平台所有账号的自动任务都不跑'
-                              : `整组总闸：${wholePlatform.filter((row) => row.enabled).length}/${wholePlatform.length} 个账号启用中，拨一下统一整组`
-                          }
-                          size="sm"
-                          onCheckedChange={(next) =>
-                            void togglePlatformAll(group.label, wholePlatform, next)
-                          }
-                        />
-                        {platformTasks.map((task) => (
-                          <div key={task.key}>{switchCell(task, gateItem)}</div>
-                        ))}
-                        {platformGates.map((feature) => (
-                          <div key={feature.key}>
-                            <Switch
-                              checked={gateOnFor(group.key, feature.key)}
-                              disabled={!!busy}
-                              label={`${group.label}：${feature.label}（整组总闸）`}
-                              hint="关掉后这个平台所有账号的对应按钮都不再显示"
-                              size="sm"
-                              onCheckedChange={(next) =>
-                                void toggleFeatureGate('platform', group.key, feature.key, next)
-                              }
-                            />
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    <div className="flex flex-col gap-1.5 pt-1.5">
-                      {group.rows.map((row, index) => {
-                        const item: ListRow = {
-                          kind: 'account',
-                          key: `a:${row.iid}`,
-                          platform: group.key,
-                          row,
-                          index: index + 1,
-                        };
-                        return (
-                          <div
-                            key={item.key}
-                            className={cn(
-                              rowClass,
-                              'rounded-xl bg-card transition-colors duration-[var(--dur-1)] hover:bg-hover/50',
-                            )}
-                            style={gridStyle}
-                          >
+                          />
+                        ),
+                        width: 32,
+                        cell: (item) =>
+                          item.kind === 'account' ? (
                             <Checkbox
-                              checked={selected.has(row.iid)}
-                              aria-label={`选择「${row.name}」`}
-                              onChange={(event) => toggleCheck(row.iid, event.target.checked)}
+                              checked={selected.has(item.row.iid)}
+                              aria-label={`选择「${item.row.name}」`}
+                              onChange={(event) => toggleCheck(item.row.iid, event.target.checked)}
                             />
-                            <span className="text-xs tabular-nums text-muted/70">
-                              {String(index + 1).padStart(2, '0')}
-                            </span>
-                            <div className="flex min-w-0 items-center gap-2">
-                              <button
-                                type="button"
-                                aria-label={`打开「${row.name}」的账号详情`}
-                                onClick={() => setDetailIid(row.iid)}
-                                className="min-w-0 truncate text-left text-sm font-medium text-fg transition-colors duration-[var(--dur-1)] hover:text-accent hover:underline underline-offset-2"
-                              >
-                                {row.name}
-                              </button>
-                              {!row.enabled && (
-                                <span className="shrink-0 rounded-full bg-hover px-1.5 py-0.5 text-[10px] leading-none text-muted">
-                                  已停用
-                                </span>
-                              )}
-                            </div>
-                            <Switch
-                              checked={row.enabled}
-                              disabled={!!busy}
-                              label={`${row.name}：总开关`}
-                              hint="关掉后这个账号的全部自动任务都不跑；手动操作不受影响"
-                              size="sm"
-                              onCheckedChange={(next) => void toggleAll(row, next)}
-                            />
-                            {platformTasks.map((task) => (
-                              <div key={task.key}>{switchCell(task, item)}</div>
-                            ))}
-                            {platformGates.map((feature) => {
-                              const platformVisible = gateOnFor(group.key, feature.key);
-                              return (
-                                <div key={feature.key}>
-                                  <Switch
-                                    checked={accountGateOn(row.iid, feature.key)}
-                                    disabled={!!busy || !platformVisible || !row.enabled}
-                                    label={`${row.name}：${feature.label}`}
-                                    hint={
-                                      !platformVisible
-                                        ? '平台总闸已关，入口不显示'
-                                        : !row.enabled
-                                          ? '账号已停用'
-                                          : '关掉后这个账号的对应按钮置灰不可点'
-                                    }
-                                    size="sm"
-                                    onCheckedChange={(next) =>
-                                      void toggleFeatureGate('account', row.iid, feature.key, next)
-                                    }
-                                  />
-                                </div>
-                              );
-                            })}
-                          </div>
-                        );
-                      })}
-                    </div>
+                          ) : (
+                            <span />
+                          ),
+                      }}
+                      dense
+                      rowClassName={(item) => (item.kind === 'platform' ? 'bg-accent-soft/30' : '')}
+                      style={{ minWidth: tableMinWidth }}
+                    />
                   </div>
                 )}
               </section>
@@ -759,14 +915,15 @@ export function PlatformConfigCard() {
           })}
         </div>
       )}
-      {detailAccount && (
-        <AccountDetailDialog
-          key={detailAccount.iid}
-          account={detailAccount}
-          isCurrent={currentSet.has(detailAccount.iid)}
-          onClose={() => setDetailIid(null)}
-        />
-      )}
-    </div>
+    </Section>
+    {detailAccount && (
+      <AccountDetailDialog
+        key={detailAccount.iid}
+        account={detailAccount}
+        isCurrent={currentSet.has(detailAccount.iid)}
+        onClose={() => setDetailIid(null)}
+      />
+    )}
+    </>
   );
 }

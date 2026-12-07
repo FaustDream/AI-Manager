@@ -1296,6 +1296,60 @@ pub async fn refresh_batch(
     refresh_batch_with(rows, trigger, &batch, refresh, push).await
 }
 
+/// 「刷新积分」顺带刷 ZCode 额度：额度与积分一样是「点一下就该是最新」的数，不该让用户
+/// 再逐张卡点一次。只挑这次刷新里的 ZCode 账号；刷不成只记日志，不拖累积分那部分的结果。
+pub async fn refresh_alongside_credits(
+    db: Arc<Db>,
+    http: Arc<dyn Http>,
+    iids: &[String],
+    trigger: &str,
+) {
+    let wanted = alongside_credits(iids);
+    if wanted.is_empty() {
+        return;
+    }
+    let rows = {
+        let db = db.clone();
+        let read = crate::app::runtime::blocking(move || {
+            crate::app::zcode::store::visible_targets(&db, Some(&wanted), false)
+        })
+        .await;
+        match read {
+            Ok(Ok(rows)) => rows,
+            Ok(Err(e)) => {
+                log::fail(
+                    "zcode",
+                    ACTION,
+                    "刷新积分时读取 ZCode 账号失败",
+                    e.evidence(),
+                );
+                return;
+            }
+            Err(e) => {
+                log::fail(
+                    "zcode",
+                    ACTION,
+                    "刷新积分时读取 ZCode 账号失败",
+                    e.to_string(),
+                );
+                return;
+            }
+        }
+    };
+    if rows.is_empty() {
+        return;
+    }
+    refresh_batch(db, http, &rows, trigger).await;
+}
+
+/// 「刷新积分」顺带刷的那一批：这批 iid 里的 ZCode 账号，保持传入顺序。
+pub fn alongside_credits(iids: &[String]) -> Vec<String> {
+    iids.iter()
+        .filter(|iid| iid.starts_with("zcode:"))
+        .cloned()
+        .collect()
+}
+
 /// 批量的编排：只管顺序、计数、进度与日志；读额度与重推账号行由调用方注入，
 /// 单测因此不必碰真实客户端目录。
 ///
@@ -1919,5 +1973,28 @@ mod tests {
             report.message.contains("登录态已失效"),
             "第一个失败的原因带进汇总"
         );
+    }
+
+    /// 「刷新积分」顺带刷的那一批：只挑这次刷新里的 ZCode 账号，别的平台不碰。
+    #[test]
+    fn credits_refresh_picks_only_zcode_accounts() {
+        let pick = |iids: &[&str]| {
+            alongside_credits(
+                &iids
+                    .iter()
+                    .map(|iid| (*iid).to_string())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(
+            pick(&["workbuddy:a", "zcode:b", "qoder:c", "zcode:d@zai"]),
+            vec!["zcode:b".to_string(), "zcode:d@zai".to_string()],
+            "保持传入顺序"
+        );
+        assert!(
+            pick(&["workbuddy:a", "ima:b"]).is_empty(),
+            "没有 ZCode 账号就不刷"
+        );
+        assert!(pick(&[]).is_empty());
     }
 }

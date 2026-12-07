@@ -7,7 +7,10 @@ import {
   emptyFilter,
   filterOverviewOrders,
   matchOrder,
+  netFlowOf,
+  niceMax,
   STATE_ORDER,
+  tickText,
 } from './overview-model';
 
 function order(partial: Partial<Order>): Order {
@@ -161,5 +164,51 @@ describe('matchOrder', () => {
     ];
     const filtered = filterOverviewOrders(orders, { ...emptyFilter(), states: ['success'] }, now);
     expect(filtered.map((o) => o.orderId)).toEqual(['1']);
+  });
+});
+
+
+// 展示口径的纯函数：刻度必须贴着网格线，净额方向不能显示成负数金额。
+describe('netFlowOf', () => {
+  it('正数显示净支出', () => {
+    expect(netFlowOf(50)).toEqual({ label: '净支出', amount: 50 });
+  });
+
+  it('负数显示净退回并取绝对值', () => {
+    expect(netFlowOf(-30)).toEqual({ label: '净退回', amount: 30 });
+  });
+
+  it('零仍是净支出', () => {
+    expect(netFlowOf(0)).toEqual({ label: '净支出', amount: 0 });
+  });
+});
+
+describe('niceMax / tickText', () => {
+  it('四等分刻度与网格线位置一致（不四舍五入成整数）', () => {
+    const max = niceMax(4.6);
+    expect(max).toBe(5);
+    expect([0, 0.25, 0.5, 0.75, 1].map((r) => tickText(max * r, max))).toEqual([
+      '0', '1.25', '2.5', '3.75', '5',
+    ]);
+  });
+
+  it('大额刻度保留千分位', () => {
+    const max = niceMax(4557.64);
+    expect(max).toBe(5000);
+    expect(tickText(1250, max)).toBe('1,250');
+    expect(tickText(max, max)).toBe('5,000');
+  });
+
+  it('过万刻度统一用万，不在一根轴上混单位', () => {
+    const max = niceMax(76000);
+    expect(max).toBe(80000);
+    expect(tickText(20000, max)).toBe('2万');
+  });
+
+  it('极小值不产生重复标签', () => {
+    const max = niceMax(0.5);
+    expect([0, 0.25, 0.5, 0.75, 1].map((r) => tickText(max * r, max))).toEqual([
+      '0', '0.13', '0.25', '0.38', '0.5',
+    ]);
   });
 });

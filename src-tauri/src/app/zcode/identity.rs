@@ -4,11 +4,13 @@
 //! 整串邮箱、族后缀都混进 account_id，解不开密文时同一个号会落成好几行；这里不再有
 //! 指纹回退——识别不出身份的登录由调用方决定不建行。
 //!
-//! `user_key` 的取值链固定：`user_info` 的 id / user_id → 访问令牌 JWT 的 user_id / sub →
-//! zcodejwttoken JWT 的 user_id / sub → 邮箱小写。
+//! `user_key` 的取值链固定：`zcodejwttoken` JWT 的 user_id / sub（客户端自己的登录令牌，
+//! 同一条账号不管从哪个入口登录都是这一套编号）→ `user_info` 的 id / user_id → 访问令牌
+//! JWT 的 user_id / sub → 邮箱小写。
 //!
-//! 算身份要解开客户端加密，不算便宜：算出来后按行缓存在 kv `zcode.identity:<iid>`，
-//! 缓存里带账号库密文的指纹，密文换了缓存自动失效。
+//! 算身份要解开客户端加密，不算便宜：算出来后按行缓存在 kv `zcode.identity:v2:<iid>`，
+//! 缓存里带账号库密文的指纹，密文换了缓存自动失效。键名带版本号：取值链变了就整体重算，
+//! 不让两套口径的缓存混着用。
 
 use crate::app::accounts::credential::Credential;
 use crate::app::db::Db;
@@ -20,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-pub const CACHE_PREFIX: &str = "zcode.identity:";
+pub const CACHE_PREFIX: &str = "zcode.identity:v2:";
 /// 客户端实际在用的三个登录族；`zai_cn` 是 z.ai 中国区。
 const PROVIDERS: [&str; 3] = ["bigmodel", "zai", "zai_cn"];
 /// 早期版本解不开密文时留下的占位名，界面据此把那种行标成「旧记录」——新名字绝不能撞上它。
@@ -201,10 +203,10 @@ pub fn of_credentials(creds: &Value) -> Option<Identity> {
     let provider = active_provider(creds);
     let info = plain_json(creds, &format!("oauth:{provider}:user_info"));
     let email = email_of(&info);
-    let user_key = id_of(info.get("id"))
+    let user_key = jwt_id(plain(creds, "zcodejwttoken").as_deref())
+        .or_else(|| id_of(info.get("id")))
         .or_else(|| id_of(info.get("user_id")))
         .or_else(|| jwt_id(plain(creds, &format!("oauth:{provider}:access_token")).as_deref()))
-        .or_else(|| jwt_id(plain(creds, "zcodejwttoken").as_deref()))
         .or_else(|| email.clone())
         .filter(|key| !key.is_empty())?;
     let name = display_name_of(&info, &user_key);
@@ -245,6 +247,10 @@ fn cache_key(iid: &str) -> String {
     format!("{CACHE_PREFIX}{iid}")
 }
 
+/// 取值链换版之前的缓存键：换版后没有任何读取方，写新缓存时顺手清掉同一行的旧条目，
+/// 不让两套口径的结果一起留在库里。
+const LEGACY_CACHE_PREFIX: &str = "zcode.identity:";
+
 /// 把算好的身份连同密文指纹写进缓存。
 pub fn remember(db: &Db, iid: &str, secret: &[u8], ident: &Identity) -> Result<()> {
     let cached = Cached {
@@ -255,7 +261,9 @@ pub fn remember(db: &Db, iid: &str, secret: &[u8], ident: &Identity) -> Result<(
     let text = serde_json::to_string(&cached).map_err(|e| {
         crate::app::error::AppError::new(crate::app::error::ErrorKind::Invalid, e.to_string())
     })?;
-    db.kv_set(&cache_key(iid), &text)
+    db.kv_set(&cache_key(iid), &text)?;
+    let _ = db.kv_delete(&format!("{LEGACY_CACHE_PREFIX}{iid}"));
+    Ok(())
 }
 
 /// 账号库里某一行的身份。缓存命中（指纹一致）就不解密；否则解开密文重算并回写。
@@ -324,8 +332,9 @@ mod tests {
         )
     }
 
+    /// 客户端登录令牌里没有账号编号时，`user_info` 的 id 才是用来认账号的那一个。
     #[test]
-    fn user_info_id_is_the_first_choice() {
+    fn user_info_id_wins_when_the_client_token_has_no_uid() {
         let value = creds(&[
             ("oauth:active_provider", Value::String("bigmodel".into())),
             (
@@ -338,6 +347,54 @@ mod tests {
         assert_eq!(ident.user_key, "12345");
         assert_eq!(ident.name, "慎静");
         assert_eq!(ident.iid(), "zcode:12345");
+    }
+
+    /// UID 以客户端自己的登录令牌（`zcodejwttoken`）为准：同一条账号在 `user_info` 与
+    /// 访问令牌里各有一套编号（实测 z.ai 登录的 `user_info` 是 UUID、访问令牌里是另一串
+    /// 数字），不同登录入口写出的字段还不一样全，按那两处取值会把同一个号认成两个账号。
+    #[test]
+    fn client_token_uid_wins_over_user_info_and_access_token() {
+        let value = creds(&[
+            ("oauth:active_provider", Value::String("zai".into())),
+            (
+                "oauth:zai:user_info",
+                user_info(serde_json::json!({ "user_id": "uuid-1", "id": "other" })),
+            ),
+            (
+                "oauth:zai:access_token",
+                Value::String(jwt(serde_json::json!({ "user_id": "from-access" }))),
+            ),
+            (
+                "zcodejwttoken",
+                Value::String(jwt(
+                    serde_json::json!({ "user_id": "uid-1", "sub": "sub-1" }),
+                )),
+            ),
+        ]);
+        assert_eq!(of_credentials(&value).unwrap().user_key, "uid-1");
+
+        // 令牌里只有 sub 时同样以它为准
+        let by_sub = creds(&[
+            (
+                "oauth:bigmodel:user_info",
+                user_info(serde_json::json!({ "id": "other" })),
+            ),
+            (
+                "zcodejwttoken",
+                Value::String(jwt(serde_json::json!({ "sub": "sub-1" }))),
+            ),
+        ]);
+        assert_eq!(of_credentials(&by_sub).unwrap().user_key, "sub-1");
+
+        // 令牌里没有账号编号（或令牌解不开）：退回 user_info
+        let opaque = creds(&[
+            (
+                "oauth:bigmodel:user_info",
+                user_info(serde_json::json!({ "id": "7" })),
+            ),
+            ("zcodejwttoken", Value::String("not-a-jwt-000000".into())),
+        ]);
+        assert_eq!(of_credentials(&opaque).unwrap().user_key, "7");
     }
 
     #[test]
@@ -558,6 +615,25 @@ mod tests {
         assert!(cached.name.is_empty(), "缓存里不存显示名");
         // 密文变了就不再命中，而这段密文解不出身份
         assert!(of_row(&db, "zcode:7", b"still not json").unwrap().is_none());
+    }
+
+    /// 取值链换版前的缓存不再被读：这一行重算身份时把旧条目清掉，别的行的不动。
+    #[test]
+    fn recomputing_a_row_drops_its_legacy_cache_entry() {
+        let (_dir, db) = db();
+        db.kv_set("zcode.identity:zcode:7", r#"{"family":"bigmodel"}"#)
+            .unwrap();
+        db.kv_set("zcode.identity:zcode:8", r#"{"family":"bigmodel"}"#)
+            .unwrap();
+        let ident = of_credentials(&creds(&[(
+            "oauth:bigmodel:user_info",
+            user_info(serde_json::json!({ "id": "7" })),
+        )]))
+        .unwrap();
+        remember(&db, "zcode:7", b"secret-7", &ident).unwrap();
+        assert_eq!(db.kv_get("zcode.identity:zcode:7").unwrap(), None);
+        assert!(db.kv_get("zcode.identity:zcode:8").unwrap().is_some());
+        assert!(db.kv_get("zcode.identity:v2:zcode:7").unwrap().is_some());
     }
 
     #[test]

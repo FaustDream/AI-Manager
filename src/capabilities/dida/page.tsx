@@ -118,6 +118,7 @@ export default function DidaPage() {
 
   const [projectDialogOpen, setProjectDialogOpen] = useState(false);
   const [editingProject, setEditingProject] = useState<DidaProject | null>(null);
+  const [showTokenGate, setShowTokenGate] = useState(false);
 
   // ---- 后端数据 ----
   const stateQ = useQuery({
@@ -127,6 +128,7 @@ export default function DidaPage() {
     retry: false,
   });
   const configured = stateQ.data?.configured ?? false;
+  const stateError = stateQ.data?.error ?? null;
 
   const snapshotQ = useQuery({
     queryKey: ['dida-snapshot', range],
@@ -147,7 +149,10 @@ export default function DidaPage() {
   const tasks = snapshotQ.data?.tasks ?? [];
   const notes = snapshotQ.data?.notes ?? [];
   const completed = snapshotQ.data?.completed ?? [];
-  const errors = snapshotQ.data?.errors ?? [];
+  // 口令解密失败时 state 与 snapshot 会给出同一条原因，只保留带重填入口的那条。
+  const errors = (snapshotQ.data?.errors ?? []).filter(
+    (err) => !(stateError && err.partition === 'token'),
+  );
 
   // ---- 视图记忆：首次读回后端清洗值；之后状态变更防抖落 kv，隐藏/卸载前 flush ----
   const viewQ = useQuery({
@@ -475,8 +480,16 @@ export default function DidaPage() {
       </Section>
     );
   }
-  if (!configured) {
-    return <TokenGate onSaved={() => qc.invalidateQueries({ queryKey: ['dida-state'] })} />;
+  if (!configured || showTokenGate) {
+    return (
+      <TokenGate
+        reason={stateError}
+        onSaved={() => {
+          setShowTokenGate(false);
+          void qc.invalidateQueries({ queryKey: ['dida-state'] });
+        }}
+      />
+    );
   }
 
   const projectNames = new Map(projects.map((p) => [p.id, p.name]));
@@ -595,6 +608,21 @@ export default function DidaPage() {
         }
         flush
       >
+        {stateError && (
+          <div className="px-4 pt-4">
+            <Notice tone="warn">
+              {stateError}
+              <Button
+                size="sm"
+                variant="soft"
+                className="ml-2"
+                onClick={() => setShowTokenGate(true)}
+              >
+                重新填写口令
+              </Button>
+            </Notice>
+          </div>
+        )}
         {errors.length > 0 && (
           <div className="flex flex-col gap-2 px-4 pt-4">
             {errors.map((err) => (
@@ -1021,7 +1049,7 @@ type DidaSnapshotLike = {
 };
 
 /** 未配置：填 API 口令。校验通过才落库，无效口令不占「已配置」位。 */
-function TokenGate({ onSaved }: { onSaved: () => void }) {
+function TokenGate({ onSaved, reason }: { onSaved: () => void; reason?: string | null }) {
   const [token, setToken] = useState('');
   const [saving, setSaving] = useState(false);
   const save = async () => {
@@ -1040,6 +1068,7 @@ function TokenGate({ onSaved }: { onSaved: () => void }) {
   return (
     <Section title="连接滴答清单">
       <div className="flex flex-col gap-3">
+        {reason && <Notice tone="warn">{reason}</Notice>}
         <StateBlock
           kind="empty"
           title="还没有连接滴答清单"

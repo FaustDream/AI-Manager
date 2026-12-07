@@ -939,12 +939,14 @@ impl Service {
         };
 
         if !provider.requires_checkin() {
+            // 没有签到玩法是「跳过」，不是「失败」：ok=false 会被 batch 统计成 failed，
+            // 用户看到没有签到功能的账号也被算作签到失败。用 ok+already 归入 skip。
             let result = ActionResult {
-                ok: false,
+                ok: true,
                 message: format!("{} 无需签到", view.platform_label),
                 granted: None,
                 validity_days: None,
-                already: false,
+                already: true,
             };
             record(
                 &subject,
@@ -1229,16 +1231,20 @@ impl Service {
             let outcome = match joined {
                 Ok((subject, Ok(result))) => {
                     round.due += 1;
-                    if result.ok && !result.already {
-                        round.success += 1;
-                        "ok"
-                    } else if result.ok {
-                        round.already += 1;
-                        "skip"
-                    } else {
-                        round.failed += 1;
-                        failures.push(format!("{subject} → {}", result.message));
-                        "fail"
+                    match action_outcome(&result) {
+                        "ok" => {
+                            round.success += 1;
+                            "ok"
+                        }
+                        "skip" => {
+                            round.already += 1;
+                            "skip"
+                        }
+                        _ => {
+                            round.failed += 1;
+                            failures.push(format!("{subject} → {}", result.message));
+                            "fail"
+                        }
                     }
                 }
                 Ok((subject, Err(e))) => {
@@ -1782,9 +1788,42 @@ pub fn normalize_trigger(raw: Option<&str>) -> &'static str {
     }
 }
 
+/// 单账号签到结论的归桶：ok=成功、ok+already=跳过、其余=失败。
+/// 抽出来给 batch 与测试共用，避免「无需签到」这类跳过被算成失败。
+fn action_outcome(result: &ActionResult) -> &'static str {
+    if result.ok && !result.already {
+        "ok"
+    } else if result.ok {
+        "skip"
+    } else {
+        "fail"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_checkin_platform_is_skip_not_failure() {
+        let result = ActionResult {
+            ok: true,
+            message: "WorkBuddy 国际版无需签到".into(),
+            granted: None,
+            validity_days: None,
+            already: true,
+        };
+        assert_eq!(action_outcome(&result), "skip");
+        let failed = ActionResult {
+            ok: false,
+            message: "真的失败".into(),
+            granted: None,
+            validity_days: None,
+            already: false,
+        };
+        assert_eq!(action_outcome(&failed), "fail");
+        assert_eq!(action_outcome(&ActionResult { already: false, ..result }), "ok");
+    }
 
     #[test]
     fn throttle_respects_platform_interval_and_never_blocks_first_query() {

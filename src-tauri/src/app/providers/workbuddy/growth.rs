@@ -291,28 +291,17 @@ impl WorkBuddyProvider {
         let mut grouped: std::collections::BTreeMap<String, RewardPackage> =
             std::collections::BTreeMap::new();
         for item in &items {
-            let remain = [
-                "CycleCapacityRemainPrecise",
-                "CycleCapacityRemain",
-                "CapacityRemainPrecise",
-                "CapacityRemain",
-            ]
-            .iter()
-            .find_map(|key| item.get(*key).and_then(|v| v.as_f64()))
-            .unwrap_or(0.0);
+            // size 与 remain 必须成对取同一口径：Cycle* 是本周期、Capacity* 是整包总量，
+            // 混着取会算出「本周期容量 − 整包剩余」这种没有意义的消耗。
+            // 优先 Cycle 对（本周期消耗才是用户要看的），缺一对才退到 Capacity 对。
+            let (size, remain) = match pair_capacity(item) {
+                Some(pair) => pair,
+                None => continue,
+            };
             // 用完了的包不占版面：列表里 66 个包，真正还有余额的只有一半
             if remain <= 0.0 {
                 continue;
             }
-            let size = [
-                "CycleCapacitySizePrecise",
-                "CycleCapacitySize",
-                "CapacitySizePrecise",
-                "CapacitySize",
-            ]
-            .iter()
-            .find_map(|key| item.get(*key).and_then(|v| v.as_f64()))
-            .unwrap_or(remain);
             let expires = item
                 .get("DeductionEndTime")
                 .and_then(dt_of)
@@ -429,6 +418,32 @@ impl WorkBuddyProvider {
     }
 }
 
+/// 从一条资源包记录里取「同一口径」的（总量, 剩余）。
+///
+/// 接口的 Cycle* 是本周期口径、Capacity* 是整包口径，两者不能交叉相减：
+/// 「CycleCapacitySize − CapacityRemain」算出的数既不是本周期消耗也不是整包消耗。
+/// 这里按对取：先 Cycle 对，整对缺失才退 Capacity 对；只有一半字段时宁可不出数，
+/// 也不用 remain 兜底 size 假装知道总量——那会把「发放量未知」伪装成「没消耗」。
+fn pair_capacity(item: &Value) -> Option<(f64, f64)> {
+    const PAIRS: [(&str, &str); 4] = [
+        ("CycleCapacitySizePrecise", "CycleCapacityRemainPrecise"),
+        ("CycleCapacitySize", "CycleCapacityRemain"),
+        ("CapacitySizePrecise", "CapacityRemainPrecise"),
+        ("CapacitySize", "CapacityRemain"),
+    ];
+    for (size_key, remain_key) in PAIRS {
+        if let (Some(size), Some(remain)) = (
+            item.get(size_key).and_then(|v| v.as_f64()),
+            item.get(remain_key).and_then(|v| v.as_f64()),
+        ) {
+            if size.is_finite() && remain.is_finite() {
+                return Some((size, remain));
+            }
+        }
+    }
+    None
+}
+
 pub(crate) fn dt_of(value: &Value) -> Option<chrono::DateTime<chrono::Local>> {
     crate::app::timeutil::parse_ts(value)
         .and_then(chrono::DateTime::from_timestamp_millis)
@@ -540,4 +555,59 @@ pub(crate) fn local_hhmm(ms: i64) -> String {
                 .to_string()
         })
         .unwrap_or_else(|| "—".into())
+}
+
+#[cfg(test)]
+mod pair_capacity_tests {
+    use super::pair_capacity;
+    use serde_json::json;
+
+    #[test]
+    fn picks_cycle_pair_over_capacity_pair() {
+        let item = json!({
+            "CycleCapacitySize": 100,
+            "CycleCapacityRemain": 60,
+            "CapacitySize": 500,
+            "CapacityRemain": 300,
+        });
+        assert_eq!(pair_capacity(&item), Some((100.0, 60.0)));
+    }
+
+    #[test]
+    fn falls_back_to_capacity_when_cycle_pair_missing() {
+        let item = json!({ "CapacitySize": 500, "CapacityRemain": 300 });
+        assert_eq!(pair_capacity(&item), Some((500.0, 300.0)));
+    }
+
+    #[test]
+    fn never_mixes_cycle_size_with_capacity_remain() {
+        // 这正是修复前会算错的形态：跨口径相减毫无意义，宁可不出数。
+        let item = json!({
+            "CycleCapacitySize": 100,
+            "CapacityRemain": 300,
+        });
+        assert_eq!(pair_capacity(&item), None);
+    }
+
+    #[test]
+    fn prefers_precise_fields_within_same_family() {
+        let item = json!({
+            "CycleCapacitySizePrecise": 100.5,
+            "CycleCapacityRemainPrecise": 60.25,
+            "CycleCapacitySize": 100,
+            "CycleCapacityRemain": 60,
+        });
+        assert_eq!(pair_capacity(&item), Some((100.5, 60.25)));
+    }
+
+    #[test]
+    fn non_finite_values_are_rejected() {
+        let item = json!({
+            "CycleCapacitySize": "NaN",
+            "CycleCapacityRemain": 60,
+            "CapacitySize": 500,
+            "CapacityRemain": 300,
+        });
+        assert_eq!(pair_capacity(&item), Some((500.0, 300.0)));
+    }
 }

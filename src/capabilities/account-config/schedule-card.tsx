@@ -5,7 +5,7 @@ import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Section } from '@/components/ui/card';
-import { Input, SkeletonBlock } from '@/components/ui/form';
+import { Input, SkeletonBlock, StateBlock } from '@/components/ui/form';
 import { Picker, Switch } from '@/components/ui';
 import { toast } from '@/components/ui/toast';
 import { queryCmd, runCmd, useBusy } from '@/lib/cmd';
@@ -20,10 +20,10 @@ import type {
 
 /** 规则人话：与后端 `Schedule::rule_text()` 同一口径。 */
 function ruleText(schedule: Schedule): string {
-  if (schedule.kind === 'daily') return `每天 ${schedule.at ?? '--:--'}`;
+  if (schedule.kind === 'daily') return `每天 ${schedule.at ?? '—'}`;
   if (schedule.kind === 'startup') return '启动时';
   const minutes = schedule.minutes ?? (schedule.hours ?? 0) * 60;
-  if (minutes <= 0) return '每隔 --';
+  if (minutes <= 0) return '每隔 —';
   return minutes >= 60 && minutes % 60 === 0
     ? `每 ${minutes / 60} 小时`
     : `每 ${minutes} 分钟`;
@@ -147,16 +147,23 @@ export function ScheduleCard() {
 
   return (
     <Section
-      title="定时任务"
+      title={<span className="text-md">定时任务</span>}
       note="每种任务一条，按类型执行；同一任务不会叠着跑，不同任务并行。"
+      className="rounded-sm border-line-strong shadow-none"
+      bodyClassName="p-4"
       actions={
-        <Button size="sm" disabled={!!busy} onClick={refreshStatusNow}>
+        <Button
+          size="sm"
+          className="rounded-sm shadow-none"
+          disabled={!!busy}
+          onClick={refreshStatusNow}
+        >
           立即刷新账号状态
         </Button>
       }
     >
       {travelAccounts.length > 0 && (
-        <div className="mb-3 rounded-lg border border-line bg-card/60 px-3 py-2">
+        <div className="mb-3 rounded-sm border border-line bg-bg px-3 py-2">
           <div className="flex flex-wrap items-baseline gap-2">
             <span className="text-sm font-medium">猫猫旅行参与账号</span>
             <span className="text-xs text-muted">
@@ -205,16 +212,26 @@ export function ScheduleCard() {
       )}
 
       {list.isLoading && <SkeletonBlock rows={3} />}
-      {(list.data ?? []).length === 0 && <p className="text-sm text-muted">还没有定时任务。</p>}
+      {!list.isLoading && (list.data ?? []).length === 0 && (
+        <StateBlock
+          kind="empty"
+          title="还没有定时任务"
+          detail="任务类型由内置注册表提供，按类型各一条，不需要新建。"
+        />
+      )}
 
       {(list.data ?? []).map((item) => (
-        <div key={item.id} className="border-b border-line px-1 py-1.5 text-sm last:border-b-0">
-          <div className="flex flex-wrap items-center gap-2">
+        <div key={item.id} className="border-b border-line px-1 py-2 text-sm last:border-b-0">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
             <span className="w-48 max-w-full truncate font-medium">{item.name}</span>
-            <span className="w-28 text-xs text-muted">{ruleText(item)}</span>
-            <span className="w-24 text-xs text-muted">上次 {shortTs(item.last_run)}</span>
+            <span className="w-24 text-xs tabular-nums text-muted">{ruleText(item)}</span>
+            <span className="w-32 text-xs tabular-nums text-muted">
+              上次运行：{shortTs(item.last_run)}
+            </span>
             {item.next_at && (
-              <span className="text-xs text-accent">下次领取 ~ {shortTs(item.next_at)}</span>
+              <span className="text-xs tabular-nums text-accent">
+                预计下次 {shortTs(item.next_at)}
+              </span>
             )}
             <span className="flex-1" />
             <label className="flex cursor-pointer items-center gap-1 text-xs text-fg2">
@@ -228,12 +245,13 @@ export function ScheduleCard() {
               启用
             </label>
             {item.kind !== 'startup' && (
-              <Button size="sm" disabled={!!busy} onClick={() => edit(item)}>
+              <Button size="sm" className="rounded-sm shadow-none" disabled={!!busy} onClick={() => edit(item)}>
                 {editing === item.id ? '取消编辑' : '编辑'}
               </Button>
             )}
             <Button
               size="sm"
+              className="rounded-sm shadow-none"
               loading={busy === `schedule-run:${item.id}`}
               disabled={!!busy}
               onClick={() => runNow(item)}
@@ -287,6 +305,7 @@ export function ScheduleCard() {
               <Button
                 size="sm"
                 variant="primary"
+                className="rounded-sm shadow-none"
                 loading={busy === `schedule-save:${item.id}`}
                 disabled={!!busy}
                 onClick={() => saveRule(item)}
@@ -316,18 +335,18 @@ function RefreshPolicyNote() {
   const followers = policies.length - slow.length;
 
   return (
-    <div className="mt-3 px-3 py-2">
+    <div className="mt-4 border-t border-line pt-3">
       <div className="flex flex-col gap-0.5">
-        <p className="text-xs font-semibold">各平台的自动刷新节奏</p>
+        <h3 className="text-xs font-semibold text-fg2">各平台的自动刷新节奏</h3>
         <p className="text-xs text-muted">
           下面的间隔是上限；到点只查已超过平台最小间隔的账号，跳过是正常的限速。手动点「签到 · 积分」不受限制。
         </p>
       </div>
-      <ul className="mt-1.5 flex flex-col gap-1 text-xs">
+      <ul className="mt-2 flex flex-col gap-1 text-xs">
         {slow.map((p) => (
-          <li key={p.platform} className="flex flex-wrap gap-x-2">
+          <li key={p.platform} className="flex flex-wrap gap-x-3">
             <span className="w-36 shrink-0 text-fg2">{p.label}</span>
-            <span className="text-fg2">最快 {p.min_minutes} 分钟一次</span>
+            <span className="tabular-nums text-fg2">最快 {p.min_minutes} 分钟一次</span>
             {p.note && <span className="text-muted">· {p.note}</span>}
           </li>
         ))}
