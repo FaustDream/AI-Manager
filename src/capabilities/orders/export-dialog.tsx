@@ -5,6 +5,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Button, Checkbox, Dialog, Picker, cn } from '@/components/ui';
 import type { ExportColumn } from '@/lib/types';
+import { exportTargetCount } from './export-state';
 
 export interface ExportOptions {
   format: 'xlsx' | 'csv';
@@ -39,6 +40,8 @@ export function ExportDialog({
     selectedCount > 0 ? 'selected' : 'filtered',
   );
   const [picked, setPicked] = useState<string[]>([]);
+
+  const targetCount = exportTargetCount(scope, filteredCount, selectedCount);
 
   const defaultKeys = useMemo(
     () => columns.slice(0, CORE_COLUMNS).map((column) => column.key),
@@ -77,10 +80,10 @@ export function ExportDialog({
           <Button
             variant="primary"
             loading={busy}
-            disabled={!picked.length}
+            disabled={!picked.length || targetCount === 0}
             onClick={() => onExport({ format, layout, columns: picked, scope })}
           >
-            导出 {scope === 'selected' ? selectedCount : filteredCount} 单
+            导出 {targetCount} 单
           </Button>
         </>
       }

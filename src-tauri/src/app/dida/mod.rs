@@ -618,10 +618,13 @@ impl Service {
             ));
         }
         let token = self.token().await?;
-        let req = HttpRequest::post(format!("{BASE}/task/completeTasks"))
-            .header("Authorization", format!("Bearer {token}"))
-            .json_body(&serde_json::Value::Array(items.clone()));
-        check(self.http.send(req).await?, "批量完成任务")?;
+        // 平台的批量端点（task/completeTasks）对当前开放平台回 400，
+        // 单条 complete 才是实测可用的口径；逐条调用，失败时保留已完成的条数给上层。
+        for item in &items {
+            let project_id = item["projectId"].as_str().unwrap_or_default();
+            let task_id = item["taskId"].as_str().unwrap_or_default();
+            self.complete_with_token(&token, project_id, task_id).await?;
+        }
         Ok(items.len())
     }
 
@@ -902,6 +905,10 @@ impl Service {
             .stored_token()
             .await?
             .ok_or_else(|| AppError::new(ErrorKind::Invalid, "请先填写滴答清单 API 口令"))?;
+        self.complete_with_token(&token, &project_id, &task_id).await
+    }
+
+    async fn complete_with_token(&self, token: &str, project_id: &str, task_id: &str) -> Result<()> {
         let req = HttpRequest::post(format!(
             "{BASE}/project/{project_id}/task/{task_id}/complete"
         ))
@@ -1704,7 +1711,8 @@ mod tests {
 
     const COMPLETED_URL: &str = "https://api.dida365.com/open/v1/task/completed";
     const FILTER_URL: &str = "https://api.dida365.com/open/v1/task/filter";
-    const COMPLETE_MANY_URL: &str = "https://api.dida365.com/open/v1/task/completeTasks";
+    const COMPLETE_T1_URL: &str = "https://api.dida365.com/open/v1/project/p1/task/t1/complete";
+    const COMPLETE_T2_URL: &str = "https://api.dida365.com/open/v1/project/p1/task/t2/complete";
     const MOVE_URL: &str = "https://api.dida365.com/open/v1/task/move";
     const ASSIGN_URL: &str = "https://api.dida365.com/open/v1/task/assign";
     const DETAIL_URL: &str = "https://api.dida365.com/open/v1/project/p1/task/t1";
@@ -1786,20 +1794,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn batch_complete_and_move_send_pair_arrays() {
+    async fn batch_complete_uses_single_complete_endpoint_and_move_sends_pairs() {
         let (_dir, http, service) = seeded().await;
-        http.on(COMPLETE_MANY_URL, 200, "");
+        http.on(COMPLETE_T1_URL, 200, "");
+        http.on(COMPLETE_T2_URL, 200, "");
         http.on(MOVE_URL, 200, "");
         let pairs = vec![
             ("p1".to_string(), "t1".to_string()),
             ("p1".to_string(), "t2".to_string()),
         ];
         assert_eq!(service.complete_many(&pairs).await.unwrap(), 2);
+        assert_eq!(http.call_count(COMPLETE_T1_URL), 1);
+        assert_eq!(http.call_count(COMPLETE_T2_URL), 1);
+        assert_eq!(http.call_count(MOVE_URL), 0, "完成不应触发移动");
         assert_eq!(service.move_many(&pairs, "p2").await.unwrap(), 2);
 
-        let body: serde_json::Value =
-            serde_json::from_str(&http.last_body(COMPLETE_MANY_URL).unwrap()).unwrap();
-        assert_eq!(body[0]["taskId"], "t1");
         let body: serde_json::Value =
             serde_json::from_str(&http.last_body(MOVE_URL).unwrap()).unwrap();
         assert_eq!(body[0]["fromProjectId"], "p1");

@@ -49,18 +49,18 @@ pub fn core_columns() -> Vec<ExportColumn> {
 pub fn extra_columns() -> Vec<ExportColumn> {
     vec![
         col("payMethod", "支付方式", 14, "text"),
-        col("itemId", "商品ID", 16, "text"),
+        col("itemId", "商品ID（淘宝）", 16, "text"),
         col("itemIds", "商品ID列表", 24, "text"),
         col("itemCount", "商品件数", 8, "number"),
         col("sellerId", "卖家ID", 14, "text"),
-        col("skuText", "规格", 20, "text"),
-        col("skuSpec", "规格", 20, "text"),
+        col("skuText", "规格（淘宝）", 20, "text"),
+        col("skuSpec", "规格（拼多多）", 20, "text"),
         col("freight", "运费", 8, "number"),
         col("bizType", "业务类型", 10, "text"),
         col("priceLabel", "价格标签", 10, "text"),
         col("alipayTradeNo", "支付宝交易号", 24, "text"),
         col("mallId", "店铺ID", 14, "text"),
-        col("goodsId", "商品ID", 16, "text"),
+        col("goodsId", "商品ID（拼多多）", 16, "text"),
         col("subOrderIds", "子订单号", 24, "text"),
         col("remark", "备注", 20, "text"),
         col("trackingStatus", "快递状态", 12, "text"),
@@ -399,5 +399,19 @@ mod tests {
         let columns = selected_columns(&ExportRequest::default());
         assert!(columns.iter().any(|c| c.key == "orderId"));
         assert!(!columns.iter().any(|c| c.key == "payMethod"));
+    }
+
+    #[test]
+    fn export_column_headers_are_unique() {
+        let columns = export_columns();
+        let mut seen = std::collections::HashSet::new();
+        for column in &columns {
+            assert!(
+                seen.insert(column.header.as_str()),
+                "导出表头重复：{}（key={}）",
+                column.header,
+                column.key
+            );
+        }
     }
 }

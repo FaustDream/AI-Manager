@@ -8,6 +8,7 @@ import { Hint } from '@/components/ui';
 import { queryCmd, runCmd } from '@/lib/cmd';
 import type { SessionRow } from '@/lib/types';
 import { toast } from '@/components/ui/toast';
+import { selectableSuggestionCount } from './suggestion-state';
 
 /** 本地改名。空标题 = 恢复客户端原标题（按钮文案随之变化）。 */
 export function RenameDialog({
@@ -281,6 +282,7 @@ export function SuggestTitlesDialog({
   const [items, setItems] = useState<SuggestItem[]>(initial);
   const [busy, setBusy] = useState(false);
   const checkedCount = useMemo(() => items.filter((i) => i.checked && i.suggestion.trim()).length, [items]);
+  const selectableCount = useMemo(() => selectableSuggestionCount(items), [items]);
 
   const submit = async () => {
     setBusy(true);
@@ -308,8 +310,12 @@ export function SuggestTitlesDialog({
           <Button
             size="sm"
             variant="ghost"
-            disabled={busy}
-            onClick={() => setItems((prev) => prev.map((i) => ({ ...i, checked: true })))}
+            disabled={busy || selectableCount === 0}
+            onClick={() =>
+              setItems((prev) =>
+                prev.map((i) => ({ ...i, checked: i.suggestion.trim().length > 0 })),
+              )
+            }
           >
             全选
           </Button>

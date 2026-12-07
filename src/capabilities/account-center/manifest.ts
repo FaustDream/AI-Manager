@@ -7,5 +7,4 @@ export const manifest: Manifest = {
   order: 2,
   group: '账号',
   note: '本机账号一览：登录态与切换、签到、余额与批次',
-  fluid: true,
 };

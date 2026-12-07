@@ -528,7 +528,7 @@ export default function DidaPage() {
               已配置
             </Tag>
             <span className="text-xs text-muted tabular-nums">
-              {tab === 'open' ? `${openCount} 条未完成` : `${completed.length} 条已完成`}
+              {tab === 'open' ? `${openCount} 条待处理` : `${completed.length} 条已完成`}
               {tab === 'open' && overdueCount > 0 && ` · ${overdueCount} 条逾期`}
             </span>
           </span>
@@ -543,7 +543,7 @@ export default function DidaPage() {
                 setSelected(new Set());
               }}
               options={[
-                { value: 'open', label: '未完成', icon: ListTodo },
+                { value: 'open', label: '待处理', icon: ListTodo },
                 { value: 'done', label: '已完成', icon: Archive },
               ]}
             />
@@ -632,23 +632,6 @@ export default function DidaPage() {
             ))}
           </div>
         )}
-
-        {/* 指标卡把状态、逾期与筛选口径集中呈现，避免标题栏被小字说明挤满。 */}
-        <div className="grid grid-cols-2 gap-3 px-4 pt-4 sm:grid-cols-4">
-          <Metric
-            label={tab === 'open' ? '待处理' : '区间完成'}
-            value={tab === 'open' ? openCount : completed.length}
-            hint={tab === 'open' ? '当前清单未完成' : '按完成时间归档'}
-          />
-          <Metric
-            label="逾期"
-            value={overdueCount}
-            hint="按截止时间判断"
-            tone={overdueCount > 0 ? 'bad' : 'default'}
-          />
-          <Metric label="当前显示" value={rows.length} hint={`匹配 ${filtered.length} 条`} />
-          <Metric label="筛选条件" value={activeFilterCount} hint="搜索 / 优先级 / 标签" />
-        </div>
 
         <div className="flex flex-wrap items-end gap-3 border-b border-line bg-bg/40 px-4 py-3">
           <Field
@@ -957,12 +940,14 @@ export default function DidaPage() {
                   mixedPool.length === 0
                     ? tab === 'done'
                       ? '这个区间里没有已完成任务'
-                      : '没有未完成任务'
+                      : '没有待处理任务'
                     : '没有匹配的任务'
                 }
                 detail={
                   mixedPool.length === 0
-                    ? '换一个更长的时间区间，或先在滴答里写几条任务。'
+                    ? tab === 'done'
+                      ? '换一个更长的时间区间，或先在滴答里完成几条任务。'
+                      : '先在滴答里写一条任务，或把清单切到「全部清单」。'
                     : '当前筛选把任务挡住了，不是任务丢了。'
                 }
                 action={
@@ -1134,39 +1119,6 @@ function Segmented<T extends string>({
           </Button>
         );
       })}
-    </div>
-  );
-}
-
-/** 指标卡：数字统一 20px/600/tabular-nums，语义只在小圆点与语气色上出现。 */
-function Metric({
-  label,
-  value,
-  hint,
-  tone = 'default',
-}: {
-  label: string;
-  value: number;
-  hint?: string;
-  tone?: 'default' | 'bad';
-}) {
-  return (
-    <div className="rounded-lg bg-bg/60 px-3 py-2.5">
-      <div className="flex items-center gap-2">
-        <span className="text-xs text-muted">{label}</span>
-        {tone === 'bad' && value > 0 && (
-          <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-bad" />
-        )}
-      </div>
-      <div
-        className={cn(
-          'mt-1 text-xl font-semibold tabular-nums',
-          tone === 'bad' && value > 0 ? 'text-bad-strong' : 'text-fg',
-        )}
-      >
-        {value}
-      </div>
-      {hint && <div className="mt-0.5 text-xs text-muted">{hint}</div>}
     </div>
   );
 }

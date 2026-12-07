@@ -39,6 +39,27 @@ async fn app_version_over_dispatch() {
     assert_eq!(v, json!(env!("CARGO_PKG_VERSION")));
 }
 
+/// 回归：快照命令本身已经是 Result，分发层不能再包一层 Ok，
+/// 否则前端拿到 `{Ok:…}`，会把「有数据」读成「0 条任务」。
+#[tokio::test]
+async fn dida_snapshot_is_not_double_wrapped() {
+    let _guard = DATA_DIR_LOCK.lock().await;
+    let ctx = test_ctx();
+    let v = call(
+        &ctx.state,
+        "dida_snapshot",
+        json!({ "from": "2026-01-01", "to": "2026-12-31" }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        v.get("Ok").is_none(),
+        "dida_snapshot 不能多包一层 Result：{v}"
+    );
+    assert_eq!(v["configured"], false);
+    assert!(v.get("projects").is_some());
+}
+
 #[tokio::test]
 async fn unknown_command_returns_args_error() {
     let _guard = DATA_DIR_LOCK.lock().await;

@@ -803,7 +803,7 @@ pub async fn dispatch(state: &AppState, name: &str, v: &Value) -> Result<Value, 
         }
         "dida_snapshot" => {
             let (from, to) = (arg(v, "from")?, arg(v, "to")?);
-            to_json(Ok(cmd::dida::dida_snapshot(state, from, to).await))
+            to_json(cmd::dida::dida_snapshot(state, from, to).await)
         }
         "dida_view_get" => to_json(Ok(cmd::dida::dida_view_get(state).await)),
         "dida_view_set" => {

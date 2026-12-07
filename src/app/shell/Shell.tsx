@@ -255,7 +255,7 @@ export function Shell() {
       <div
         className={cn(
           'w-full',
-          fluid ? 'h-full px-5 pt-4 pb-24' : 'mx-auto max-w-[1760px] px-7 pt-6 pb-24',
+          fluid ? 'min-h-full px-5 pt-4 pb-24' : 'mx-auto max-w-[1760px] px-7 pt-6 pb-24',
         )}
       >
         {/* 兜底边界：只有「首屏第一页」会真的用到它——之后的切页都在 go() 里等到
@@ -264,7 +264,7 @@ export function Shell() {
           {current ? (
             <motion.div
               key={current.manifest.id}
-              className={fluid ? 'h-full' : undefined}
+              className={fluid ? 'min-h-full' : undefined}
               initial={{ opacity: 0.55, y: dir.current * PAGE_Y }}
               animate={PAGE_MOTION.animate}
               transition={PAGE_MOTION.transition}

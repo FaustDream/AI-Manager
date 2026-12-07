@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { KIND_ORDER, audienceRating, canRetry, formatDay, isISODate, isSuccessfulSource, jobStatusLabel, kindLabel, mondayISO, originalRating, provenanceText, ratingCategory, regionLabel, regionsLabel, safeMetadataUrl, shiftISO, sourceLabel, statusLabel, syncDateError, todayISO, visibleCatalogSources, weekdayISO, weekRange } from './helpers';
+import { KIND_ORDER, audienceRating, canRetry, formatDay, isISODate, isSuccessfulSource, jobStatusLabel, kindLabel, mondayISO, originalRating, posterThumb, provenanceText, ratingCategory, regionLabel, regionsLabel, safeMetadataUrl, shiftISO, sourceLabel, statusLabel, syncDateError, todayISO, visibleCatalogSources, weekdayISO, weekRange } from './helpers';
 
 describe('来源当地日期的 ISO 周', () => {
   it.each([
@@ -156,5 +156,24 @@ describe('溯源仅能打开已知元数据地址', () => {
     expect(protectedUrl).toContain('id=123');
     expect(provenanceText('https://user:secret@example.test')).not.toContain('secret');
     expect(provenanceText('https://example.test/data#token=topsecret')).not.toContain('topsecret');
+  });
+});
+
+describe('海报缩略图', () => {
+  it('B 站图床拼上尺寸参数，避免首屏拉原图', () => {
+    expect(posterThumb('https://i0.hdslb.com/bfs/bangumi/image/a.jpg')).toBe(
+      'https://i0.hdslb.com/bfs/bangumi/image/a.jpg@480w_720h_1c.webp',
+    );
+    expect(posterThumb('http://i0.hdslb.com/bfs/bangumi/image/a.png')).toBe(
+      'https://i0.hdslb.com/bfs/bangumi/image/a.png@480w_720h_1c.webp',
+    );
+  });
+  it('已有尺寸参数不重复拼；其他域名与空值原样处理', () => {
+    expect(posterThumb('https://i0.hdslb.com/bfs/bangumi/image/a.jpg@320w_480h_1c.webp')).toBe(
+      'https://i0.hdslb.com/bfs/bangumi/image/a.jpg@320w_480h_1c.webp',
+    );
+    expect(posterThumb('https://example.test/poster.jpg')).toBe('https://example.test/poster.jpg');
+    expect(posterThumb(null)).toBeNull();
+    expect(posterThumb('')).toBeNull();
   });
 });

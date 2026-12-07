@@ -71,6 +71,25 @@ export function statusTone(status: string): 'ok' | 'warn' | 'bad' | 'muted' | 'i
 
 export function canRetry(status: string): boolean { return status === 'failed' || status === 'partial'; }
 
+/**
+ * 海报缩略图：B 站图床原图动辄 1–2 MB，24 张卡片会把首屏拖成几十 MB。
+ * 只在已知图床上拼尺寸参数，其余域名原样返回；无法解析的地址不动。
+ */
+export function posterThumb(src: string | null | undefined, width = 480): string | null {
+  const raw = src?.trim();
+  if (!raw || !/^https?:\/\//i.test(raw)) return null;
+  try {
+    const url = new URL(raw);
+    if (!/(^|\.)hdslb\.com$/i.test(url.hostname)) return raw;
+    if (url.pathname.includes('@')) return url.toString();
+    url.protocol = 'https:';
+    url.pathname += `@${width}w_${Math.round(width * 1.5)}h_1c.webp`;
+    return url.toString();
+  } catch {
+    return raw;
+  }
+}
+
 type SourceSuccess = Pick<CatalogSourceStatus, 'status' | 'last_success'>;
 type SourceIdentity = Pick<CatalogSourceStatus, 'source'>;
 

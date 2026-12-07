@@ -1,23 +1,48 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ImageOff } from 'lucide-react';
 import { Card, Hint, Tag, cn } from '@/components/ui';
 import type { CatalogMedia, CatalogRelease } from '@/lib/types';
 import { trackSheen } from '@/lib/sheen';
-import { audienceRating, kindLabel, listOrUnknown, regionsLabel, sourceLabel, statusLabel, statusTone } from './helpers';
+import { audienceRating, kindLabel, listOrUnknown, posterThumb, regionsLabel, sourceLabel, statusLabel, statusTone } from './helpers';
 
 export function Poster({ src, title, className }: { src: string | null; title: string; className?: string }) {
-  const [failed, setFailed] = useState<string | null>(null);
-  const usable = src && /^https?:\/\//i.test(src) && failed !== src;
+  const thumb = posterThumb(src);
+  const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
+
+  // 图床偶尔会一直不回包：超过 8 秒就按失败处理，别让卡片永远空着。
+  useEffect(() => {
+    setStatus('loading');
+    if (!thumb) return;
+    const timer = setTimeout(() => setStatus((state) => (state === 'loading' ? 'failed' : state)), 8000);
+    return () => clearTimeout(timer);
+  }, [thumb]);
+
+  if (!thumb || status === 'failed') {
+    return (
+      <div className={cn('flex aspect-[2/3] flex-col items-center justify-center gap-2 overflow-hidden rounded-lg bg-bg p-2 text-xs text-muted', className)} aria-label={`${title}暂无海报`}>
+        <ImageOff size={24} aria-hidden />
+        <span>暂无海报</span>
+      </div>
+    );
+  }
+
   return (
-    <div className={cn('aspect-[2/3] overflow-hidden rounded-lg bg-bg', className)}>
-      {usable ? (
-        <img src={src} alt={`${title}海报`} className="h-full w-full object-cover" loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(src)} />
-      ) : (
-        <div className="flex h-full flex-col items-center justify-center gap-2 p-2 text-xs text-muted" aria-label={`${title}暂无海报`}>
-          <ImageOff size={24} aria-hidden />
-          <span>暂无海报</span>
+    <div className={cn('relative aspect-[2/3] overflow-hidden rounded-lg bg-bg', className)}>
+      {status === 'loading' && (
+        <div className="absolute inset-0 flex items-center justify-center bg-sunken/40 text-xs text-muted" aria-hidden>
+          海报加载中…
         </div>
       )}
+      <img
+        src={thumb}
+        alt={`${title}海报`}
+        className={cn('h-full w-full object-cover transition-opacity duration-200', status === 'ready' ? 'opacity-100' : 'opacity-0')}
+        loading="lazy"
+        decoding="async"
+        referrerPolicy="no-referrer"
+        onLoad={() => setStatus('ready')}
+        onError={() => setStatus('failed')}
+      />
     </div>
   );
 }

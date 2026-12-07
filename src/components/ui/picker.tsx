@@ -9,6 +9,7 @@
 import * as Sel from '@radix-ui/react-select';
 import { Check, ChevronDown } from 'lucide-react';
 import { cn } from './button';
+import { fromPickerValue, toPickerValue } from './picker-value';
 
 export interface PickerOption {
   value: string;
@@ -43,7 +44,11 @@ export function Picker({
   size = 'md',
 }: PickerProps) {
   return (
-    <Sel.Root value={value} onValueChange={onValueChange} disabled={disabled}>
+    <Sel.Root
+      value={toPickerValue(value)}
+      onValueChange={(next) => onValueChange(fromPickerValue(next))}
+      disabled={disabled}
+    >
       <Sel.Trigger
         id={id}
         aria-label={label}
@@ -82,7 +87,7 @@ export function Picker({
             {options.map((opt) => (
               <Sel.Item
                 key={opt.value}
-                value={opt.value}
+                value={toPickerValue(opt.value)}
                 disabled={opt.disabled}
                 className={cn(
                   'relative flex cursor-pointer select-none items-center gap-2 rounded-lg py-1.5 pl-6 pr-2 text-sm text-fg2 outline-none',

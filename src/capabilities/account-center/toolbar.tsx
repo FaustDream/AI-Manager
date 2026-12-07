@@ -689,7 +689,7 @@ export function AddAccountDialog({
                 <div className="min-w-0 flex-1">
                   <h4 className="text-md font-semibold text-fg">客户端登录</h4>
                   <p className="mt-1 text-sm leading-5 text-muted">
-                    可切换账号。网页登录仅用于
+                    可切换账号，登录态写入本机客户端；网页登录仅用于
                     {webLoginUsable({ requires_checkin: platform === 'workbuddy' })}，不切换客户端。
                   </p>
                 </div>

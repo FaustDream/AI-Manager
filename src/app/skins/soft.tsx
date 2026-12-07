@@ -5,7 +5,7 @@ import type { AccountCenterSlots } from './types';
 export function SoftAccountLayout({ slots }: { slots: AccountCenterSlots }) {
   return (
     // 末尾留约一个 dock 的高度，最后一张卡与底部导航之间保持明显空隙
-    <div data-skin="soft" className="mx-auto flex w-full max-w-[1760px] flex-col gap-4 pb-12">
+    <div data-skin="soft" className="mx-auto flex w-full max-w-[1760px] flex-col gap-4 pb-28">
       {slots.header}
       <div className="flex min-w-0 flex-col gap-4">{slots.content}</div>
     </div>
