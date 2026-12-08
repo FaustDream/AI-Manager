@@ -168,16 +168,21 @@ export interface CmdArgs {
   hub_snapshot: void;
   hub_skill_import_many: { target: string; names: string[] };
   hub_skill_deploy: { name: string; targets: string[] };
+  hub_skill_deploy_many: { names: string[]; targets: string[] };
   hub_skill_remove: { name: string; targets: string[] };
   hub_skill_delete: { name: string };
   hub_skill_delete_many: { names: string[] };
   hub_skill_import: { target: string; name: string };
   hub_skill_import_local: { path: string };
+  hub_skill_import_url: { url: string };
   hub_skill_create: { name: string; text: string };
   hub_mcp_import: { text: string; targets: string[] };
+  hub_mcp_import_url: { url: string; targets: string[] };
+  hub_mcp_import_local: { path: string; targets: string[] };
   hub_mcp_remove: { name: string; targets: string[] };
   hub_mcp_delete: { name: string };
   hub_mcp_deploy: { name: string; targets: string[] };
+  hub_mcp_deploy_many: { names: string[]; targets: string[] };
   hub_mcp_claim: { name: string; source: string; targets: string[] };
   session_scan: void;
   session_files_scan: void;
@@ -400,16 +405,21 @@ export interface CmdReturn {
   hub_snapshot: HubSnapshot;
   hub_skill_import_many: ImportReport;
   hub_skill_deploy: DeployReport;
+  hub_skill_deploy_many: DeployReport;
   hub_skill_remove: DeployReport;
   hub_skill_delete: DeployReport;
   hub_skill_delete_many: DeployReport;
   hub_skill_import: { name: string };
   hub_skill_import_local: { name: string; description: string };
+  hub_skill_import_url: { name: string; description: string };
   hub_skill_create: { name: string; description: string };
   hub_mcp_import: { names: string[]; report: DeployReport };
+  hub_mcp_import_url: { names: string[]; report: DeployReport };
+  hub_mcp_import_local: { names: string[]; report: DeployReport };
   hub_mcp_remove: DeployReport;
   hub_mcp_delete: DeployReport;
   hub_mcp_deploy: DeployReport;
+  hub_mcp_deploy_many: DeployReport;
   hub_mcp_claim: DeployReport;
   session_scan: SessionScanReport;
   session_files_scan: SessionFileReport;
@@ -650,13 +660,18 @@ const CMD_LABELS: Record<string, string> = {
   hub_skill_import: '导入技能',
   hub_skill_import_many: '批量导入技能',
   hub_skill_import_local: '手动导入技能（本地目录）',
+  hub_skill_import_url: '从链接导入技能',
   hub_skill_create: '手动新建技能',
   hub_skill_deploy: '部署技能',
+  hub_skill_deploy_many: '批量部署技能',
   hub_skill_remove: '移除技能',
   hub_skill_delete: '统一删除技能',
   hub_skill_delete_many: '批量统一删除技能',
   hub_mcp_import: '导入 MCP',
+  hub_mcp_import_url: '从链接导入 MCP',
+  hub_mcp_import_local: '从本地文件导入 MCP',
   hub_mcp_deploy: '部署 MCP',
+  hub_mcp_deploy_many: '批量部署 MCP',
   hub_mcp_remove: '移除 MCP',
   hub_mcp_delete: '统一删除 MCP',
   hub_mcp_claim: '收录 MCP 到分发库',
@@ -838,13 +853,18 @@ const KEY_ACTIONS = new Set<string>([
   'hub_skill_import',
   'hub_skill_import_many',
   'hub_skill_import_local',
+  'hub_skill_import_url',
   'hub_skill_create',
   'hub_skill_deploy',
+  'hub_skill_deploy_many',
   'hub_skill_remove',
   'hub_skill_delete',
   'hub_skill_delete_many',
   'hub_mcp_import',
+  'hub_mcp_import_url',
+  'hub_mcp_import_local',
   'hub_mcp_deploy',
+  'hub_mcp_deploy_many',
   'hub_mcp_remove',
   'hub_mcp_delete',
   'hub_mcp_claim',

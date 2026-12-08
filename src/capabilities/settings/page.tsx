@@ -52,6 +52,7 @@ export default function SettingsPage() {
           <PageSwitchPane />
           <GeneralPane />
           <ConfigPane />
+          <ProxyPane />
         </>
       )}
       {tab === 'schedules' && <ScheduleCard />}
@@ -376,6 +377,93 @@ function ConfigPane() {
   );
 }
 
+/**
+ * 「网络代理」：决定应用访问外网时跟随 Windows 系统代理，还是完全直连。
+ * 与「资料库配置」各自独立保存：两边都以最新 config_get 为底，只覆盖自己负责的字段，
+ * 因此任意一边保存都不会把另一边的改动按旧值写回去。
+ */
+function ProxyPane() {
+  const qc = useQueryClient();
+  const { busy, run: runBusy } = useBusy();
+  const [draft, setDraft] = useState<AppConfig | null>(null);
+
+  useEffect(() => {
+    queryCmd('config_get')
+      .then(setDraft)
+      .catch(() => {});
+  }, []);
+
+  if (!draft) return null;
+
+  // proxy_mode 由后端新增；类型可能在并行期间还没生成，缺省按后端默认值「走系统代理」展示。
+  const proxyMode =
+    (draft.network as typeof draft.network & { proxy_mode?: 'system' | 'direct' }).proxy_mode ??
+    'system';
+
+  return (
+    <Section title="网络代理" note="data\config.toml · 影响技能 / MCP 链接下载">
+      <div className="flex flex-col gap-2">
+        <div className="flex items-center gap-2 text-sm">
+          <span className="text-muted">当前连接</span>
+          <Tag tone={proxyMode === 'direct' ? 'warn' : 'ok'}>
+            {proxyMode === 'direct' ? '直接连接' : '走系统代理'}
+          </Tag>
+        </div>
+        <Tabs
+          label="网络代理模式"
+          size="sm"
+          value={proxyMode}
+          onValueChange={(next) =>
+            setDraft({
+              ...draft,
+              network: {
+                ...draft.network,
+                proxy_mode: next as 'system' | 'direct',
+              } as typeof draft.network,
+            })
+          }
+          items={[
+            { value: 'system', label: '走系统代理' },
+            { value: 'direct', label: '直接连接' },
+          ]}
+        />
+        <p className="text-xs leading-relaxed text-muted">
+          系统代理跟随 Windows「Internet 选项」设置；选直接连接则忽略系统代理（技能 / MCP 链接下载也会跟着变）。默认走系统代理。
+        </p>
+        <div className="mt-1 flex items-center gap-2">
+          <Button
+            size="sm"
+            variant="primary"
+            loading={busy === 'proxy'}
+            disabled={busy === 'proxy'}
+            onClick={() =>
+              runBusy('proxy', async () => {
+                // config_set 是整份覆盖：以最新配置为底，只替换 network，
+                // 其余字段（含资料库配置与账号运行参数）原样保留，避免两个保存按钮互相覆盖。
+                const latest = await queryCmd('config_get').catch(() => null);
+                const base = latest ?? draft;
+                const merged = { ...base, network: { ...base.network, proxy_mode: proxyMode } };
+                if ((await runCmd('config_set', { config: merged })) === undefined) return;
+                toast('已保存并生效');
+                await qc.invalidateQueries({ queryKey: ['config'] });
+              })
+            }
+          >
+            保存代理设置
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={busy === 'proxy'}
+            onClick={() => void queryCmd('config_get').then(setDraft)}
+          >
+            还原
+          </Button>
+        </div>
+      </div>
+    </Section>
+  );
+}
 
 /**
  * 「已知限制」：平台侧的硬约束，本应用改不了的，集中说清楚。

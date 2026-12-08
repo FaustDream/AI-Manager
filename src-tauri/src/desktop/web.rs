@@ -482,6 +482,10 @@ pub async fn dispatch(state: &AppState, name: &str, v: &Value) -> Result<Value, 
             let path = arg(v, "path")?;
             to_json(cmd::hub::hub_skill_import_local(state, path).await)
         }
+        "hub_skill_import_url" => {
+            let url = arg(v, "url")?;
+            to_json(cmd::hub::hub_skill_import_url(state, url).await)
+        }
         "hub_skill_create" => {
             let (name, text) = (arg(v, "name")?, arg(v, "text")?);
             to_json(cmd::hub::hub_skill_create(state, name, text).await)
@@ -493,6 +497,10 @@ pub async fn dispatch(state: &AppState, name: &str, v: &Value) -> Result<Value, 
         "hub_skill_deploy" => {
             let (name, targets) = (arg(v, "name")?, arg(v, "targets")?);
             to_json(cmd::hub::hub_skill_deploy(state, name, targets).await)
+        }
+        "hub_skill_deploy_many" => {
+            let (names, targets) = (arg(v, "names")?, arg(v, "targets")?);
+            to_json(cmd::hub::hub_skill_deploy_many(state, names, targets).await)
         }
         "hub_skill_remove" => {
             let (name, targets) = (arg(v, "name")?, arg(v, "targets")?);
@@ -514,6 +522,14 @@ pub async fn dispatch(state: &AppState, name: &str, v: &Value) -> Result<Value, 
             let (text, targets) = (arg(v, "text")?, arg(v, "targets")?);
             to_json(cmd::hub::hub_mcp_import(state, text, targets).await)
         }
+        "hub_mcp_import_url" => {
+            let (url, targets) = (arg(v, "url")?, arg(v, "targets")?);
+            to_json(cmd::hub::hub_mcp_import_url(state, url, targets).await)
+        }
+        "hub_mcp_import_local" => {
+            let (path, targets) = (arg(v, "path")?, arg(v, "targets")?);
+            to_json(cmd::hub::hub_mcp_import_local(state, path, targets).await)
+        }
         "hub_mcp_remove" => {
             let (name, targets) = (arg(v, "name")?, arg(v, "targets")?);
             to_json(cmd::hub::hub_mcp_remove(state, name, targets).await)
@@ -525,6 +541,10 @@ pub async fn dispatch(state: &AppState, name: &str, v: &Value) -> Result<Value, 
         "hub_mcp_deploy" => {
             let (name, targets) = (arg(v, "name")?, arg(v, "targets")?);
             to_json(cmd::hub::hub_mcp_deploy(state, name, targets).await)
+        }
+        "hub_mcp_deploy_many" => {
+            let (names, targets) = (arg(v, "names")?, arg(v, "targets")?);
+            to_json(cmd::hub::hub_mcp_deploy_many(state, names, targets).await)
         }
 
         // ------------------------------------------------------------ sessions

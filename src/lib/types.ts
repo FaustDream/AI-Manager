@@ -6,6 +6,8 @@ export type { AppConfig } from './types/AppConfig';
 export type { ActivityConfig } from './types/ActivityConfig';
 export type { CheckinConfig } from './types/CheckinConfig';
 export type { NetworkConfig } from './types/NetworkConfig';
+// 由 config::ProxyMode 的 ts-rs 导出生成（`cargo test --features ts`）
+export type { ProxyMode } from './types/ProxyMode';
 export type { WindowConfig } from './types/WindowConfig';
 export type { CloseAction } from './types/CloseAction';
 export type { CapabilityMatrix } from './types/CapabilityMatrix';

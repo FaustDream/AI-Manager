@@ -78,6 +78,20 @@ pub struct CheckinConfig {
     pub gap_ms: u64,
 }
 
+/// 代理模式：系统代理（默认，跟随「Internet 选项」）/ 直连（不使用任何代理）。
+///
+/// 直连不只是不挂系统代理：还要 `.no_proxy()` 屏蔽 HTTP_PROXY / HTTPS_PROXY /
+/// ALL_PROXY 环境变量，否则「直连」会被环境变量悄悄带回代理。
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(export, export_to = "../../src/lib/types/"))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyMode {
+    #[default]
+    System,
+    Direct,
+}
+
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(export, export_to = "../../src/lib/types/"))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -89,6 +103,8 @@ pub struct NetworkConfig {
     /// 只读 GET 失败后的重试次数（POST 永不重试：签到重放等于重复领取）
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub get_retry: u32,
+    /// 代理模式：`system` = 走系统代理（默认）；`direct` = 直连不使用任何代理
+    pub proxy_mode: ProxyMode,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -332,6 +348,7 @@ impl Default for NetworkConfig {
         Self {
             timeout_secs: 15,
             get_retry: 1,
+            proxy_mode: ProxyMode::System,
         }
     }
 }
@@ -400,6 +417,8 @@ gap_ms = 0
 timeout_secs = 15
 # 只读 GET 失败后的重试次数（POST 永不重试）
 get_retry = 1
+# 代理模式：system = 走系统代理（默认）；direct = 直连，忽略系统代理与环境变量代理
+proxy_mode = "system"
 
 [catalog]
 enabled = true
@@ -610,6 +629,18 @@ mod tests {
         assert_eq!(config.checkin.max_concurrent, 3);
     }
 
+    /// 代理模式的真值表：缺字段 = system，写了 direct 才能覆盖成直连。
+    /// 这两句都是真业务断言（默认值 + 用户覆盖），不是恒真断言。
+    #[test]
+    fn proxy_mode_defaults_to_system_and_direct_overrides() {
+        let missing: AppConfig = toml::from_str("[network]\ntimeout_secs = 42").unwrap();
+        assert_eq!(missing.network.proxy_mode, ProxyMode::System);
+
+        let direct: AppConfig = toml::from_str("[network]\nproxy_mode = \"direct\"").unwrap();
+        assert_eq!(direct.network.proxy_mode, ProxyMode::Direct);
+        assert_eq!(direct.network.timeout_secs, 15, "没写的字段仍回默认");
+    }
+
     // 技能 / MCP 的轮询间隔：缺省 3 秒，配置文件可覆盖，0 = 仅启动时同步
     #[test]
     fn hub_watch_interval_defaults_and_overrides() {
@@ -648,6 +679,7 @@ mod tests {
             network: NetworkConfig {
                 timeout_secs: 33,
                 get_retry: 2,
+                proxy_mode: ProxyMode::System,
             },
             ..AppConfig::default()
         };

@@ -152,6 +152,44 @@ fn declared_only(folder: &Path) -> String {
     frontmatter(&text).0
 }
 
+/// 从 SKILL.md 正文里只读 frontmatter 的 name（没有就空串）。
+/// 链接导入用它决定落库目录名：正文写了 name 就听正文的，没写才回退 URL 末段。
+pub fn declared_name_from_text(text: &str) -> String {
+    frontmatter(text).0
+}
+
+/// URL 末段 → 安全的技能目录名：去查询串/分片、去 `.md` 后缀，
+/// 只留字母数字/下划线/中划线。整不出来就报错，要求用户手动起名。
+pub fn name_from_url(url: &str) -> Result<String> {
+    // 末段就是最后一个 `/` 之后的部分：末尾带 `/` 时它是空串，必须报错。
+    // 不能先 trim_end_matches('/')，否则 https://x/ 会取到域名 x 当技能名。
+    let last = url
+        .split(|c| c == '?' || c == '#')
+        .next()
+        .unwrap_or("")
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .trim();
+    // ends_with 成立时末尾必然是 ASCII 的 `.md`，切片落在字符边界上
+    let stem = if last.to_ascii_lowercase().ends_with(".md") {
+        &last[..last.len() - 3]
+    } else {
+        last
+    };
+    let valid = !stem.is_empty()
+        && stem
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    if !valid {
+        return Err(AppError::new(
+            ErrorKind::Invalid,
+            format!("链接里取不到合适的技能名（「{last}」），请手动改名后再导入"),
+        ));
+    }
+    Ok(stem.to_string())
+}
+
 /// 命令参数既可能是目录名，也可能是 SKILL.md 的声明名；统一解析成目录名。
 /// 声明名里可能有 Windows 不能当目录名的字符（如 `stitch::xxx`），
 /// 所以落盘路径永远用目录名，绝不用声明名。
@@ -1292,6 +1330,27 @@ mod tests {
             .unwrap_err()
             .message
             .contains("SKILL.md"));
+    }
+
+    /// 链接导入的命名真值表：去查询串与 .md 后缀；非法字符一律拒绝，
+    /// 不悄悄改名（用户要能对落库目录名负责）。
+    #[test]
+    fn url_name_rejects_unsafe_slugs_and_strips_md() {
+        assert_eq!(name_from_url("https://x/SKILL.md?raw=1").unwrap(), "SKILL");
+        assert_eq!(name_from_url("https://x/my_skill-2.md").unwrap(), "my_skill-2");
+        assert_eq!(name_from_url("https://x/abc.MD#frag").unwrap(), "abc");
+        assert!(name_from_url("https://x/我的技能.md").is_err());
+        assert!(name_from_url("https://x/a.b.md").is_err());
+        assert!(name_from_url("https://x/").is_err());
+    }
+
+    #[test]
+    fn declared_name_from_text_reads_frontmatter_name() {
+        assert_eq!(
+            declared_name_from_text("---\nname: pdf-reader\ndescription: 读 PDF\n---\n正文"),
+            "pdf-reader"
+        );
+        assert_eq!(declared_name_from_text("# 没有 frontmatter"), "");
     }
 
     #[test]

@@ -1,73 +1,19 @@
-// 技能与 MCP 分发：一页两个视图（技能 / MCP）。分发写本机所有目标，不再选平台；
-// 每个视图底部按软件分组列出「软件自带」条目，可逐条或整组收录。
+// 技能与 MCP 分发：一页两个视图（技能 / MCP），都以卡片网格展示分发库条目。
+// 链接导入 / 手动导入进库，部署写本机所有目标；不再展示「软件自带」区块。
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { PaneCard, SourceTag, hubListDensity } from './parts';
+import { PaneCard, ItemCard, ItemGrid, PlatformTags, reportText } from './parts';
 import { ManualSkillDialog } from './manual-import';
+import { SkillUrlDialog, McpUrlDialog, McpLocalDialog } from './url-import';
 import { confirmAction } from '@/components/ui/confirm';
 import { queryCmd, runCmd, useBusy } from '@/lib/cmd';
 import { useState } from 'react';
 import { errText } from '@/lib/ipc';
-import { fmtSize } from '@/lib/format';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
 import { SkeletonRows, StateBlock, Textarea } from '@/components/ui/form';
-import { DataTable } from '@/components/ui/table';
 import { Checkbox, Hint, Notice, Tabs, Tag } from '@/components/ui';
 import { toast } from '@/components/ui/toast';
-import type { HubSnapshot, Step } from '@/lib/types';
-
-function reportText(steps: Step[]): string {
-  // conflict 只由 MCP 写入产生：平台已有同名、但非本工具写入的条目时拒绝覆盖。
-  // 技能部署不再报冲突——旧副本先备份进回收站再换成指向分发库的链接。
-  return steps
-    .map((s) => `${s.target}：${s.message}${s.conflict ? '（同名条目非本工具写入，未覆盖）' : ''}`)
-    .join('\n');
-}
-
-/**
- * 单元格内的单行截断片段。
- *
- * 不直接给 `td` 加 `max-w-*`：在 `table-layout: auto` 下浏览器**忽略单元格的
- * max-width**，内容照样把列撑宽或折行。限宽必须落在内层元素上，省略号才生效。
- */
-function Clip({ text, max }: { text: string; max: string }) {
-  return (
-    <Hint content={text} focusable={false}>
-      {/* title 是读屏/键盘的兜底：气泡走悬停，读屏读得到完整值，都不额外增加 tab 停靠点 */}
-      <span title={text} className={`inline-block ${max} truncate align-bottom`}>{text}</span>
-    </Hint>
-  );
-}
-
-/** 分发状态：只列真正落了副本的平台，数量给用户扫，名字留给需要核对时看。 */
-function DeployStates({
-  states,
-  labelOf,
-}: {
-  states: Array<[string, string]>;
-  labelOf: (key: string) => string;
-}) {
-  const synced = states.filter(([, state]) => state === 'synced').map(([key]) => labelOf(key));
-  const stale = states.filter(([, state]) => state === 'stale').map(([key]) => labelOf(key));
-  if (synced.length === 0 && stale.length === 0) {
-    return <Tag tone="muted" variant="outline">未部署</Tag>;
-  }
-  return (
-    <div className="flex flex-wrap items-center gap-1">
-      {synced.length > 0 && (
-        // 平台名是核对用的完整值：让提示可聚焦，键盘也能读到，不只靠悬停
-        <Hint content={synced.join('、')}>
-          <Tag tone="ok" variant="outline">已引用 {synced.length}</Tag>
-        </Hint>
-      )}
-      {stale.length > 0 && (
-        <Hint content={stale.join('、')}>
-          <Tag tone="warn" variant="outline">待迁移 {stale.length}</Tag>
-        </Hint>
-      )}
-    </div>
-  );
-}
+import type { HubSnapshot, SkillRow } from '@/lib/types';
 
 export default function HubPage() {
   const qc = useQueryClient();
@@ -84,6 +30,9 @@ export default function HubPage() {
   const [selectedSkills, setSelectedSkills] = useState<Set<string>>(new Set());
   const [onlyStale, setOnlyStale] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
+  const [skillUrlOpen, setSkillUrlOpen] = useState(false);
+  const [mcpUrlOpen, setMcpUrlOpen] = useState(false);
+  const [mcpLocalOpen, setMcpLocalOpen] = useState(false);
   const [mcpOpen, setMcpOpen] = useState(false);
   const [mcpText, setMcpText] = useState('');
   const [mcpDeployName, setMcpDeployName] = useState<string | null>(null);
@@ -123,7 +72,7 @@ export default function HubPage() {
   const mcpKeys = snap.targets.filter((t) => t.mcp_file).map((t) => t.key);
   const labelOf = (key: string) => snap.targets.find((t) => t.key === key)?.label ?? key;
   const conflicts = snap.skills.filter((s) => s.states.some(([, state]) => state === 'stale'));
-  // 待迁移筛选给冲突提示一个就地出口：看到提示就能收窄到那几条，不用自己逐行找。
+  // 待迁移筛选给冲突提示一个就地出口：看到提示就能收窄到那几条，不用自己逐卡找。
   const staleNames = new Set(conflicts.map((s) => s.name));
   const syncedCount = snap.skills.filter((s) =>
     s.states.some(([, state]) => state === 'synced'),
@@ -138,29 +87,35 @@ export default function HubPage() {
     .filter((skill) => selectedSkills.has(skill.name))
     .map((skill) => skill.name);
   const mcpLibrary = snap.mcp.filter((m) => m.targets.length > 0);
-  const builtinSkillGroups = snap.targets
-    .map((target) => ({
-      target,
-      rows: target.installed.filter((skill) => !skill.in_library),
-    }))
-    .filter((group) => group.rows.length > 0);
-  const builtinMcpGroups = snap.targets
-    .filter((target) => !!target.mcp_file)
-    .map((target) => ({
-      target,
-      rows: snap.mcp.filter(
-        (row) => row.present.includes(target.key) && !row.targets.includes(target.key),
-      ),
-    }))
-    .filter((group) => group.rows.length > 0);
+  const allVisibleSelected = visibleSkills.length > 0 && visibleSkills.every((s) => selectedSkills.has(s.name));
+
+  const toggleSkill = (name: string, checked: boolean) =>
+    setSelectedSkills((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(name);
+      else next.delete(name);
+      return next;
+    });
+
+  const toggleAllVisible = (checked: boolean) =>
+    setSelectedSkills((prev) => {
+      const next = new Set(prev);
+      for (const skill of visibleSkills) {
+        if (checked) next.add(skill.name);
+        else next.delete(skill.name);
+      }
+      return next;
+    });
+
+  const deployedTags = (skill: SkillRow) => ({
+    synced: skill.states.filter(([, state]) => state === 'synced').map(([key]) => labelOf(key)),
+    stale: skill.states.filter(([, state]) => state === 'stale').map(([key]) => labelOf(key)),
+  });
 
   const deploy = () =>
     runBusy('deploy', async () => {
       const name = deployName!;
-      const report = await runCmd('hub_skill_deploy', {
-        name,
-        targets: allKeys,
-      });
+      const report = await runCmd('hub_skill_deploy', { name, targets: allKeys });
       if (report === undefined) return;
       toast(reportText(report.steps) || '没有可写的软件');
       setDeployName(null);
@@ -188,36 +143,41 @@ export default function HubPage() {
       refresh();
     });
 
-  const takeSkill = (name: string, key: string) =>
-    runBusy(`take:${name}:${key}`, async () => {
-      const info = await runCmd('hub_skill_import', { target: key, name });
-      if (info === undefined) return;
-      toast(`已收录进分发库：${info.name}`);
-      refresh();
-    });
-
-  const takeAllSkills = (names: string[], key: string) =>
-    runBusy(`take-all:${key}`, async () => {
-      const report = await runCmd('hub_skill_import_many', { target: key, names });
+  // 一键部署全部：names 取当前视图内的条目（技能视图跟随「只看待迁移」筛选），
+  // targets 仍写本机全部目标；单条部署入口与对话框保持原样。
+  const deployAllSkills = (names: string[]) =>
+    runBusy('deploy-all', async () => {
+      const report = await runCmd('hub_skill_deploy_many', { names, targets: allKeys });
       if (report === undefined) return;
+      // 单条失败不中断整批：按 steps.ok 汇总，失败原因由 reportText 逐条带出。
+      const failed = report.steps.filter((s) => !s.ok).length;
       toast(
-        report.errors.length
-          ? `收录 ${report.imported.length} 个，${report.errors.length} 个失败：${report.errors[0]}`
-          : `已收录进分发库：${report.imported.join('、')}`,
+        failed > 0
+          ? `${report.steps.length - failed} 项成功，${failed} 项失败\n${reportText(report.steps)}`
+          : reportText(report.steps) || '没有可写的软件',
       );
       refresh();
     });
 
-  const claimMcp = (name: string, source: string) =>
-    runBusy(`mcp-claim:${name}:${source}`, async () => {
-      const report = await runCmd('hub_mcp_claim', {
-        name,
-        source,
-        targets: mcpKeys,
-      });
+  const deployAllMcp = (names: string[]) =>
+    runBusy('mcp-deploy-all', async () => {
+      const report = await runCmd('hub_mcp_deploy_many', { names, targets: mcpKeys });
       if (report === undefined) return;
-      toast(reportText(report.steps) || '已收录进分发库');
+      const failed = report.steps.filter((s) => !s.ok).length;
+      toast(
+        failed > 0
+          ? `${report.steps.length - failed} 项成功，${failed} 项失败\n${reportText(report.steps)}`
+          : reportText(report.steps) || '没有可写的软件',
+      );
       refresh();
+    });
+
+  /** 批量部署确认话术一处维护：全部条目写到本机所有软件，旧副本先备份进回收站。 */
+  const askDeployAll = (kind: 'skill' | 'mcp', count: number) =>
+    confirmAction({
+      title: kind === 'skill' ? '一键部署全部技能' : '一键部署全部 MCP',
+      message: `把分发库里全部 ${count} 项${kind === 'skill' ? '技能' : 'MCP'}部署到本机所有软件，已有的旧副本会先备份进回收站。`,
+      okText: '开始部署',
     });
 
   const deleteSkill = (name: string) =>
@@ -262,7 +222,7 @@ export default function HubPage() {
       message:
         kind === 'skill'
           ? `从分发库和本机所有软件删除「${name}」？各平台副本和库中副本都会先备份进回收站，之后不会再自动同步回来。`
-          : `从所有软件删除 MCP「${name}」？包括软件自带的同名条目；各平台配置会先备份进回收站。`,
+          : `从所有软件删除 MCP「${name}」？各平台配置会先备份进回收站。`,
       danger: true,
       okText: kind === 'skill' ? '删除技能' : '删除 MCP',
     });
@@ -319,7 +279,20 @@ export default function HubPage() {
             </Notice>
           )}
 
-          <div className="flex justify-end gap-2">
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button
+              variant="primary"
+              loading={busy === 'deploy-all'}
+              disabled={visibleSkills.length === 0 || !!busy}
+              onClick={async () => {
+                const names = visibleSkills.map((s) => s.name);
+                if (names.length === 0) return;
+                if (!(await askDeployAll('skill', names.length))) return;
+                void deployAllSkills(names);
+              }}
+            >
+              一键部署全部技能
+            </Button>
             {selectedNames.length > 0 && (
               <Button
                 variant="danger"
@@ -332,6 +305,9 @@ export default function HubPage() {
                 删除所选 {selectedNames.length} 个技能
               </Button>
             )}
+            <Button variant="soft" disabled={!!busy} onClick={() => setSkillUrlOpen(true)}>
+              链接导入技能
+            </Button>
             <Button variant="primary" onClick={() => setManualOpen(true)}>
               手动导入技能
             </Button>
@@ -340,210 +316,100 @@ export default function HubPage() {
           <PaneCard
             title="分发清单"
             hint={`${snap.skills.length} 个技能 · 已引用 ${syncedCount} · 待迁移 ${conflicts.length} · 部署写入所有软件`}
-          >
-            <DataTable
-              className={`text-md ${hubListDensity}`}
-              lead={{
-                width: 32,
-                head: (
+            actions={
+              visibleSkills.length > 0 ? (
+                <label className="flex cursor-pointer items-center gap-1.5 text-xs text-fg2">
                   <Checkbox
-                    checked={visibleSkills.length > 0 && visibleSkills.every((s) => selectedSkills.has(s.name))}
+                    checked={allVisibleSelected}
                     aria-label={onlyStale ? '全选当前显示的待迁移技能' : '全选当前分发清单'}
-                    onChange={(event) =>
-                      setSelectedSkills((prev) => {
-                        const next = new Set(prev);
-                        for (const skill of visibleSkills) {
-                          if (event.target.checked) next.add(skill.name);
-                          else next.delete(skill.name);
-                        }
-                        return next;
-                      })
-                    }
+                    onChange={(event) => toggleAllVisible(event.target.checked)}
                   />
-                ),
-                cell: (skill) => (
-                  <Checkbox
-                    checked={selectedSkills.has(skill.name)}
-                    aria-label={`选择「${skill.name}」`}
-                    onChange={(event) =>
-                      setSelectedSkills((prev) => {
-                        const next = new Set(prev);
-                        if (event.target.checked) next.add(skill.name);
-                        else next.delete(skill.name);
-                        return next;
-                      })
-                    }
-                  />
-                ),
-              }}
-              columns={[
-                {
-                  key: 'name',
-                  header: '技能',
-                  cell: (skill) => (
-                    <>
-                      <Clip text={skill.name} max="max-w-[220px]" />
-                      {!skill.valid && <Tag tone="bad" className="rounded-full px-2">{skill.reason}</Tag>}
-                    </>
-                  ),
-                },
-                {
-                  key: 'origin',
-                  header: '来源',
-                  width: 128,
-                  cell: (skill) => (
-                    <SourceTag
-                      kind={skill.origin === 'official' ? 'official' : 'manual'}
-                      from={skill.origin_target}
-                      label={labelOf}
-                    />
-                  ),
-                },
-                {
-                  key: 'deployed',
-                  header: '部署',
-                  width: 112,
-                  cell: (skill) => <DeployStates states={skill.states} labelOf={labelOf} />,
-                },
-                {
-                  key: 'desc',
-                  header: '说明',
-                  className: 'text-xs text-muted',
-                  cell: (skill) => <Clip text={skill.description} max="max-w-[360px]" />,
-                },
-                {
-                  key: 'size',
-                  header: '大小',
-                  width: 80,
-                  className: 'text-xs tabular-nums text-muted',
-                  cell: (skill) => fmtSize(skill.size),
-                },
-                {
-                  key: 'ops',
-                  header: '操作',
-                  width: 152,
-                  cell: (skill) => (
-                    <div className="flex items-center gap-2">
-                      <Button size="sm" onClick={() => setDeployName(skill.name)}>
-                        部署
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        loading={busy === `delete:${skill.name}`}
-                        disabled={!!busy}
-                        onClick={async () => {
-                          if (!(await askDelete('skill', skill.name))) return;
-                          void deleteSkill(skill.name);
-                        }}
-                      >
-                        删除
-                      </Button>
-                    </div>
-                  ),
-                },
-              ]}
-              rows={visibleSkills}
-              rowKey={(skill) => skill.name}
-              empty={
-                <StateBlock
-                  kind="empty"
-                  title="分发库还是空的"
-                  detail="手动导入自己准备的技能，或从下方软件自带技能里收录。"
-                  action={
+                  全选
+                </label>
+              ) : undefined
+            }
+          >
+            {visibleSkills.length === 0 ? (
+              <StateBlock
+                kind="empty"
+                title="分发库还是空的"
+                detail="用链接导入或手动导入把自己准备的技能放进分发库，之后就能部署到各软件。"
+                action={
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <Button size="sm" variant="soft" disabled={!!busy} onClick={() => setSkillUrlOpen(true)}>
+                      链接导入技能
+                    </Button>
                     <Button size="sm" variant="soft" onClick={() => setManualOpen(true)}>
                       手动导入技能
                     </Button>
-                  }
-                />
-              }
-              rowClassName={() => 'group hover:bg-hover'}
-            />
-          </PaneCard>
-
-          <PaneCard
-            title="软件自带技能"
-            hint={`${builtinSkillGroups.reduce((n, g) => n + g.rows.length, 0)} 个 · 按软件分组，收录后进分发清单`}
-          >
-            {builtinSkillGroups.length === 0 ? (
-              <StateBlock
-                kind="empty"
-                title="没有发现软件自带技能"
-                detail="各软件的技能目录里没有分发库之外的技能。"
+                  </div>
+                }
               />
             ) : (
-              builtinSkillGroups.map(({ target, rows }) => (
-                <div key={target.key} className="border-b border-line last:border-b-0">
-                  <div className="flex flex-wrap items-center justify-between gap-2 bg-bg/60 px-4 py-2">
-                    <div className="flex items-baseline gap-2">
-                      <h3 className="text-sm font-semibold text-fg">{target.label}</h3>
-                      <span className="text-xs text-muted">{rows.length} 个</span>
-                    </div>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      loading={busy === `take-all:${target.key}`}
-                      disabled={!!busy}
-                      onClick={() => void takeAllSkills(rows.map((s) => s.name), target.key)}
-                    >
-                      全部收录
-                    </Button>
-                  </div>
-                  <DataTable
-                    className={`text-md ${hubListDensity}`}
-                    columns={[
-                      {
-                        key: 'name',
-                        header: '技能',
-                        cell: (inst) => (
-                          <>
-                            <Clip text={inst.name} max="max-w-[320px]" />
-                            {inst.description && (
-                              <Hint content={inst.description} focusable={false} className="block max-w-[420px] truncate text-xs text-muted">
-                                {inst.description}
-                              </Hint>
+              <ItemGrid>
+                {visibleSkills.map((skill) => {
+                  const tags = deployedTags(skill);
+                  return (
+                    <ItemCard
+                      key={skill.name}
+                      head={
+                        <>
+                          <Checkbox
+                            checked={selectedSkills.has(skill.name)}
+                            aria-label={`选择「${skill.name}」`}
+                            onChange={(event) => toggleSkill(skill.name, event.target.checked)}
+                            className="mt-1"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-sm font-semibold text-fg" title={skill.name}>
+                              {skill.name}
+                            </p>
+                            {!skill.valid && (
+                              <Tag tone="bad" className="mt-1.5 rounded-full px-2">
+                                {skill.reason}
+                              </Tag>
                             )}
-                          </>
-                        ),
-                      },
-                      { key: 'origin', header: '来源', width: 96, cell: () => <SourceTag kind="builtin" /> },
-                      {
-                        key: 'ops',
-                        header: '操作',
-                        width: 168,
-                        cell: (inst) => (
-                          <div className="flex items-center gap-2">
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              loading={busy === `take:${inst.name}:${target.key}`}
-                              disabled={!!busy}
-                              onClick={() => void takeSkill(inst.name, target.key)}
-                            >
-                              收录
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              loading={busy === `delete:${inst.name}`}
-                              disabled={!!busy}
-                              onClick={async () => {
-                                if (!(await askDelete('skill', inst.name))) return;
-                                void deleteSkill(inst.name);
-                              }}
-                            >
-                              删除
-                            </Button>
                           </div>
-                        ),
-                      },
-                    ]}
-                    rows={rows}
-                    rowKey={(inst) => inst.name}
-                    rowClassName={() => 'hover:bg-hover'}
-                  />
-                </div>
-              ))
+                        </>
+                      }
+                      body={
+                        <>
+                          <Hint content={skill.description || '没有说明'} focusable={false}>
+                            <p
+                              className="line-clamp-2 min-h-[40px] text-xs leading-5 text-muted"
+                              title={skill.description || '没有说明'}
+                            >
+                              {skill.description || '没有说明'}
+                            </p>
+                          </Hint>
+                          <div className="mt-3">
+                            <PlatformTags synced={tags.synced} stale={tags.stale} />
+                          </div>
+                        </>
+                      }
+                      foot={
+                        <>
+                          <Button size="sm" onClick={() => setDeployName(skill.name)}>
+                            部署
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            loading={busy === `delete:${skill.name}`}
+                            disabled={!!busy}
+                            onClick={async () => {
+                              if (!(await askDelete('skill', skill.name))) return;
+                              void deleteSkill(skill.name);
+                            }}
+                          >
+                            删除
+                          </Button>
+                        </>
+                      }
+                    />
+                  );
+                })}
+              </ItemGrid>
             )}
           </PaneCard>
         </>
@@ -551,7 +417,24 @@ export default function HubPage() {
 
       {pane === 'mcp' && (
         <>
-          <div className="flex justify-end">
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button
+              variant="primary"
+              loading={busy === 'mcp-deploy-all'}
+              disabled={mcpLibrary.length === 0 || !!busy}
+              onClick={async () => {
+                if (!(await askDeployAll('mcp', mcpLibrary.length))) return;
+                void deployAllMcp(mcpLibrary.map((m) => m.name));
+              }}
+            >
+              一键部署全部 MCP
+            </Button>
+            <Button variant="soft" disabled={!!busy} onClick={() => setMcpLocalOpen(true)}>
+              本地文件导入 MCP
+            </Button>
+            <Button variant="soft" disabled={!!busy} onClick={() => setMcpUrlOpen(true)}>
+              链接导入 MCP
+            </Button>
             <Button
               variant="primary"
               onClick={() => {
@@ -567,59 +450,19 @@ export default function HubPage() {
             title="条目清单"
             hint={`${mcpLibrary.length} 条 · 停用 ${mcpLibrary.filter((m) => m.disabled).length} · 部署写入所有支持的软件`}
           >
-            <DataTable
-              className={`text-md ${hubListDensity}`}
-              columns={[
-                {
-                  key: 'name',
-                  header: '名称',
-                  cell: (row) => <Clip text={row.name} max="max-w-[200px]" />,
-                },
-                {
-                  key: 'command',
-                  header: '命令',
-                  className: 'font-mono text-xs text-muted',
-                  cell: (row) => <Clip text={row.command} max="max-w-[360px]" />,
-                },
-                {
-                  key: 'state',
-                  header: '状态',
-                  width: 96,
-                  cell: (row) => <Tag tone={row.disabled ? 'warn' : 'ok'} className="rounded-full px-2">{row.disabled ? '停用' : '启用'}</Tag>,
-                },
-                {
-                  key: 'ops',
-                  header: '操作',
-                  width: 152,
-                  cell: (row) => (
-                    <div className="flex items-center gap-2">
-                      <Button size="sm" onClick={() => setMcpDeployName(row.name)}>
-                        部署
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        loading={busy === `mcp-delete:${row.name}`}
-                        disabled={!!busy}
-                        onClick={async () => {
-                          if (!(await askDelete('mcp', row.name))) return;
-                          void deleteMcp(row.name);
-                        }}
-                      >
-                        删除
-                      </Button>
-                    </div>
-                  ),
-                },
-              ]}
-              rows={mcpLibrary}
-              rowKey={(row) => row.name}
-              empty={
-                <StateBlock
-                  kind="empty"
-                  title="分发库里还没有 MCP 条目"
-                  detail="粘贴一份配置建条目，或从下方软件自带条目里收录。"
-                  action={
+            {mcpLibrary.length === 0 ? (
+              <StateBlock
+                kind="empty"
+                title="分发库里还没有 MCP 条目"
+                detail="用本地文件、链接导入或粘贴一份配置建条目，之后就能部署到各软件。"
+                action={
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <Button size="sm" variant="soft" disabled={!!busy} onClick={() => setMcpLocalOpen(true)}>
+                      本地文件导入 MCP
+                    </Button>
+                    <Button size="sm" variant="soft" disabled={!!busy} onClick={() => setMcpUrlOpen(true)}>
+                      链接导入 MCP
+                    </Button>
                     <Button
                       size="sm"
                       variant="soft"
@@ -630,105 +473,58 @@ export default function HubPage() {
                     >
                       手动导入 MCP
                     </Button>
-                  }
-                />
-              }
-              rowClassName={() => 'hover:bg-hover'}
-            />
-          </PaneCard>
-
-          <PaneCard
-            title="软件自带 MCP"
-            hint={`${builtinMcpGroups.reduce((n, g) => n + g.rows.length, 0)} 条 · 按软件分组，收录后进分发清单`}
-          >
-            {builtinMcpGroups.length === 0 ? (
-              <StateBlock
-                kind="empty"
-                title="没有发现软件自带 MCP 条目"
-                detail="各软件的本地配置里没有分发库之外的条目。"
+                  </div>
+                }
               />
             ) : (
-              builtinMcpGroups.map(({ target, rows }) => (
-                <div key={target.key} className="border-b border-line last:border-b-0">
-                  <div className="flex flex-wrap items-center justify-between gap-2 bg-bg/60 px-4 py-2">
-                    <div className="flex items-baseline gap-2">
-                      <h3 className="text-sm font-semibold text-fg">{target.label}</h3>
-                      <span className="text-xs text-muted">{rows.length} 条</span>
-                    </div>
-                  </div>
-                  <DataTable
-                    className={`text-md ${hubListDensity}`}
-                    columns={[
-                      {
-                        key: 'name',
-                        header: '名称',
-                        cell: (row) => (
-                          <>
-                            <Clip text={row.name} max="max-w-[200px]" />
-                            <span className="ml-2 inline-block align-middle">
-                              <SourceTag kind="builtin" />
-                            </span>
-                          </>
-                        ),
-                      },
-                      {
-                        key: 'command',
-                        header: '命令',
-                        className: 'font-mono text-xs text-muted',
-                        cell: (row) => <Clip text={row.command} max="max-w-[360px]" />,
-                      },
-                      {
-                        key: 'state',
-                        header: '状态',
-                        width: 80,
-                        cell: (row) => <Tag tone={row.disabled ? 'warn' : 'ok'} className="rounded-full px-2">{row.disabled ? '停用' : '启用'}</Tag>,
-                      },
-                      {
-                        key: 'ops',
-                        header: '操作',
-                        width: 168,
-                        cell: (row) => (
-                          <div className="flex items-center gap-2">
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              loading={busy === `mcp-claim:${row.name}:${target.key}`}
-                              disabled={!!busy}
-                              onClick={async () => {
-                                if (
-                                  !(await confirmAction({
-                                    title: '收录 MCP',
-                                    message: `收录「${row.name}」并写入所有支持本地配置的软件？原配置会补上归属标记，同名冲突不会覆盖。`,
-                                    okText: '收录',
-                                  }))
-                                ) return;
-                                void claimMcp(row.name, target.key);
-                              }}
-                            >
-                              收录
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              loading={busy === `mcp-delete:${row.name}`}
-                              disabled={!!busy}
-                              onClick={async () => {
-                                if (!(await askDelete('mcp', row.name))) return;
-                                void deleteMcp(row.name);
-                              }}
-                            >
-                              删除
-                            </Button>
-                          </div>
-                        ),
-                      },
-                    ]}
-                    rows={rows}
-                    rowKey={(row) => row.name}
-                    rowClassName={() => 'hover:bg-hover'}
+              <ItemGrid>
+                {mcpLibrary.map((row) => (
+                  <ItemCard
+                    key={row.name}
+                    head={
+                      <>
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-semibold text-fg" title={row.name}>
+                            {row.name}
+                          </p>
+                        </div>
+                        <Tag tone={row.disabled ? 'warn' : 'ok'} className="shrink-0 rounded-full px-2">
+                          {row.disabled ? '停用' : '启用'}
+                        </Tag>
+                      </>
+                    }
+                    body={
+                      <>
+                        <p className="break-all font-mono text-xs leading-5 text-muted" title={row.command}>
+                          {row.command || '没有命令'}
+                        </p>
+                        <div className="mt-3">
+                          <PlatformTags synced={row.targets.map(labelOf)} />
+                        </div>
+                      </>
+                    }
+                    foot={
+                      <>
+                        <Button size="sm" onClick={() => setMcpDeployName(row.name)}>
+                          部署
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          loading={busy === `mcp-delete:${row.name}`}
+                          disabled={!!busy}
+                          onClick={async () => {
+                            if (!(await askDelete('mcp', row.name))) return;
+                            void deleteMcp(row.name);
+                          }}
+                        >
+                          删除
+                        </Button>
+                      </>
+                    }
                   />
-                </div>
-              ))
+                ))}
+              </ItemGrid>
             )}
           </PaneCard>
         </>
@@ -761,6 +557,9 @@ export default function HubPage() {
       </Dialog>
 
       <ManualSkillDialog open={manualOpen} onClose={() => setManualOpen(false)} />
+      <SkillUrlDialog open={skillUrlOpen} onClose={() => setSkillUrlOpen(false)} />
+      <McpUrlDialog open={mcpUrlOpen} onClose={() => setMcpUrlOpen(false)} targets={mcpKeys} />
+      <McpLocalDialog open={mcpLocalOpen} onClose={() => setMcpLocalOpen(false)} targets={mcpKeys} />
 
       <Dialog
         open={mcpOpen}

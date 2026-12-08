@@ -5,6 +5,7 @@
 //! P3 起请求要带鉴权头与 JSON body，所以统一成 `HttpRequest`。
 //! `RealHttp`（reqwest）只在这里出现一次，业务代码拿到的永远是 `&dyn Http`。
 
+use crate::app::config::ProxyMode;
 use crate::app::error::{AppError, ErrorKind, Result};
 use crate::app::{log, process};
 use async_trait::async_trait;
@@ -139,6 +140,14 @@ pub trait Http: Send + Sync {
     }
 }
 
+/// 给定代理模式是否应挂载系统代理。抽成纯函数便于真值表测试。
+///
+/// `System` 保持原行为（系统代理 + bypass）；`Direct` 一律不挂，
+/// 且 `new()` 里会再调 `.no_proxy()` 屏蔽环境变量代理。
+fn use_system_proxy(mode: ProxyMode) -> bool {
+    matches!(mode, ProxyMode::System)
+}
+
 /// 真实网络。整个进程共用一个 client（连接复用；超时走应用配置）。
 pub struct RealHttp {
     client: reqwest::Client,
@@ -152,22 +161,41 @@ impl RealHttp {
             // 各家客户端都会校验 UA；空 UA 会被部分网关直接拒绝。
             // UA 是协议标识不是配置项：改动会被平台风控盯上，写死在这里。
             .user_agent("AI-Manager");
-        if let Some((url, bypass)) = system_proxy() {
+        if !use_system_proxy(config.network.proxy_mode) {
+            // ClientBuilder::no_proxy 是无参的「彻底不用代理」：连 HTTP_PROXY /
+            // HTTPS_PROXY / ALL_PROXY 环境变量一起屏蔽，否则「直连」名不副实。
+            builder = builder.no_proxy();
+            log::log(
+                log::Level::Info,
+                "net",
+                "代理模式：直连（不挂载系统代理，忽略环境变量代理）",
+            );
+        } else if let Some((url, bypass)) = system_proxy() {
             match reqwest::Proxy::all(&url) {
                 Ok(proxy) => {
                     // 排除列表挂在代理上（ClientBuilder::no_proxy 是无参的「彻底不用代理」）
                     let skip = bypass_list(&bypass);
                     let proxy = proxy.no_proxy(reqwest::NoProxy::from_string(&skip));
                     builder = builder.proxy(proxy);
-                    log::log(log::Level::Info, "net", "已启用系统代理（Internet 选项）");
+                    log::log(
+                        log::Level::Info,
+                        "net",
+                        "代理模式：系统代理（Internet 选项，已启用）",
+                    );
                 }
                 // 代理地址写错不该让整个应用没网：退回直连，并在日志里说清楚
                 Err(e) => log::log(
                     log::Level::Warn,
                     "net",
-                    format!("系统代理地址不可用，已退回直连：{e}"),
+                    format!("代理模式：系统代理地址不可用，已退回直连：{e}"),
                 ),
             }
+        } else {
+            log::log(
+                log::Level::Info,
+                "net",
+                "代理模式：系统代理（未检测到可用代理配置，实际直连）",
+            );
         }
         let client = builder
             .build()
@@ -472,6 +500,13 @@ fn respond(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 代理模式真值表：只有 System 挂系统代理，Direct 一律不挂。
+    #[test]
+    fn proxy_mode_decides_system_proxy() {
+        assert!(use_system_proxy(ProxyMode::System));
+        assert!(!use_system_proxy(ProxyMode::Direct));
+    }
 
     #[test]
     fn proxy_server_accepts_both_windows_shapes() {
