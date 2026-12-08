@@ -185,3 +185,12 @@ export type { ExportRequest } from './types/ExportRequest';
 export type { CacheSummary } from './types/CacheSummary';
 export type { OrdersExportReport } from './types/OrdersExportReport';
 export type { OrdersConfig } from './types/OrdersConfig';
+
+// 媒体下载（OmniDownloader 迁移）：由 app/downloader 的 ts-rs 类型生成
+export type { DownloadType } from './types/DownloadType';
+export type { TaskStatus } from './types/TaskStatus';
+export type { DownloaderFormat } from './types/DownloaderFormat';
+export type { DownloaderMedia } from './types/DownloaderMedia';
+export type { DownloaderTask } from './types/DownloaderTask';
+export type { DownloaderSettings } from './types/DownloaderSettings';
+export type { DownloaderProgress } from './types/DownloaderProgress';

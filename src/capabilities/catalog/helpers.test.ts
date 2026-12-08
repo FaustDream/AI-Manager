@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { KIND_ORDER, audienceRating, canRetry, formatDay, isISODate, isSuccessfulSource, jobStatusLabel, kindLabel, mondayISO, originalRating, posterThumb, provenanceText, ratingCategory, regionLabel, regionsLabel, safeMetadataUrl, shiftISO, sourceLabel, statusLabel, syncDateError, todayISO, visibleCatalogSources, weekdayISO, weekRange } from './helpers';
+import type { CatalogFollowRow } from '@/lib/types';
+import { KIND_ORDER, audienceRating, canRetry, followCalendar, formatDay, isISODate, isSuccessfulSource, jobStatusLabel, kindLabel, mondayISO, originalRating, posterThumb, progressText, provenanceText, ratingCategory, regionLabel, regionsLabel, safeMetadataUrl, shiftISO, sourceLabel, statusLabel, syncDateError, todayISO, visibleCatalogSources, weekdayISO, weekRange } from './helpers';
+
+function follow(title: string, next_release: string | null, aired_episodes: number | null, watched_episodes: number | null, missing_episodes: number | null): CatalogFollowRow {
+  return {
+    media: { key: title, title, aired_episodes, chapter_count: null } as CatalogFollowRow['media'],
+    state: 'watching', updated_at: '', latest_release: null, latest_episode: null,
+    next_release, watched_episodes, missing_episodes,
+  };
+}
 
 describe('来源当地日期的 ISO 周', () => {
   it.each([
@@ -175,5 +184,29 @@ describe('海报缩略图', () => {
     expect(posterThumb('https://example.test/poster.jpg')).toBe('https://example.test/poster.jpg');
     expect(posterThumb(null)).toBeNull();
     expect(posterThumb('')).toBeNull();
+  });
+});
+
+describe('追剧进度与日历', () => {
+  it('已播与已看都明确时才算待补', () => {
+    expect(progressText(follow('A', null, 12, 3, 9))).toBe('3 / 12 · 待补 9');
+    expect(progressText(follow('A', null, 12, null, null))).toBe('进度未知');
+    expect(progressText(follow('A', null, null, 3, null))).toBe('进度未知');
+  });
+
+  it('日历只收已收藏作品的近期待发行，按日期升序', () => {
+    const rows = [
+      follow('甲', '2026-12-10', null, null, null),
+      follow('乙', '2026-12-09', null, null, null),
+      follow('丙', '2026-12-08', null, null, null),
+      follow('丁', '2026-12-20', null, null, null),
+      follow('戊', null, null, null, null),
+      follow('己', 'not-a-date', null, null, null),
+    ];
+    const days = followCalendar(rows, 7, '2026-12-08');
+    expect(days.map((day) => day.date)).toEqual(['2026-12-08', '2026-12-09', '2026-12-10']);
+    expect(days[0].rows.map((row) => row.media.title)).toEqual(['丙']);
+    expect(days).toHaveLength(3);
+    expect(followCalendar(rows, 0, '2026-12-08')).toEqual([]);
   });
 });

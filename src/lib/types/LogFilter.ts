@@ -45,6 +45,14 @@ outcome: string | null,
  */
 trigger: string | null, 
 /**
+ * 链路号精确匹配：一次批次动作的所有行共用同一 id
+ */
+trace_id: string | null, 
+/**
+ * 标签精确匹配，格式 `key=value`：借 Loki 的标签查询，不改正文搜索语义
+ */
+label: string | null, 
+/**
  * 起始时间（RFC3339，含）
  */
 from: string | null, 

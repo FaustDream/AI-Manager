@@ -66,6 +66,8 @@ export function CatalogSources() {
   const [start, setStart] = useState('');
   const [end, setEnd] = useState('');
   const [report, setReport] = useState<CatalogRefreshReport | null>(null);
+  const [purgeMessage, setPurgeMessage] = useState<string | null>(null);
+  const [purgeError, setPurgeError] = useState<unknown>(null);
   const [keySource, setKeySource] = useState<CatalogSourceStatus | null>(null);
   const [token, setToken] = useState('');
   const [keyError, setKeyError] = useState<unknown>(null);
@@ -124,6 +126,29 @@ export function CatalogSources() {
     setAddedIds(new Set(addedIds).add(row.source));
     if (!row.enabled) await applyEnabled(row, true);
     setAddOpen(false);
+  });
+  // 不可逆且不做备份，确认弹窗把「只删纯国外、混合来源保留」说在正文里。
+  const purgeForeign = () => run('purge:foreign', async () => {
+    const ok = await confirmAction({
+      title: '清理国外数据',
+      message: '只删除没有国内来源、只有国外来源的作品；有国内来源的混合来源条目会保留。此操作不可逆且不做备份，删除条数以命令返回为准。确定继续？',
+      danger: true,
+      okText: '清理国外数据',
+    });
+    if (!ok) return;
+    setPurgeError(null);
+    setPurgeMessage(null);
+    const result = await runCmd('catalog_purge_foreign', undefined, { onError: setPurgeError });
+    if (result === undefined) return;
+    // 后端可能返回条数或带计数的对象，展示层只取一个可读数字。
+    const raw: unknown = result;
+    const deleted = typeof raw === 'number'
+      ? raw
+      : raw && typeof raw === 'object' && 'deleted' in raw
+        ? Number((raw as { deleted?: unknown }).deleted ?? 0)
+        : 0;
+    setPurgeMessage(`已清理 ${deleted} 条纯国外作品；混合来源已保留。`);
+    await invalidate();
   });
   const retry = (row: CatalogJob) => run(`retry:${row.id}`, async () => {
     const result = await runCmd('catalog_retry', { id: row.id });
@@ -196,8 +221,12 @@ export function CatalogSources() {
         <Button type="button" size="sm" variant={successfulOnly ? 'soft' : 'ghost'} aria-pressed={successfulOnly} onClick={() => setSuccessfulOnly(!successfulOnly)}>只看成功源</Button>
         <Button type="button" size="sm" variant="ghost" disabled={!!busy || statusQ.isLoading} onClick={() => setAddOpen(true)}><Plus size={16} aria-hidden />新增来源</Button>
         <span className="text-xs text-muted">当前 {managed.length} / {sources.length} 个来源</span>
+        <span className="ml-auto h-4 w-px bg-line" aria-hidden />
+        <Button type="button" size="sm" variant="danger" disabled={!!busy} loading={busy === 'purge:foreign'} onClick={() => void purgeForeign()}><Trash2 size={16} aria-hidden />清理国外数据</Button>
       </div>
       {dateError && <Notice tone="warn">{dateError}</Notice>}
+      {purgeError !== null && <Notice tone="bad">{errMsg(purgeError)}</Notice>}
+      {purgeMessage && <div className="text-xs text-fg2" role="status">{purgeMessage}</div>}
       {report && <div className="text-xs text-fg2" role="status">上次手动任务：新增 {report.added} · 更新 {report.updated} · 发行 {report.releases} · 全库 {report.total}；逐源结果见下表。</div>}
     </Card>
     {statusQ.isError ? <StateBlock kind="error" title="来源状态读取失败" detail={errMsg(statusQ.error)} onRetry={() => void statusQ.refetch()} /> : statusQ.isLoading ? <SkeletonBlock rows={6} /> : <div className="overflow-x-auto rounded-lg border border-line bg-card"><DataTable columns={columns} rows={managed} rowKey={(row) => row.source} dense empty={<StateBlock kind="empty" title="暂无采集成功的来源" detail="可点「新增来源」把已登记来源加入管理，或关闭「只看成功源」查看全部。" />} /></div>}

@@ -1,4 +1,4 @@
-import type { CatalogMedia, CatalogRating, CatalogSourceStatus } from '@/lib/types';
+import type { CatalogFollowRow, CatalogMedia, CatalogRating, CatalogSourceStatus } from '@/lib/types';
 
 export const KIND_ORDER = ['variety', 'anime', 'manga', 'tv', 'movie', 'documentary'] as const;
 export const KIND_LABELS: Record<string, string> = {
@@ -232,6 +232,36 @@ export const FOLLOW_LABELS: Record<string, string> = {
 export function followLabel(value: string): string { return FOLLOW_LABELS[value] ?? value; }
 
 /** 已确认可安全跳转的国内平台搜索页：没有详情直链时的「去哪看」兜底。 */
+/** Sonarr 式 wanted/missing：已播 - 已看；任一侧未知就不猜，明确显示「进度未知」。 */
+export function progressText(row: Pick<CatalogFollowRow, 'media' | 'watched_episodes' | 'missing_episodes'>): string {
+  const aired = row.media.aired_episodes ?? row.media.chapter_count;
+  if (aired === null || row.watched_episodes === null || row.missing_episodes === null) return '进度未知';
+  return `${row.watched_episodes} / ${aired} · 待补 ${row.missing_episodes}`;
+}
+
+/** 追剧日历：只看已收藏作品的未来发行，按日期聚合成 Sonarr 式「接下来」。 */
+type CalendarRow = Pick<CatalogFollowRow, 'media' | 'next_release' | 'latest_episode'>;
+
+export function followCalendar(
+  rows: readonly CalendarRow[],
+  days = 7,
+  today = todayISO(),
+): Array<{ date: string; rows: CalendarRow[] }> {
+  if (days <= 0) return [];
+  const end = shiftISO(today, days);
+  const grouped = new Map<string, CalendarRow[]>();
+  for (const row of rows) {
+    const date = row.next_release;
+    if (!date || !isISODate(date) || date < today || date >= end) continue;
+    const bucket = grouped.get(date) ?? [];
+    bucket.push(row);
+    grouped.set(date, bucket);
+  }
+  return [...grouped.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([date, items]) => ({ date, rows: items.sort((a, b) => a.media.title.localeCompare(b.media.title)) }));
+}
+
 export function platformSearchUrl(platform: string, title: string): string | null {
   const keyword = encodeURIComponent(title.trim());
   if (!keyword) return null;

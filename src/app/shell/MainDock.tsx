@@ -4,7 +4,7 @@
 // 顺序真源只有 `NAV_ORDER_KEY`：Shell 用它排能力清单（同时影响命令面板与快捷键编号），
 // 这里用它排 Dock 全部图标（含搜索 / 日志 / 退出）。新增能力不写存档会自然排在末尾，
 // 存档里下线的能力被忽略，不需要迁移。
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { LucideIcon } from 'lucide-react';
 import type { Capability } from '@/app/router';
 import { cn } from '@/components/ui/button';
@@ -12,15 +12,13 @@ import { Tooltip } from '@/components/ui/tooltip';
 import { trackSheen } from '@/lib/sheen';
 import { orderItems, reorderIds } from '@/lib/ui-state';
 import { navIcon } from './nav-icons';
-import { dockMagnify, dockShift, dockSpread, dropIndex } from './dock-motion';
+import { dockMagnify, dockShift, dockSpread, dropIndex, nearestSlot, type DockSlotRect } from './dock-motion';
 
 type DockItem = {
   id: string;
   title: string;
   icon: LucideIcon;
   active: boolean;
-  /** 展示分组：相邻两组之间画一条竖线；拖动排序仍按整条 Dock 走同一份偏好。 */
-  group: string;
   run: () => void;
 };
 
@@ -30,6 +28,9 @@ interface DragState {
   y: number;
   started: boolean;
   ghost: HTMLDivElement | null;
+  /** 按下瞬间冻结的槽位布局：拖动中让位会改 transform，实时 rect 会跟着变，
+   *  拿它做命中测试会「让位→指针下变空→撤销→弹回→又命中」自激抖动。 */
+  slots: DockSlotRect[];
 }
 
 export function MainDock({
@@ -68,7 +69,6 @@ export function MainDock({
       title: cap.manifest.title,
       icon: navIcon(cap.manifest.id),
       active: activeId === cap.manifest.id,
-      group: cap.manifest.group,
       run: () => onNavigate(cap.manifest.id),
     }));
     list.push(
@@ -77,23 +77,11 @@ export function MainDock({
         title: '搜索（Ctrl+K）',
         icon: navIcon('search'),
         active: false,
-        group: '设置',
         run: onPalette,
       },
     );
     return orderItems(list, (item) => item.id, order);
   }, [caps, activeId, onNavigate, onPalette, order]);
-
-  // 每组的第一项前面画竖线。顺序被用户改过也不重复画线：只认当前序列的分组切换。
-  const groupStarts = useMemo(
-    () =>
-      new Set(
-        items
-          .filter((item, index) => index === 0 || items[index - 1].group !== item.group)
-          .map((item) => item.id),
-      ),
-    [items],
-  );
 
   const ids = useMemo(() => items.map((item) => item.id), [items]);
   const to = dropIndex(ids, dragging, drop?.id ?? null, drop?.before ?? false);
@@ -157,7 +145,24 @@ export function MainDock({
     setStep(button.offsetWidth + gap);
     setMag(null);
 
-    const state: DragState = { id, x: event.clientX, y: event.clientY, started: false, ghost: null };
+    // 槽位用布局值（offsetLeft/offsetWidth）而不是 getBoundingClientRect：
+    // 后者是 transform 之后的位置，拖动让位时会跟着变，命中测试会自己抖自己。
+    const nav = navRef.current;
+    const navLeft = nav ? nav.getBoundingClientRect().left : 0;
+    const slots: DockSlotRect[] = Array.from(
+      button.parentElement?.querySelectorAll<HTMLElement>('[data-dock-id]') ?? [],
+      (el) => {
+        const left = navLeft + el.offsetLeft;
+        return {
+          id: el.dataset.dockId ?? '',
+          left,
+          right: left + el.offsetWidth,
+          center: left + el.offsetWidth / 2,
+        };
+      },
+    );
+
+    const state: DragState = { id, x: event.clientX, y: event.clientY, started: false, ghost: null, slots };
     dragRef.current = state;
 
     const cleanup = () => {
@@ -186,16 +191,12 @@ export function MainDock({
       }
       state.ghost!.style.transform = `translate(${ev.clientX}px, ${ev.clientY}px) scale(1.16)`;
 
-      const el = document.elementFromPoint(ev.clientX, ev.clientY) as HTMLElement | null;
-      const target = el?.closest('[data-dock-id]') as HTMLElement | null;
-      const targetId = target?.dataset.dockId;
-      if (!targetId || targetId === id) {
+      const next = nearestSlot(state.slots, ev.clientX, id, dropRef.current);
+      if (!next) {
         dropRef.current = null;
         setDrop(null);
         return;
       }
-      const box = target!.getBoundingClientRect();
-      const next = { id: targetId, before: ev.clientX < box.left + box.width / 2 };
       if (dropRef.current?.id === next.id && dropRef.current.before === next.before) return;
       dropRef.current = next;
       setDrop(next);
@@ -234,11 +235,7 @@ export function MainDock({
             const scale = mag?.scales[index] ?? 1;
             const shift = dockShift(index, from, to, step) + (mag?.shifts[index] ?? 0);
             return (
-              <Fragment key={item.id}>
-              {groupStarts.has(item.id) && index > 0 && (
-                <span className="module-dock-sep" aria-hidden />
-              )}
-              <Tooltip content={item.title} side="top">
+              <Tooltip key={item.id} content={item.title} side="top">
                 <button
                   type="button"
                   data-dock-id={item.id}
@@ -264,16 +261,13 @@ export function MainDock({
                     item.active && 'shadow-[0_0_14px_rgb(199_210_254_/_0.55)]',
                   )}
                   style={{
-                    // 只做横向位移：缩放的原点在底边中点（见样式），放大自然向上长
                     transform: `translate(${shift}px, 0) scale(${scale})`,
-                    // 放得越大越靠上画，相邻图标叠出来的那一角不会被盖住
                     zIndex: mag ? Math.round(scale * 100) : undefined,
                   }}
                 >
                   <Icon size={22} strokeWidth={1.7} />
                 </button>
               </Tooltip>
-              </Fragment>
             );
           })}
         </nav>

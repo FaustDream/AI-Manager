@@ -1,9 +1,9 @@
-// 设置中心：通用（主题/桌面通知）、维护（本地服务/空间）与关于。
-// 日志页收在这里做二级标签；capabilities/logs 只提供内容，不再占一级导航。
+// 设置中心：通用（主题/桌面通知）、定时任务、账号配置、维护（本地服务/空间）与关于。
+// 定时任务与账号运行参数都收在这里，不再占一级导航。
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { queryCmd, runCmd, useBusy } from '@/lib/cmd';
 import { useEffect, useMemo, useState } from 'react';
-import { Info, SlidersHorizontal, Wrench, type LucideIcon } from 'lucide-react';
+import { Clock, Info, SlidersHorizontal, UserRound, Wrench, type LucideIcon } from 'lucide-react';
 import { capabilities } from '@/app/router';
 import { usePageToggles } from '@/lib/ui-state';
 
@@ -26,6 +26,8 @@ import {
 } from '@/lib/notify';
 import { AboutPane } from './about';
 import { AppearancePane } from './appearance';
+import AccountConfigPage from '@/capabilities/account-config/page';
+import { ScheduleCard } from '@/capabilities/account-config/schedule-card';
 
 import type {
   AppConfig,
@@ -35,9 +37,9 @@ import type {
   SpaceReport,
 } from '@/lib/types';
 
-// 设置页只留三块：常规（外观 / 页面入口 / 通知）、维护（空间）、
-// 关于（自检 / 已知限制 / 版本）。定时任务在账号配置页，日志收在本页二级标签。
-type TabKey = 'general' | 'maintenance' | 'about';
+// 设置页五块：常规（外观 / 页面入口 / 通知）、定时任务、账号配置（运行参数）、
+// 维护（空间）、关于（自检 / 已知限制 / 版本）。
+type TabKey = 'general' | 'schedules' | 'account' | 'maintenance' | 'about';
 
 export default function SettingsPage() {
   const [tab, setTab] = useState<TabKey>('general');
@@ -52,6 +54,8 @@ export default function SettingsPage() {
           <ConfigPane />
         </>
       )}
+      {tab === 'schedules' && <ScheduleCard />}
+      {tab === 'account' && <AccountConfigPage />}
       {tab === 'maintenance' && <RuntimePane />}
       {tab === 'about' && (
         <>
@@ -68,6 +72,8 @@ export default function SettingsPage() {
 function TabBar({ tab, onChange }: { tab: TabKey; onChange: (t: TabKey) => void }) {
   const tabs: { key: TabKey; label: string; icon: LucideIcon }[] = [
     { key: 'general', label: '常规', icon: SlidersHorizontal },
+    { key: 'schedules', label: '定时任务', icon: Clock },
+    { key: 'account', label: '账号配置', icon: UserRound },
     { key: 'maintenance', label: '维护', icon: Wrench },
     { key: 'about', label: '关于', icon: Info },
   ];
@@ -246,7 +252,7 @@ function ConfigPane() {
   const patch = (change: Partial<AppConfig>) => setDraft({ ...draft, ...change });
 
   return (
-    <Section title="资料库配置" note="data\config.toml · 账号相关参数已移到「账号配置」">
+    <Section title="资料库配置" note="data\config.toml · 账号相关参数已移到「账号配置」标签">
       {/* 资料库采集的阈值都走这一份配置：改完保存即生效，不另写轮询。 */}
       <div className="mt-3 border-t border-line pt-3">
         <div className="mb-1 flex items-center gap-2 text-xs font-semibold text-fg2">

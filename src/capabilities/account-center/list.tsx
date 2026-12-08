@@ -208,15 +208,12 @@ export interface CardHandlers {
   onSwitch: (row: AccountView) => void;
   onSwitchIde: (row: AccountView) => void;
   onSwitchIdea: (row: AccountView) => void;
-  onRestore: (row: AccountView) => void;
   onToggleEnabled: (row: AccountView) => void;
   onDelete: (row: AccountView) => void;
   /** 参与 / 退出自动签到（账号级开关） */
   onToggleCheckin: (row: AccountView) => void;
   /** 重新授权针对单个账号：开通浏览器登录的平台才画 */
   onReauth: (row: AccountView) => void;
-  /** 平台行操作：作用于这一组所有启用的账号 */
-  onGroupRenew: (group: AccountGroup) => void;
   /** 刷新这一平台的全部模型免费额度（只有 WorkBuddy 两版的组头有这个入口） */
   onGroupQuota: (group: AccountGroup) => void;
 }
@@ -233,7 +230,6 @@ export interface AccountListProps {
   /** 这家平台实际具备的能力，卡片按钮只按它生成 */
   capability: CapabilityCheck;
   canSwitch: (row: AccountView) => boolean;
-  canRestore: (row: AccountView) => boolean;
   canSwitchIde: (row: AccountView) => boolean;
   canSwitchIdea: (row: AccountView) => boolean;
   /** 每个账号每项自动任务的最终生效结果：卡片的「参与签到」开关读它 */
@@ -327,7 +323,6 @@ function GroupHeader({ group, props }: { group: AccountGroup; props: AccountList
   const dropBefore = props.groupDropAt?.key === group.key && props.groupDropAt.before;
   const dropAfter = props.groupDropAt?.key === group.key && !props.groupDropAt.before;
   const handlers: Record<GroupActionKey, (target: AccountGroup) => void> = {
-    renew: props.handlers.onGroupRenew,
     quota: props.handlers.onGroupQuota,
   };
   const hasEnabled = group.rows.some((row) => row.enabled);
@@ -432,16 +427,6 @@ function cardActions(row: AccountView, props: AccountListProps): CardAction[] {
       disabled: !!props.busyKey,
       busy: busyOf('switch-idea'),
       onClick: () => h.onSwitchIdea(row),
-    });
-  }
-  // 恢复历史会话只对当前登录的账号有意义
-  if (capable('restore') && props.canRestore(row) && isCurrent) {
-    actions.push({
-      key: 'restore',
-      label: '恢复历史会话',
-      icon: <ICONS.history size={15} />,
-      disabled: !!props.busyKey,
-      onClick: () => h.onRestore(row),
     });
   }
   // 重新授权补的是这一个账号的凭据：平台总闸控显隐，账号开关控这个号能不能点。

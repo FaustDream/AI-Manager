@@ -31,6 +31,8 @@ Unicode true
 !define INSTALL_DIR "$LOCALAPPDATA\Programs\AI Manager"
 !define SRC_DIR "..\..\src-tauri\target\release"
 !define DIST_DIR "..\..\dist"
+; 媒体下载引擎：exe 按同级 resources\ 定位，安装器必须把它一并落地。
+!define RESOURCES_DIR "..\..\src-tauri\resources"
 !define ICON_FILE "..\..\src-tauri\icons\icon.ico"
 !define OUT_FILE "..\..\release\AI-Manager-${PRODUCT_VERSION}-windows-x64-setup.exe"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\AIManager"
@@ -95,6 +97,9 @@ Section "AI Manager" SEC_MAIN
   ; 页面由 exe 同级 dist\ 托管：漏带 dist 会 404。用 * 覆盖无扩展名文件。
   SetOutPath "$INSTDIR\dist"
   File /r "${DIST_DIR}\*"
+  ; 媒体下载引擎随包：yt-dlp 的 Python zipapp 无扩展名，用 * 覆盖。
+  SetOutPath "$INSTDIR\resources"
+  File /r "${RESOURCES_DIR}\*"
   SetOutPath "$INSTDIR"
 
   ; 启动器、随包说明、快捷方式图标
@@ -154,8 +159,9 @@ Section "Uninstall"
   Delete "$INSTDIR\README.txt"
   Delete "$INSTDIR\icon.ico"
   Delete "$INSTDIR\uninstall.exe"
-  ; dist\ 是可重建的纯程序文件，可整体删
+  ; dist\ 与 resources\ 都是可重建的纯程序文件，可整体删
   RMDir /r "$INSTDIR\dist"
+  RMDir /r "$INSTDIR\resources"
 
   DeleteRegKey HKCU "${UNINST_KEY}"
   ; 浏览器形态之前留过自启项，值名 AIManager；现在自启由托盘启动器管理（AIManagerLauncher）。

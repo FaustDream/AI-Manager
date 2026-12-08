@@ -20,6 +20,8 @@ function line(ts: string): LogLine {
     outcome: null,
     attempts: null,
     batch: null,
+    trace_id: null,
+    labels: {},
     repeat: null,
     last_ts: null,
     // 物理行号只由查询结果填充：测试夹具里没有文件行号

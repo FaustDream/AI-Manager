@@ -3,8 +3,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { PaneCard, SourceTag, hubListDensity } from './parts';
 import { ManualSkillDialog } from './manual-import';
-import { SessionStoragePane } from './storage';
-import { SessionListPage } from '@/capabilities/sessions/list';
 import { confirmAction } from '@/components/ui/confirm';
 import { queryCmd, runCmd, useBusy } from '@/lib/cmd';
 import { useState } from 'react';
@@ -80,8 +78,8 @@ export default function HubPage() {
     staleTime: 60_000,
   });
 
-  // 技能 / MCP / 会话三个视图：会话已并入本页，不再占独立导航位
-  const [pane, setPane] = useState<'skills' | 'mcp' | 'sessions'>('skills');
+  // 技能 / MCP 两个视图；会话管理已彻底移除
+  const [pane, setPane] = useState<'skills' | 'mcp'>('skills');
   const [deployName, setDeployName] = useState<string | null>(null);
   const [selectedSkills, setSelectedSkills] = useState<Set<string>>(new Set());
   const [onlyStale, setOnlyStale] = useState(false);
@@ -287,11 +285,10 @@ export default function HubPage() {
           variant="solid"
           value={pane}
           className="self-start"
-          onValueChange={(v) => setPane(v as 'skills' | 'mcp' | 'sessions')}
+          onValueChange={(v) => setPane(v as 'skills' | 'mcp')}
           items={[
             { value: 'skills', label: `技能 ${snap.skills.length}` },
             { value: 'mcp', label: `MCP ${mcpLibrary.length}` },
-            { value: 'sessions', label: '会话' },
           ]}
         />
         {hub.isFetching && (
@@ -735,13 +732,6 @@ export default function HubPage() {
             )}
           </PaneCard>
         </>
-      )}
-
-      {pane === 'sessions' && (
-        <div className="flex flex-col gap-4">
-          <SessionListPage embedded />
-          <SessionStoragePane />
-        </div>
       )}
 
       <Dialog

@@ -1,7 +1,4 @@
-// 账号中心顶栏：添加账号 / 签到 / 刷新积分 / 刷新凭据 + 添加账号对话框。
-//
-// 三个批量动作各走各的后端命令，显示与禁用都由能力矩阵决定；
-// 本组件只渲染按钮，不在前端替平台判断「能不能做」。
+// 账号中心顶栏：全部签到 + 添加账号，以及添加/重新授权对话框。
 //
 // 「添加账号」四条路：
 //   1. 客户端登录（WorkBuddy 系）：启动客户端 → 登录 → 扫描入库；
@@ -13,14 +10,13 @@ import { queryCmd, runCmd } from '@/lib/cmd';
 import { listen } from '@/lib/events';
 import { Check, Copy, ExternalLink, Link } from 'lucide-react';
 import { Button, cn } from '@/components/ui/button';
-import { IconAdd, IconKey, IconMoney, ICONS } from '@/components/ui/icons';
+import { IconAdd } from '@/components/ui/icons';
 import { Dialog } from '@/components/ui/dialog';
 import { Input, Textarea } from '@/components/ui/form';
 import { Hint, Picker } from '@/components/ui';
 import { toast } from '@/components/ui/toast';
 import { errText } from '@/lib/ipc';
-import { featurePlatform, usePlatformFeatures } from '@/lib/features';
-import { resolveToolbarActions } from './action-state';
+import { featurePlatform } from '@/lib/features';
 import type {
   AccountView,
   AddOutcome,
@@ -73,51 +69,16 @@ const platformOf = (key: string) => PLATFORMS.find((p) => p.key === key) ?? PLAT
 
 export function AccountToolbar({
   busy,
-  platforms,
   onAdd,
   onCheckin,
-  onRefreshCredits,
-  onRefreshCredentials,
-  onRotation,
 }: {
   busy: string | null;
-  /** 当前列表涉及的能力平台键（WorkBuddy 国内 / 国际已拆开） */
-  platforms: readonly string[];
   onAdd: () => void;
   /** 只提交签到，不查余额 */
   onCheckin: () => void;
-  /** 只查余额与批次，不提交签到 */
-  onRefreshCredits: () => void;
-  /** 重扫客户端并写回最新凭据、到期时间与当前登录标记 */
-  onRefreshCredentials: () => void;
-  /** 逐个切号续期并重扫写回；确认弹窗由页面层负责 */
-  onRotation: () => void;
 }) {
-  // 三个动作各读各的格子：一个平台没有签到能力，不该连积分按钮也一起藏掉。
-  const features = usePlatformFeatures();
-  const actions = resolveToolbarActions(features.data, platforms);
-  const checkin = actions.checkin;
-  const credits = actions.credits;
-  const refresh = actions['refresh-credentials'];
-
-  // 置灰的动作按钮保留，但要点明为什么点不动：文案直接取能力矩阵给的 reason，
-  // 不在页面另造判断或第二份状态源；reason 为空就不占位。相同原因合并成一行，
-  // 说明占满一行落在按钮下方，窄屏随工具栏换行，不挤出横向滚动。
-  const disabledNotes = new Map<string, string[]>();
-  for (const [label, action] of [
-    ['签到', checkin],
-    ['刷新积分', credits],
-    ['刷新凭据', refresh],
-  ] as const) {
-    if (action.state !== 'disabled' || !action.reason) continue;
-    disabledNotes.set(action.reason, [...(disabledNotes.get(action.reason) ?? []), label]);
-  }
-
   return (
-    /* 图标 + 一个词：纯图标在几个刷新类动作之间分不出来，纯文字又太长。 */
     <div className="flex flex-wrap items-center gap-1.5">
-      {/* 主按钮给「添加账号」：这是页面唯一的正经工作流。
-          账号同步已改为启动时后台自动扫描，这里不再放手动「扫描客户端」按钮。 */}
       <Button
         variant="primary"
         className="account-toolbar-action"
@@ -127,58 +88,15 @@ export function AccountToolbar({
         <IconAdd size={16} />
         添加账号
       </Button>
-      {checkin.state !== 'hidden' && (
-        <Button
-          className="account-toolbar-action"
-          onClick={onCheckin}
-          loading={busy === 'checkin'}
-          disabled={!!busy || checkin.state === 'disabled'}
-        >
-          <Check size={16} />
-          签到
-        </Button>
-      )}
-      {credits.state !== 'hidden' && (
-        <Button
-          className="account-toolbar-action"
-          onClick={onRefreshCredits}
-          loading={busy === 'credits'}
-          disabled={!!busy || credits.state === 'disabled'}
-        >
-          <IconMoney size={16} />
-          刷新积分
-        </Button>
-      )}
-      {refresh.state !== 'hidden' && (
-        <Button
-          className="account-toolbar-action"
-          onClick={onRefreshCredentials}
-          loading={busy === 'refresh-credentials'}
-          disabled={!!busy || refresh.state === 'disabled'}
-        >
-          <IconKey size={16} />
-          刷新凭据
-        </Button>
-      )}
-      {/* 轮换会关客户端并改写登录态，确认放在页面层；这里只留一个带读屏名的图标入口 */}
       <Button
         className="account-toolbar-action"
-        aria-label="批量轮换凭据"
-        title="批量轮换凭据"
-        onClick={onRotation}
-        loading={busy === 'rotation'}
+        onClick={onCheckin}
+        loading={busy === 'checkin'}
         disabled={!!busy}
       >
-        <ICONS.switch size={16} />
+        <Check size={16} />
+        全部签到
       </Button>
-      {/* 置灰原因：可见文案，不用气泡。basis-full 让它单独落在按钮下方一行。 */}
-      {disabledNotes.size > 0 && (
-        <p className="min-w-0 basis-full text-xs leading-5 text-muted">
-          {[...disabledNotes]
-            .map(([reason, labels]) => `${labels.join('、')}：${reason}`)
-            .join('；')}
-        </p>
-      )}
     </div>
   );
 }

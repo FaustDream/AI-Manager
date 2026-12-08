@@ -17,6 +17,7 @@ pub mod config;
 pub mod config_history;
 pub mod db;
 pub mod dida;
+pub mod downloader;
 pub mod error;
 pub mod events;
 pub mod features;

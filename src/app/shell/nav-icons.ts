@@ -3,6 +3,7 @@
 import {
   Blocks,
   Clapperboard,
+  Download,
   ListTodo,
   MessagesSquare,
   ScrollText,
@@ -22,6 +23,7 @@ const MAP: Record<string, LucideIcon> = {
   hub: Blocks,
   dida: ListTodo,
   catalog: Clapperboard,
+  downloader: Download,
   orders: ShoppingBag,
   logs: ScrollText,
   settings: Settings,

@@ -165,9 +165,9 @@ export function ScheduleCard() {
       {travelAccounts.length > 0 && (
         <div className="mb-3 rounded-sm border border-line bg-bg px-3 py-2">
           <div className="flex flex-wrap items-baseline gap-2">
-            <span className="text-sm font-medium">猫猫旅行参与账号</span>
+            <span className="text-sm font-medium">猫猫旅行领取参与账号</span>
             <span className="text-xs text-muted">
-              开关只决定哪些账号参与；派出与领取由下面「猫猫旅行」这条任务统一执行
+              开关只决定哪些账号参与；派出与领取由下面「猫猫旅行领取」这条任务统一执行
             </span>
           </div>
           {travelAccounts.map((row) => {

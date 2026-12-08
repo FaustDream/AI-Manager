@@ -4,9 +4,10 @@ rem the UI in your default browser. The minimized console window is the
 rem backend's log console -- close it (or Ctrl+C inside) to stop the backend,
 rem or use the power button in the page's top bar.
 rem
-rem Zero packaging: the backend is the cargo debug build. In the repo layout it
-rem is rebuilt on every start (incremental) so a stale exe cannot serve a newer UI.
-rem Packaged layout uses the sibling exe and needs no Rust toolchain.
+rem Zero packaging: the backend is the cargo debug build. In the repo layout both
+rem frontend and backend are rebuilt on every start (incremental), so a git pull
+rem cannot leave a stale dist/exe serving older code. Packaged layout uses the
+rem sibling exe and the shipped dist and needs no toolchain.
 rem
 rem ASCII only: cmd.exe reads batch files in the OEM codepage.
 
@@ -21,17 +22,27 @@ set "DIST=%ROOT%dist"
 set "URL=http://127.0.0.1:5274/"
 set "CARGO=%USERPROFILE%\.cargo\bin\cargo.exe"
 
-rem --- frontend assets: the backend serves dist/ ; build once if missing ---
-if not exist "%DIST%\index.html" (
-    echo [start] dist\index.html not found - building frontend...
+rem --- frontend assets: the backend serves dist/ ---
+rem Repo layout: rebuild every start so a git pull can never leave a stale UI.
+rem The guard is package.json, not dist/: dist/ survives a pull and was the trap.
+rem Packaged layout: dist/ ships with the app; only verify it is present.
+if exist "%ROOT%package.json" (
+    echo [start] rebuilding frontend to match current sources...
     pushd "%ROOT%"
     call npm run build
-    popd
-    if not exist "%DIST%\index.html" (
+    if errorlevel 1 (
+        popd
         echo [start] frontend build failed. Run "npm install" then "npm run build" manually.
         pause
         exit /b 1
     )
+    popd
+)
+if not exist "%DIST%\index.html" (
+    echo [start] dist\index.html not found and no repo sources to build it.
+    echo [start] Keep ai-manager.exe, dist\ and start.cmd in the same folder.
+    pause
+    exit /b 1
 )
 
 rem --- stop any previous backend first: one scheduler owns the data dir ---

@@ -14,16 +14,25 @@ import { KIND_ORDER, MEDIA_STATUSES, formatDay, isISODate, kindLabel, mondayISO,
 import { CatalogSources } from './sources';
 import { Segmented } from './segmented';
 
-const SCOPES = [
-  { id: 'domestic', label: '国内' },
-  { id: 'foreign', label: '国外' },
-] as const;
-type Scope = (typeof SCOPES)[number]['id'];
 const TABS = [
-  { id: 'library', label: '媒体库' }, { id: 'follow', label: '我的追剧' }, { id: 'daily', label: '每日发行' },
-  { id: 'weekly', label: '每周发行' }, { id: 'overview', label: '概览' }, { id: 'ingestion', label: '采集管理' },
+  { id: 'follow', label: '我的追剧' }, { id: 'daily', label: '每日发行' }, { id: 'weekly', label: '每周发行' },
+  { id: 'overview', label: '概览' }, { id: 'ingestion', label: '采集管理' },
 ] as const;
 type Tab = (typeof TABS)[number]['id'];
+const FOLLOW_VIEWS = [
+  { id: 'mine', label: '我的追剧' },
+  { id: 'all', label: '全部作品' },
+] as const;
+type FollowView = (typeof FOLLOW_VIEWS)[number]['id'];
+const GROUPINGS = [
+  { id: 'none', label: '不分组' },
+  { id: 'platform', label: '按平台' },
+] as const;
+type Grouping = (typeof GROUPINGS)[number]['id'];
+// 只做展示层映射，未知平台直接显示 id——不为文案去改已入库字段或类型。
+const PLATFORM_LABELS: Record<string, string> = {
+  bilibili: '哔哩哔哩', iqiyi: '爱奇艺', tencent: '腾讯视频', youku: '优酷', mgtv: '芒果TV',
+};
 const EMPTY_FILTERS = { kind: '', region: '', genre: '', platform: '', status: '', year: '', rating: '' };
 type Filters = typeof EMPTY_FILTERS;
 const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'];
@@ -70,8 +79,9 @@ function SelectedTags({ items, onRemove, removeLabel }: { items: string[]; onRem
 
 export function CatalogPage() {
   const qc = useQueryClient();
-  const [scope, setScope] = useState<Scope>('domestic');
-  const [tab, setTab] = useState<Tab>('library');
+  const [tab, setTab] = useState<Tab>('follow');
+  const [followView, setFollowView] = useState<FollowView>('mine');
+  const [groupBy, setGroupBy] = useState<Grouping>('none');
   const [search, setSearch] = useState('');
   const [filters, setFilters] = useState<Filters>(EMPTY_FILTERS);
   const [genres, setGenres] = useState<string[]>([]);
@@ -88,8 +98,12 @@ export function CatalogPage() {
   const [pageSize, setPageSize] = useState(24);
   const [layout, setLayout] = useState<'grid' | 'table'>('grid');
   const [mediaKey, setMediaKey] = useState<string | null>(null);
-  const isList = ['library', 'daily', 'weekly'].includes(tab);
-  const isScoped = isList || tab === 'overview';
+  // 原「媒体库」落到「我的追剧 / 全部作品」子模式：列表查询与筛选都只在该子模式启用。
+  const isAllMedia = tab === 'follow' && followView === 'all';
+  const isList = isAllMedia || tab === 'daily' || tab === 'weekly';
+  // 分组只在「全部作品」下提供，其余页签保持原列表浏览。
+  const canGroup = isAllMedia;
+  const isGrouped = canGroup && groupBy === 'platform';
   const isSchedule = tab === 'daily' || tab === 'weekly';
   const range = weekRange(date);
   const dateValid = isISODate(date);
@@ -98,7 +112,8 @@ export function CatalogPage() {
     genre: filters.genre || null, platform: filters.platform || null, status: filters.status || null,
     year: filters.year ? Number(filters.year) : null, min_rating: filters.rating ? Number(filters.rating) : null,
     regions: [],
-    scope,
+    // 国外采集已停：查询口径固定为国内，命令签名不变。
+    scope: 'domestic',
     genres,
     genre_mode: genres.length ? genreMode : null,
     cast,
@@ -109,26 +124,26 @@ export function CatalogPage() {
     end: tab === 'daily' ? shiftISO(date, 1) : tab === 'weekly' ? range.end : null,
     weekday: tab === 'weekly' ? weekday : null, sort, page, page_size: pageSize,
   }), [search, filters, tab, date, range.start, range.end, weekday, sort, page, pageSize,
-      scope, genres, genreMode, cast, castMode, yearFrom, yearTo]);
+      genres, genreMode, cast, castMode, yearFrom, yearTo]);
   // 分面计数跟着筛选走，但翻页/排序不该触发重算；日期无效时先不算，等用户改对。
   const facetQuery = useMemo<CatalogQuery>(() => ({
     search: query.search, kind: query.kind, region: query.region,
     genre: query.genre, platform: query.platform, status: query.status,
     year: query.year, min_rating: query.min_rating,
     regions: [],
-    scope: query.scope, genres: query.genres, genre_mode: query.genre_mode,
+    scope: 'domestic', genres: query.genres, genre_mode: query.genre_mode,
     cast: query.cast, cast_mode: query.cast_mode,
     year_from: query.year_from, year_to: query.year_to,
     start: dateValid ? query.start : null, end: dateValid ? query.end : null,
     weekday: query.weekday, sort: null, page: null, page_size: null,
   }), [query, dateValid]);
   const facetsQ = useQuery({ queryKey: ['catalog', 'facets', facetQuery], queryFn: () => queryCmd('catalog_facets', { query: facetQuery }) });
-  const libraryQ = useQuery({ queryKey: ['catalog', 'library', query], queryFn: () => queryCmd('catalog_library', { query }), enabled: tab === 'library' });
+  const libraryQ = useQuery({ queryKey: ['catalog', 'library', query], queryFn: () => queryCmd('catalog_library', { query }), enabled: isAllMedia });
   const releasesQ = useQuery({ queryKey: ['catalog', 'releases', query], queryFn: () => queryCmd('catalog_releases', { query }), enabled: isSchedule && dateValid });
-  const overviewQ = useQuery({ queryKey: ['catalog', 'overview', scope], queryFn: () => queryCmd('catalog_overview', { scope }), enabled: tab === 'overview' });
+  const overviewQ = useQuery({ queryKey: ['catalog', 'overview'], queryFn: () => queryCmd('catalog_overview', { scope: 'domestic' }), enabled: tab === 'overview' });
   const columns = useMemo(catalogColumns, []);
   const scheduleColumns = useMemo(releaseColumns, []);
-  const activeQ = tab === 'library' ? libraryQ : releasesQ;
+  const activeQ = isAllMedia ? libraryQ : releasesQ;
 
   // SSE 只负责使本地查询失效；页面不发起首次采集，也不另建轮询调度。
   // 热刷新（catalog:updated）会把「最近更新」排到最前，列表自动跟着刷新。
@@ -143,7 +158,6 @@ export function CatalogPage() {
 
   const changeFilter = (key: keyof Filters, value: string) => { setFilters((old) => ({ ...old, [key]: value })); setPage(1); };
   const changeDate = (value: string) => { setDate(tab === 'weekly' && isISODate(value) ? mondayISO(value) : value); setPage(1); };
-  const changeScope = (next: Scope) => { setScope(next); setPage(1); };
   const addCast = () => {
     const name = castDraft.trim();
     if (!name || cast.includes(name)) return;
@@ -155,7 +169,20 @@ export function CatalogPage() {
     setTab(next); setPage(1); setWeekday(null);
     if (next === 'weekly' && dateValid) setDate(mondayISO(date));
     if (next === 'daily' || next === 'weekly') setSort('time');
-    else if (next === 'library' && sort === 'time') setSort('updated');
+    // 发行页按时间排；回到作品浏览要还原，否则排序值不在浏览页的选项里。
+    else if (next === 'follow' && sort === 'time') setSort('updated');
+  };
+  const changeFollowView = (next: FollowView) => {
+    setFollowView(next); setPage(1);
+    if (next === 'all' && sort === 'time') setSort('updated');
+  };
+  const searchChanged = (value: string) => {
+    setSearch(value); setPage(1);
+    // 「我的追剧」本地过滤即可；从概览/采集页搜索则落到「全部作品」的服务端查询。
+    if (!isList && tab !== 'follow') {
+      changeTab('follow');
+      setFollowView('all');
+    }
   };
   const resetFilters = () => {
     setSearch(''); setFilters(EMPTY_FILTERS); setGenres([]); setCast([]);
@@ -169,20 +196,20 @@ export function CatalogPage() {
   return <div className="flex flex-col gap-4">
     <Card className="overflow-hidden p-0">
       <div className="flex flex-wrap items-center gap-3 border-b border-line px-4 py-3">
-        {isScoped && <Segmented
-          label="资料库范围"
-          value={scope}
-          onChange={changeScope}
-          options={SCOPES.map((item) => ({ value: item.id, label: item.label }))}
-        />}
         <div className="min-w-0 flex-1 overflow-x-auto">
           <Segmented
-            label="媒体库视图"
+            label="资料库视图"
             value={tab}
             onChange={changeTab}
             options={TABS.map((item) => ({ value: item.id, label: item.label }))}
           />
         </div>
+        {tab === 'follow' && <Segmented
+          label="追剧视图"
+          value={followView}
+          onChange={changeFollowView}
+          options={FOLLOW_VIEWS.map((item) => ({ value: item.id, label: item.label }))}
+        />}
         <div className="flex min-w-[220px] flex-1 items-center gap-2">
           <Input
             id="catalog-search"
@@ -191,10 +218,10 @@ export function CatalogPage() {
             placeholder="搜索作品名称、原名、别名"
             value={search}
             className="w-full"
-            onChange={(event) => { setSearch(event.target.value); setPage(1); if (!isList) changeTab('library'); }}
+            onChange={(event) => searchChanged(event.target.value)}
           />
         </div>
-        {isList && <div
+        {isList && !isGrouped && <div
           role="group"
           aria-label="展示方式"
           className="inline-flex items-center gap-1 rounded-full bg-bg/60 p-1"
@@ -222,6 +249,12 @@ export function CatalogPage() {
             <List size={16} aria-hidden />
           </Button>
         </div>}
+        {canGroup && <Segmented
+          label="分组方式"
+          value={groupBy}
+          onChange={setGroupBy}
+          options={GROUPINGS.map((item) => ({ value: item.id, label: item.label }))}
+        />}
       </div>
 
       {isList && <div className="px-4 py-3">
@@ -346,7 +379,7 @@ export function CatalogPage() {
     {isList && facetsQ.isError && <Notice tone="warn">筛选项读取失败：{errMsg(facetsQ.error)} <Button type="button" size="sm" variant="ghost" onClick={() => void facetsQ.refetch()}>重试筛选项</Button></Notice>}
     {isList && (isSchedule && !dateValid ? <Notice tone="warn">请选择有效日期后查询发行日历。</Notice> : activeQ.isError ? <StateBlock kind="error" title="资料读取失败" detail={errMsg(activeQ.error)} onRetry={() => void activeQ.refetch()} /> : activeQ.isLoading ? <SkeletonBlock rows={8} /> : (
       <>
-        {!activeQ.data?.items.length ? <StateBlock kind="empty" title={isSchedule ? '未采集到已确认更新，不代表当天无作品' : '没有符合条件的作品'} detail={isSchedule ? '日历仅显示来源已确认的发行记录；覆盖范围见采集管理。可切换日期、清空筛选或检查采集结果。' : '媒体库仅包含已采集元数据；可清空筛选或在采集管理检查来源覆盖。'} action={<Button type="button" size="sm" variant="soft" onClick={hasFilters ? resetFilters : () => changeTab('ingestion')}>{hasFilters ? '清空筛选' : '查看采集来源'}</Button>} /> : tab === 'library' ? layout === 'grid' ? (
+        {!activeQ.data?.items.length ? <StateBlock kind="empty" title={isSchedule ? '未采集到已确认更新，不代表当天无作品' : '没有符合条件的作品'} detail={isSchedule ? '日历仅显示来源已确认的发行记录；覆盖范围见采集管理。可切换日期、清空筛选或检查采集结果。' : '全部作品仅包含已采集元数据；可清空筛选或在采集管理检查来源覆盖。'} action={<Button type="button" size="sm" variant="soft" onClick={hasFilters ? resetFilters : () => changeTab('ingestion')}>{hasFilters ? '清空筛选' : '查看采集来源'}</Button>} /> : isAllMedia ? isGrouped ? <PlatformGroups items={libraryQ.data?.items ?? []} onOpen={setMediaKey} onlyPlatform={filters.platform} /> : layout === 'grid' ? (
           <div className={CARD_GRID}>{libraryQ.data?.items.map((media) => <MediaCard key={media.key} media={media} onOpen={setMediaKey} />)}</div>
         ) : <div className="overflow-x-auto rounded-lg border border-line bg-card"><DataTable columns={columns} rows={libraryQ.data?.items ?? []} rowKey={(row) => row.key} onRowClick={(row) => setMediaKey(row.key)} dense /></div> : layout === 'grid' ? (
           <div className={CARD_GRID}>{releasesQ.data?.items.map((row) => <MediaCard key={row.release.key} media={row.media} release={row.release} onOpen={setMediaKey} />)}</div>
@@ -354,10 +387,38 @@ export function CatalogPage() {
         {activeQ.data && <Pagination total={activeQ.data.total} page={activeQ.data.page} pageSize={activeQ.data.page_size} loading={activeQ.isFetching} onPage={setPage} onPageSize={(size) => { setPageSize(size); setPage(1); }} />}
       </>
     ))}
-    {tab === 'follow' && <CatalogFollowView onOpen={setMediaKey} />}
+    {tab === 'follow' && followView === 'mine' && <CatalogFollowView onOpen={setMediaKey} search={search} />}
     {tab === 'overview' && (overviewQ.isError ? <StateBlock kind="error" title="概览读取失败" detail={errMsg(overviewQ.error)} onRetry={() => void overviewQ.refetch()} /> : overviewQ.isLoading ? <SkeletonBlock rows={8} /> : overviewQ.data && <Overview data={overviewQ.data} onOpen={setMediaKey} />)}
     {tab === 'ingestion' && <CatalogSources />}
     <CatalogDetailDrawer mediaKey={mediaKey} onClose={() => setMediaKey(null)} />
+  </div>;
+}
+
+function PlatformGroups({ items, onOpen, onlyPlatform }: {
+  items: CatalogMedia[]; onOpen: (key: string) => void; onlyPlatform: string;
+}) {
+  const groups = useMemo(() => {
+    const map = new Map<string, CatalogMedia[]>();
+    for (const media of items) {
+      // 平台筛选生效时只归入被选中的那一组：否则筛了平台仍会冒出该作品的其他平台分组。
+      const keys = onlyPlatform
+        ? (media.platforms.includes(onlyPlatform) ? [onlyPlatform] : [])
+        : media.platforms;
+      for (const key of keys) {
+        const bucket = map.get(key);
+        if (bucket) bucket.push(media);
+        else map.set(key, [media]);
+      }
+    }
+    return Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  }, [items, onlyPlatform]);
+
+  if (!groups.length) return <StateBlock kind="empty" title="没有可分组的平台" detail="当前结果没有已入库的平台字段；可清空平台筛选或切回不分组。" />;
+  return <div className="flex flex-col gap-4">
+    <p className="px-1 text-xs text-muted">多平台作品会同时出现在对应平台分组中；分组只作用于当前页的筛选结果。</p>
+    {groups.map(([platform, medias]) => <Section key={platform} title={`${PLATFORM_LABELS[platform] ?? platform} · ${medias.length} 部`} bodyClassName="p-4">
+      <div className={CARD_GRID}>{medias.map((media) => <MediaCard key={media.key} media={media} onOpen={onOpen} />)}</div>
+    </Section>)}
   </div>;
 }
 

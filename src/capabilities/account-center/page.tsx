@@ -1,33 +1,25 @@
-// 账号中心：账号列表 + 并入的「用量」「账号配置」「技能与 MCP」三个子标签，一级导航只留这一个入口。
+// 账号中心：按平台分组的账号卡片。
 //
-// 这一层只做两件事：
-//   1. 备齐四个标签的挂载位，数据口径与查询键保持原样；
-//   2. 按当前主题从 skins 注册表取骨架，页面不写死区块顺序。
-//
-// 并入的页面各自成 chunk：它们的 manifest 标了 hidden，不再占导航位，
-// 但页面组件原样复用——首次切到才加载（不拖慢账号列表首屏），之后保持挂载只隐藏。
+// 本页只做账号核心动作：签到、切换账号、积分/用量、领取、IDE/插件切换。
+// 用量作为卡内辅助信息保留；账号配置与技能/MCP 已拆成独立一级入口，不再在这里开子标签。
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { confirmAction } from '@/components/ui/confirm';
 import { usePlatformCapabilities } from '@/lib/capabilities';
 import { queryCmd, runCmd, useBusy } from '@/lib/cmd';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { errKind, errText } from '@/lib/ipc';
-import { listen } from '@/lib/events';
 import { StateBlock } from '@/components/ui/form';
-import { Tabs } from '@/components/ui/tabs';
 import { toast } from '@/components/ui/toast';
-import { fmtMs } from '@/lib/format';
 import {
-  FEATURE_RESTORE,
   FEATURE_SWITCH,
   FEATURE_SWITCH_IDE,
   FEATURE_SWITCH_IDEA,
   featurePlatform,
   usePlatformFeatures,
 } from '@/lib/features';
-import type { AccountView, EffectiveTask, FeatureGates, RotationReport } from '@/lib/types';
+import type { AccountView, EffectiveTask, FeatureGates } from '@/lib/types';
 import { AccountDetailDialog } from './detail';
-import { RestoreDialog, SwitchDialog } from './actions';
+import { SwitchDialog } from './actions';
 import { AccountList, type AccountListProps } from './list';
 import { AddAccountDialog, AccountToolbar, ReauthDialog } from './toolbar';
 import { moveBy, useRowDrag } from './use-row-drag';
@@ -35,32 +27,6 @@ import { moveGroupBy, useGroupDrag } from './use-group-drag';
 import { groupAccounts, type AccountGroup } from './platform-presentation';
 import { getAccountLayout } from '@/app/skins/registry';
 import { useThemeChoice } from '@/lib/theme';
-import { usePersistedChoice } from '@/lib/ui-state';
-
-type CenterTab = 'accounts' | 'usage' | 'config' | 'hub';
-const CENTER_TABS: readonly CenterTab[] = ['accounts', 'usage', 'config', 'hub'];
-
-const UsagePage = lazy(() => import('./usage'));
-const AccountConfigPage = lazy(() => import('@/capabilities/account-config/page'));
-const HubPage = lazy(() => import('@/capabilities/hub/page'));
-
-/** chunk 首次加载只给一条细提示，不拿 8 行骨架占住整个切换过程。 */
-function TabChunkLoading() {
-  return (
-    <div className="flex items-center gap-2 px-1 py-2 text-xs text-muted" role="status">
-      <span className="skeleton-in h-1 w-10 animate-pulse rounded-full bg-line-strong" aria-hidden />
-      正在加载页面…
-    </div>
-  );
-}
-
-/** 轮换结果只给一句汇总：逐号的明细留在日志里，提示不铺列表。 */
-function rotationSummary(r: RotationReport): string {
-  return (
-    `轮换完成：共 ${r.total} · 切换 ${r.switched} · 失败 ${r.failed} · 跳过 ${r.skipped}` +
-    `${r.restored ? ' · 已切回原账号' : ''} · ${fmtMs(r.ms)}`
-  );
-}
 
 export default function AccountCenterPage() {
   const qc = useQueryClient();
@@ -81,7 +47,6 @@ export default function AccountCenterPage() {
   const [selected, setSelected] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [switchTarget, setSwitchTarget] = useState<AccountView | null>(null);
-  const [restoreTarget, setRestoreTarget] = useState<AccountView | null>(null);
   // 重新授权的逐号流程：只接受单个账号，没有批量入口，只能成功一个推进一个；
   // 重扫客户端与刷新全部额度另走真正的批量命令。
   const [groupFlow, setGroupFlow] = useState<{ rows: AccountView[] } | null>(null);
@@ -130,68 +95,25 @@ export default function AccountCenterPage() {
     return out;
   }, [rows]);
 
-  // 当前子标签记成本机偏好：上次停在「账号配置」，下次进来还停在那儿。
-  const [tab, setTab] = usePersistedChoice<CenterTab>('account.center.tab', 'accounts', CENTER_TABS);
-
-  // 四个标签只挂载一次：切走时隐藏而不是卸载，切回来不重新发查询、也不重下 chunk。
-  // 渲染期就把当前标签记为已访问，避免切换后先空一帧再补挂载。
-  const [visited, setVisited] = useState<Partial<Record<CenterTab, boolean>>>(() => ({
-    accounts: true,
-    usage: tab === 'usage',
-    config: tab === 'config',
-    hub: tab === 'hub',
-  }));
-  if (tab !== 'accounts' && !visited[tab]) {
-    setVisited((prev) => ({ ...prev, [tab]: true }));
-  }
-
-  // 空闲时预热另外两个标签的查询；悬停/聚焦页签也能补一次。
-  // 每个键只预热一次：既不让切换等请求，也不在每次悬停时高频打后端。
-  const prefetched = useRef<Set<string>>(new Set());
-  const prefetchTabs = useCallback(() => {
-    const jobs: Array<[string, () => Promise<unknown>]> = [
-      ['hub', () => queryCmd('hub_snapshot')],
-      ['config', () => queryCmd('config_get')],
-      ['account-task-board', () => queryCmd('account_task_board')],
-      ['account-task-effective', () => queryCmd('account_task_effective')],
-      ['platform-features', () => queryCmd('platform_features')],
-      ['account-feature-gates', () => queryCmd('account_feature_gates')],
-    ];
-    for (const [key, queryFn] of jobs) {
-      if (prefetched.current.has(key)) continue;
-      prefetched.current.add(key);
-      void qc.prefetchQuery({ queryKey: [key], queryFn, staleTime: 60_000 });
-    }
-  }, [qc]);
-  useEffect(() => {
-    const timer = window.setTimeout(prefetchTabs, 400);
-    return () => window.clearTimeout(timer);
-  }, [prefetchTabs]);
-
   // 从别处跳过来时带着要看的 iid：挂载后直接选中那一行。
-  // 用 sessionStorage 而不是 URL 参数：壳层没有地址栏，页面间传值只活这一次。
-  // 详情弹窗挂在账号标签下：停在别的标签时先切回来，否则选中了也看不见。
   useEffect(() => {
     const iid = sessionStorage.getItem('aim.focusAccount');
     if (!iid) return;
     sessionStorage.removeItem('aim.focusAccount');
-    setTab('accounts');
     setSelected(iid);
-  }, [setTab]);
+  }, []);
 
-  // 账号配置页的「添加账号」跳到这里后直接拉开添加弹窗，少点一次。
+  // 从配置入口跳来时直接拉开添加弹窗。
   useEffect(() => {
     if (sessionStorage.getItem('aim.accountAdd') !== '1') return;
     sessionStorage.removeItem('aim.accountAdd');
-    setTab('accounts');
     setAddOpen(true);
-  }, [setTab]);
+  }, []);
 
   // 首屏补刷一轮余额（只刷积分，不签到）：每次进账号列表只打一轮平台接口。
-  // 并入的另外两个标签不触发——落在它们上面时账号列表还没出场，没有「首屏」可补。
   const creditsLooked = useRef(false);
   useEffect(() => {
-    if (creditsLooked.current || tab !== 'accounts' || rows.length === 0) return;
+    if (creditsLooked.current || rows.length === 0) return;
     const iids = rows.filter((r) => r.has_secret && r.enabled).map((r) => r.iid);
     if (iids.length === 0) {
       creditsLooked.current = true;
@@ -201,11 +123,16 @@ export default function AccountCenterPage() {
     void runCmd('checkin_credits', { iids, trigger: 'user' }, { onError: () => {} }).then(
       (out) => {
         if (out === undefined) return;
+        const errors: Record<string, string> = {};
+        for (const [iid, snapshot] of out) {
+          if (snapshot.error) errors[iid] = snapshot.error;
+        }
+        setQueryErrors(errors);
         void qc.invalidateQueries({ queryKey: ['accounts'] });
         void qc.invalidateQueries({ queryKey: ['detail'] });
       },
     );
-  }, [rows, qc, tab]);
+  }, [rows, qc]);
 
   // 慢操作的按钮加载态：签到 · 积分 / 切换 / 恢复要等几秒，不给 busy 态看起来就像没点上
   const { busy, run: runBusy } = useBusy();
@@ -219,22 +146,6 @@ export default function AccountCenterPage() {
     const timer = window.setTimeout(() => setSwitchedIid(null), 900);
     return () => window.clearTimeout(timer);
   }, [switchedIid]);
-
-  // 轮换完成后端推 rotation:progress：这里只刷新提示与列表，权威结果仍是按钮的 await 返回
-  useEffect(() => {
-    let alive = true;
-    const un = listen<RotationReport>('rotation:progress', (e) => {
-      if (!alive) return;
-      toast(rotationSummary(e.payload));
-      void qc.invalidateQueries({ queryKey: ['accounts'] });
-      void qc.invalidateQueries({ queryKey: ['current'] });
-      void qc.invalidateQueries({ queryKey: ['switchable'] });
-    });
-    return () => {
-      alive = false;
-      void un.then((fn) => fn()).catch(() => {});
-    };
-  }, [qc]);
 
   // ---- 拖动排序：指针逻辑在 use-row-drag，这里只负责持久化 ----
   // 分组与账号共用同一条 account_reorder：前者移动整块，后者移动单个账号。
@@ -297,120 +208,6 @@ export default function AccountCenterPage() {
       );
     });
 
-  // 「刷新积分」：只查余额与批次，不提交签到。ima 这类平台的签到结论随这一发返回。
-  const runRefreshCredits = () =>
-    runBusy('credits', async () => {
-      const iids = rows.filter((r) => r.has_secret && r.enabled).map((r) => r.iid);
-      if (iids.length === 0) {
-        toast('没有可刷新的账号（先添加账号）');
-        return;
-      }
-      const report = await runCmd('checkin_credits', { iids, trigger: 'user' });
-      if (report === undefined) return;
-      // 只有后端标了 error 才算失败：成功但没拿到数值不能标红。
-      const errors: Record<string, string> = {};
-      for (const [iid, snapshot] of report) {
-        if (snapshot.error) errors[iid] = snapshot.error;
-      }
-      setQueryErrors(errors);
-      // 等列表与详情真正重取完再报「完成」：否则 toast 说刷新完了，屏幕还是旧值
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: ['accounts'] }),
-        qc.invalidateQueries({ queryKey: ['detail'] }),
-      ]);
-      const failed = Object.keys(errors).length;
-      toast(
-        `刷新积分完成：${report.length} 个账号${failed > 0 ? ` · 失败 ${failed}` : ''}${
-          failed > 0 ? '\n失败原因见列表红字与「日志 → 执行动作」' : ''
-        }`,
-      );
-    });
-
-  // 刷新凭据：重扫客户端，把每个账号的最新凭据、到期时间写回本地库，
-  // 并同步登录态。余额不在这一步查（那是「刷新积分」按钮）。
-  // 顶部全量入口与平台行分组入口共用这条链路。
-  const refreshCredentials = (iids: string[], busyKey: string) =>
-    runBusy(busyKey, async () => {
-      if (iids.length === 0) {
-        toast('没有可刷新的账号');
-        return;
-      }
-      const report = await runCmd('account_refresh_credentials', { iids });
-      if (report === undefined) return;
-      const parts = [
-        report.refreshed > 0 ? `更新 ${report.refreshed}` : '',
-        report.up_to_date > 0 ? `已是最新 ${report.up_to_date}` : '',
-        report.need_reauth > 0 ? `需重新授权 ${report.need_reauth}` : '',
-        report.unsupported > 0 ? `不支持 ${report.unsupported}` : '',
-        report.failed > 0 ? `失败 ${report.failed}` : '',
-      ].filter(Boolean);
-      const head = `刷新凭据完成：${report.total} 个账号 · ${parts.join(' · ') || '无需处理'} · ${fmtMs(report.ms)}`;
-      toast(
-        report.errors.length === 0
-          ? head
-          : `${head}\n${report.errors.slice(0, 2).join('\n')}${
-              report.errors.length > 2 ? `\n…另 ${report.errors.length - 2} 条见日志` : ''
-            }`,
-      );
-      // 重扫也会更新登录态与可切换范围：一起重取，别等下一次进页面
-      await Promise.all([
-        qc.invalidateQueries({ queryKey: ['accounts'] }),
-        qc.invalidateQueries({ queryKey: ['detail'] }),
-        qc.invalidateQueries({ queryKey: ['current'] }),
-        qc.invalidateQueries({ queryKey: ['switchable'] }),
-        qc.invalidateQueries({ queryKey: ['codebuddy-targets'] }),
-      ]);
-    });
-
-  const batchRefreshCredentials = () =>
-    refreshCredentials(
-      rows.map((r) => r.iid),
-      'refresh-credentials',
-    );
-
-  // 批量轮换是全局动作：逐个切号 → 等续期 → 重扫写回，会关客户端并改写登录态。
-  // 它不复用 groupFlow（那是单账号弹窗队列），确认统一走 confirmAction。
-  const runRotation = () => {
-    void (async () => {
-      const ok = await confirmAction({
-        title: '批量轮换凭据',
-        message:
-          '会对每个可切换账号依次切换 → 等待续期 → 重扫写回凭据。\n' +
-          '过程中会依次关闭并重开客户端、改写登录态；不支持切换的账号会跳过；结束后尝试切回原来的账号。\n' +
-          '请先保存客户端里未提交的工作，再开始。',
-        danger: true,
-        okText: '开始轮换',
-      });
-      if (!ok) return;
-      await runBusy('rotation', async () => {
-        const preview = await runCmd('account_rotation_preview');
-        if (preview === undefined) return;
-        const iids = preview.switchable.map(([iid]) => iid);
-        if (iids.length === 0) {
-          toast(`没有可切换的账号，已跳过${preview.reason ? `：${preview.reason}` : ''}`);
-          return;
-        }
-        const report = await runCmd('account_rotation_run', { iids, restore: true });
-        if (report === undefined) return;
-        toast(rotationSummary(report));
-        // 切号会改写登录态与可切换范围，列表与详情一起重取，不等下次进页面
-        await Promise.all([
-          qc.invalidateQueries({ queryKey: ['accounts'] }),
-          qc.invalidateQueries({ queryKey: ['current'] }),
-          qc.invalidateQueries({ queryKey: ['switchable'] }),
-          qc.invalidateQueries({ queryKey: ['detail'] }),
-        ]);
-      });
-    })();
-  };
-
-  // 平台行的重扫：只对这一组启用的账号执行，停用的号不跟着重扫。
-  const groupRefreshCredentials = (group: AccountGroup) =>
-    refreshCredentials(
-      group.rows.filter((r) => r.enabled).map((r) => r.iid),
-      `group-renew:${group.key}`,
-    );
-
   // 平台级刷新全部额度：入口只开在 WorkBuddy 两版的组头（口径见 platform-presentation.ts）。
   // 逐账号的读数由后端探测完经 quota:refreshed 推送，列表已在监听，这里不逐个再拉。
   const groupRefreshQuota = (group: AccountGroup) =>
@@ -467,28 +264,6 @@ export default function AccountCenterPage() {
     });
   };
 
-  const doRestore = () => {
-    const target = restoreTarget;
-    if (!target) return;
-    setRestoreTarget(null);
-    void runBusy(`restore:${target.iid}`, async () => {
-      try {
-        const r = await queryCmd('account_restore_sessions', { iid: target.iid });
-        toast(
-          r.changed_rows > 0
-            ? `已把 ${r.changed_rows} 条历史会话关联到「${target.name}」`
-            : '没有需要关联的会话（当前账号已经能看到全部历史）',
-        );
-        qc.invalidateQueries({ queryKey: ['sessions'] });
-        qc.invalidateQueries({ queryKey: ['facets'] });
-        rescanSessions();
-      } catch (e) {
-        const kind = errKind(e);
-        toast(kind === 'client_running' ? `请先关闭 WorkBuddy 再恢复会话。\n${errText(e)}` : errText(e));
-      }
-    });
-  };
-
   const toggleEnabled = (row: AccountView) =>
     runBusy(`enabled:${row.iid}`, async () => {
       const changed = await runCmd('account_set_enabled', {
@@ -518,8 +293,6 @@ export default function AccountCenterPage() {
 
   const canSwitchAccount = (row: AccountView) =>
     features.on(featurePlatform(row.platform, row.iid), FEATURE_SWITCH);
-  const canRestoreAccount = (row: AccountView) =>
-    features.on(featurePlatform(row.platform, row.iid), FEATURE_RESTORE);
   const canSwitchIde = (row: AccountView) =>
     features.on(featurePlatform(row.platform, row.iid), FEATURE_SWITCH_IDE);
   const canSwitchIdea = (row: AccountView) =>
@@ -610,7 +383,6 @@ export default function AccountCenterPage() {
     featureOn: features.on,
     capability: capabilities.available,
     canSwitch: canSwitchAccount,
-    canRestore: canRestoreAccount,
     canSwitchIde,
     canSwitchIdea,
     effective: effective.data,
@@ -632,11 +404,9 @@ export default function AccountCenterPage() {
       onSwitch: setSwitchTarget,
       onSwitchIde: (row) => void switchCodebuddy(row, 'software'),
       onSwitchIdea: (row) => void switchCodebuddy(row, 'idea'),
-      onRestore: setRestoreTarget,
       onToggleEnabled: (row) => void toggleEnabled(row),
       onDelete: (row) => void removeAccount(row),
       onToggleCheckin: (row) => void toggleCheckin(row),
-      onGroupRenew: (group) => void groupRefreshCredentials(group),
       onGroupQuota: (group) => void groupRefreshQuota(group),
       // 重新授权只针对点中的这个账号，复用同一条单账号弹窗队列
       onReauth: (row) => startGroupFlow([row]),
@@ -650,91 +420,46 @@ export default function AccountCenterPage() {
   return (
     <>
       <div className="flex flex-col gap-4">
-        {/* 悬停 / 键盘聚焦页签就预热：真正点下去时请求多半已经在路上或已缓存 */}
-        <div onMouseEnter={prefetchTabs} onFocusCapture={prefetchTabs}>
-          <Tabs
-            label="账号中心视图"
-            size="md"
-            variant="solid"
-            className="self-start"
-            value={tab}
-            onValueChange={(next) => setTab(next as CenterTab)}
-            items={[
-              { value: 'accounts', label: '账号' },
-              { value: 'usage', label: '用量' },
-              { value: 'config', label: '账号配置' },
-              { value: 'hub', label: '技能与 MCP' },
-            ]}
-          />
-        </div>
-        <div className="flex flex-col gap-4" style={{ display: tab === 'accounts' ? 'flex' : 'none' }}>
-            <Skin
-              slots={{
-                header: (
-                  <div className="flex flex-wrap items-center justify-end gap-3">
-                    <AccountToolbar
-                      busy={lock}
-                      platforms={Object.keys(platformCounts)}
-                      onAdd={() => setAddOpen(true)}
-                      onCheckin={runCheckin}
-                      onRefreshCredits={runRefreshCredits}
-                      onRefreshCredentials={batchRefreshCredentials}
-                      onRotation={runRotation}
+        <Skin
+          slots={{
+            header: (
+              <div className="flex flex-wrap items-center justify-end gap-3">
+                <AccountToolbar
+                  busy={lock}
+                  onAdd={() => setAddOpen(true)}
+                  onCheckin={() => void runCheckin()}
+                />
+              </div>
+            ),
+            content: (
+              <div className="flex min-w-0 flex-col gap-4">
+                {accounts.isError ? (
+                  <div className="rounded-xl bg-card shadow-card">
+                    <StateBlock
+                      kind="error"
+                      title="读账号失败"
+                      detail={errText(accounts.error)}
+                      onRetry={() => accounts.refetch()}
                     />
                   </div>
-                ),
-                content: (
-                  <div className="flex min-w-0 flex-col gap-4">
-                    {accounts.isError ? (
-                      <div className="rounded-xl bg-card shadow-card">
-                        <StateBlock
-                          kind="error"
-                          title="读账号失败"
-                          detail={errText(accounts.error)}
-                          onRetry={() => accounts.refetch()}
-                        />
-                      </div>
-                    ) : !accounts.isLoading && rows.length === 0 ? (
-                      <>
-                        <div className="rounded-xl bg-card shadow-card">
-                          <StateBlock
-                            kind="empty"
-                            title="还没有账号"
-                            detail="启动时默认扫描客户端（可在设置里关掉）；也可以点「添加账号」登录后入库。"
-                          />
-                        </div>
-                        {/* 一条账号都没有时也留着 ZCode 账号库的入口：它的「添加国内版 / 添加国际版 / 保存登录」只在那里的工具条里 */}
-                        <AccountList {...listProps} rows={[]} loading={false} />
-                      </>
-                    ) : (
-                      <AccountList {...listProps} />
-                    )}
-                  </div>
-                ),
-              }}
-            />
-        </div>
-        {visited.usage && (
-          <div className="flex flex-col gap-4" style={{ display: tab === 'usage' ? 'flex' : 'none' }}>
-            <Suspense fallback={<TabChunkLoading />}>
-              <UsagePage />
-            </Suspense>
-          </div>
-        )}
-        {visited.config && (
-          <div className="flex flex-col gap-4" style={{ display: tab === 'config' ? 'flex' : 'none' }}>
-            <Suspense fallback={<TabChunkLoading />}>
-              <AccountConfigPage />
-            </Suspense>
-          </div>
-        )}
-        {visited.hub && (
-          <div className="flex flex-col gap-4" style={{ display: tab === 'hub' ? 'flex' : 'none' }}>
-            <Suspense fallback={<TabChunkLoading />}>
-              <HubPage />
-            </Suspense>
-          </div>
-        )}
+                ) : !accounts.isLoading && rows.length === 0 ? (
+                  <>
+                    <div className="rounded-xl bg-card shadow-card">
+                      <StateBlock
+                        kind="empty"
+                        title="还没有账号"
+                        detail="启动时默认扫描客户端；也可以点「添加账号」登录后入库。"
+                      />
+                    </div>
+                    <AccountList {...listProps} rows={[]} loading={false} />
+                  </>
+                ) : (
+                  <AccountList {...listProps} />
+                )}
+              </div>
+            ),
+          }}
+        />
       </div>
 
       {/* 详情：点昵称即开，不跳页、不占列表滚动 */}
@@ -762,13 +487,6 @@ export default function AccountCenterPage() {
         busy={busy?.startsWith('switch:') ?? false}
         onClose={() => setSwitchTarget(null)}
         onConfirm={doSwitch}
-      />
-
-      <RestoreDialog
-        target={restoreTarget}
-        busy={busy?.startsWith('restore:') ?? false}
-        onClose={() => setRestoreTarget(null)}
-        onConfirm={doRestore}
       />
 
       {/* 平台行操作的弹窗：队列里当前账号，成功后自动推进下一个 */}

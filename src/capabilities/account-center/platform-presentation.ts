@@ -97,7 +97,7 @@ export function presentationFor(key: string, platform: string): PlatformPresenta
 
 // 重新授权是针对单个账号的，放账号卡片，不进组头。
 // 活动领取也不在组头：ZCode 的领取连同安全验证都在账号库自己的工具条里（zcode/ZcodeGroup）。
-export type GroupActionKey = 'renew' | 'quota';
+export type GroupActionKey = 'quota';
 
 export interface GroupAction {
   key: GroupActionKey;
@@ -114,7 +114,7 @@ export interface FeatureGateView {
  * 功能开关的键：组操作 + 归到账号卡的重新授权 + 活动领取
  * （后端 feature_gates 同一套键；领取的开关由 ZCode 账号库读取）。
  */
-export type FeatureKey = GroupActionKey | 'reauth' | 'claim';
+export type FeatureKey = GroupActionKey | 'reauth' | 'claim' | 'renew';
 
 /** 平台总闸关 = 入口不显示；账号开关关 = 入口还在但置灰。缺项按开处理。 */
 export function gateVisible(gates: FeatureGateView | undefined, platform: string, key: FeatureKey): boolean {
@@ -137,33 +137,19 @@ export function gateUsable(gates: FeatureGateView | undefined, iid: string, key:
  * 一个按钮更新这一版的所有账号，不必逐个点卡片上的刷新。
  */
 const GROUP_ACTIONS: Record<string, GroupActionKey[]> = {
-  workbuddy: ['renew', 'quota'],
-  workbuddy_intl: ['renew', 'quota'],
-  qoder: ['renew'],
-  qoder_intl: ['renew'],
-  zcode: ['renew'],
-  doubao: ['renew'],
-  trae: ['renew'],
-  ima: ['renew'],
+  workbuddy: ['quota'],
+  workbuddy_intl: ['quota'],
 };
 
 export function groupActionsFor(
   key: string,
-  capability: (platform: string, feature: string) => boolean,
+  _capability: (platform: string, feature: string) => boolean,
   hasEnabledAccount: boolean,
 ): GroupAction[] {
   if (!hasEnabledAccount) return [];
-  const configured = GROUP_ACTIONS[key] ?? ['renew'];
+  const configured = GROUP_ACTIONS[key] ?? [];
   const out: GroupAction[] = [];
-  if (configured.includes('renew') && capability(key, 'renew')) {
-    // 豆包没有可重扫的客户端：这条做的是云端只读校验，不能叫「重扫客户端」
-    out.push({
-      key: 'renew',
-      label: key === 'doubao' ? '校验 Cookie' : '重扫客户端',
-      icon: key === 'doubao' ? 'key' : 'laptop',
-    });
-  }
-  // 额度探测不是平台能力矩阵里的一列，只看这张表：能力矩阵关掉重扫也不该藏掉它
+  // 额度探测不是平台能力矩阵里的一列，只看这张表：它属于积分/用量辅助信息。
   if (configured.includes('quota')) {
     out.push({ key: 'quota', label: '刷新全部额度', icon: 'refresh' });
   }

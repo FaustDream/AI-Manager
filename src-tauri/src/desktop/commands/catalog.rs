@@ -31,6 +31,9 @@ pub async fn catalog_follow_list(state: &AppState, states: Option<Vec<String>>) 
 pub async fn catalog_follow_set(app: &AppState, key: String, follow_state: Option<String>) -> std::result::Result<String, String> {
     app.catalog.follow_set(key, follow_state).await.map(|_| "追剧状态已更新".to_string()).map_err(err_text)
 }
+pub async fn catalog_follow_progress_set(app: &AppState, key: String, watched: Option<u32>) -> std::result::Result<String, String> {
+    app.catalog.follow_progress_set(key, watched).await.map(|_| "追剧进度已更新".to_string()).map_err(err_text)
+}
 pub async fn catalog_jobs(state: &AppState) -> std::result::Result<Vec<CatalogJob>, String> {
     state.catalog.jobs().await.map_err(err_text)
 }
@@ -39,4 +42,11 @@ pub async fn catalog_source_set(state: &AppState, source: String, enabled: bool,
 }
 pub async fn catalog_retry(state: &AppState, id: String) -> std::result::Result<CatalogRefreshReport, String> {
     state.catalog.retry(id).await.map_err(err_text)
+}
+pub async fn catalog_purge_foreign(state: &AppState) -> std::result::Result<usize, String> {
+    let db = state.db.clone();
+    crate::app::runtime::blocking(move || crate::app::catalog::store::purge_foreign_media(&db))
+        .await
+        .map_err(err_text)?
+        .map_err(err_text)
 }

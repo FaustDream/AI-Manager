@@ -13,6 +13,7 @@ pub mod activity;
 pub mod catalog;
 pub mod checkin;
 pub mod dida;
+pub mod downloader;
 pub mod hub;
 pub mod logs;
 pub mod maintenance;

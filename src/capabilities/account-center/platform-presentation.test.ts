@@ -60,13 +60,10 @@ describe('平台行操作口径', () => {
   const labels = (platform: string) =>
     groupActionsFor(platform, allOn, true).map((action) => action.label);
 
-  it('设备绑定型只有重扫客户端，没有重新授权', () => {
-    expect(keys('trae')).toEqual(['renew']);
-  });
-
-  it('Qoder 两版只能重扫客户端，能力表即使开了登录也不画重新授权', () => {
-    expect(keys('qoder')).toEqual(['renew']);
-    expect(keys('qoder_intl')).toEqual(['renew']);
+  it('重扫客户端已后台化：任何平台都不在组头画 renew', () => {
+    for (const platform of ['workbuddy', 'workbuddy_intl', 'zcode', 'qoder', 'trae', 'doubao', 'ima']) {
+      expect(keys(platform)).not.toContain('renew');
+    }
   });
 
   it('重新授权不在组头：任何平台都不产生 reauth 组操作', () => {
@@ -75,57 +72,31 @@ describe('平台行操作口径', () => {
     }
   });
 
-  it('豆包只有云端只读校验（校验 Cookie），没有重扫客户端', () => {
-    expect(keys('doubao')).toEqual(['renew']);
-    expect(labels('doubao')).toEqual(['校验 Cookie']);
-  });
-
-  it('ima 只有重扫客户端', () => {
-    expect(keys('ima')).toEqual(['renew']);
-    expect(labels('ima')).toEqual(['重扫客户端']);
-  });
-
-  it('ZCode 组头只有重扫：活动领取连同验证码在 ZCode 账号库自己的工具条里', () => {
-    expect(keys('zcode')).toEqual(['renew']);
-  });
-
-  it('活动领取不再出现在任何平台的组头，即使能力矩阵开着', () => {
-    const claimOn = (platform: string, feature: string) =>
-      feature === 'claim' || (platform === 'workbuddy' && feature === 'renew');
+  it('活动领取不在组头：ZCode 领取在账号库自己的工具条里', () => {
     for (const platform of ['zcode', 'workbuddy', 'other']) {
-      expect(groupActionsFor(platform, claimOn, true).map((a) => a.key)).not.toContain('claim');
+      expect(keys(platform)).not.toContain('claim');
     }
-    // 能力矩阵只开着领取时，没有其它能力的平台一个入口都不画
-    expect(groupActionsFor('zcode', claimOn, true)).toEqual([]);
-    expect(groupActionsFor('other', claimOn, true)).toEqual([]);
   });
 
-  it('WorkBuddy 两版组头：重扫 + 刷新全部额度', () => {
-    expect(keys('workbuddy')).toEqual(['renew', 'quota']);
-    expect(keys('workbuddy_intl')).toEqual(['renew', 'quota']);
-    expect(labels('workbuddy')).toEqual(['重扫客户端', '刷新全部额度']);
+  it('WorkBuddy 两版组头只保留刷新全部额度', () => {
+    expect(keys('workbuddy')).toEqual(['quota']);
+    expect(keys('workbuddy_intl')).toEqual(['quota']);
+    expect(labels('workbuddy')).toEqual(['刷新全部额度']);
   });
 
   it('刷新全部额度只属于 WorkBuddy 两版，其余平台不画', () => {
     for (const platform of ['zcode', 'qoder', 'qoder_intl', 'trae', 'doubao', 'ima', 'other']) {
-      expect(keys(platform)).not.toContain('quota');
+      expect(keys(platform)).toEqual([]);
     }
   });
 
-  it('刷新全部额度不看能力矩阵：矩阵里连重扫都没有时它仍在', () => {
+  it('刷新全部额度不看能力矩阵：矩阵全关时它仍在', () => {
     const nothing = () => false;
     expect(groupActionsFor('workbuddy', nothing, true).map((a) => a.key)).toEqual(['quota']);
   });
 
   it('整组没有启用账号时不画任何操作', () => {
-    expect(groupActionsFor('zcode', allOn, false)).toEqual([]);
-  });
-
-  it('与能力矩阵取交集：平台关掉的能力不画', () => {
-    const noRenew = (platform: string, feature: string) =>
-      !(platform === 'ima' && feature === 'renew');
-    expect(keys('ima')).toEqual(['renew']);
-    expect(groupActionsFor('ima', noRenew, true).map((a) => a.key)).toEqual([]);
+    expect(groupActionsFor('workbuddy', allOn, false)).toEqual([]);
   });
 
 });

@@ -19,7 +19,6 @@ pub const SWITCH: &str = "switch";
 pub const SWITCH_IDE: &str = "switch_ide";
 /// 切换 IntelliJ IDEA 里 CodeBuddy 插件的登录态（同上）
 pub const SWITCH_IDEA: &str = "switch_idea";
-pub const RESTORE: &str = "restore";
 pub const TRAVEL: &str = "travel";
 
 /// 一列：一个可配置的功能。
@@ -50,11 +49,6 @@ const FEATURES: &[FeatureDef] = &[
         key: SWITCH_IDEA,
         label: "切换插件",
         hint: "把账号的登录态写进 IntelliJ IDEA 里的 CodeBuddy 插件；同上",
-    },
-    FeatureDef {
-        key: RESTORE,
-        label: "恢复对话",
-        hint: "把本机历史会话的归属改到当前登录账号：只改引用，正文不动",
     },
     FeatureDef {
         key: TRAVEL,
@@ -216,7 +210,7 @@ mod tests {
         assert!(!resolve(&empty, "doubao", CHECKIN));
         assert!(resolve(&empty, "ima", CHECKIN));
         assert!(!resolve(&empty, "ima", SWITCH));
-        assert!(!resolve(&empty, "zcode", RESTORE));
+        assert!(!resolve(&empty, "zcode", SWITCH_IDE));
         assert!(!resolve(&empty, "workbuddy_intl", TRAVEL));
     }
 

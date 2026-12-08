@@ -225,38 +225,3 @@ export function SwitchDialog({
   );
 }
 
-export function RestoreDialog({
-  target,
-  busy,
-  onClose,
-  onConfirm,
-}: {
-  target: AccountView | null;
-  busy: boolean;
-  onClose: () => void;
-  onConfirm: () => void;
-}) {
-  return (
-    <Dialog
-      open={!!target}
-      title="恢复对话"
-      onClose={onClose}
-      footer={
-        <>
-          <Button onClick={onClose}>取消</Button>
-          <Button variant="primary" onClick={onConfirm} loading={busy}>
-            确认恢复
-          </Button>
-        </>
-      }
-    >
-      <div className="flex flex-col gap-2 text-sm text-muted">
-        <p className="whitespace-pre-wrap">
-          把本平台所有账号的历史会话都关联到「{target?.name}」：只改会话归属引用，
-          正文一个字节都不动，可重复执行，不会产生副本。
-        </p>
-        <p>会先关闭 WorkBuddy，写客户端库前自动备份整份库文件，完成后重新打开客户端。</p>
-      </div>
-    </Dialog>
-  );
-}

@@ -174,6 +174,10 @@ pub struct WindowConfig {
 pub struct AccountsConfig {
     /// 启动时扫描本地客户端登录态并入库（关掉 = 只用浏览器登录添加账号）
     pub scan_on_startup: bool,
+    /// 切换账号后恢复会话失败时的后台重试次数
+    pub session_restore_retries: u32,
+    /// 每次重试的退避秒数；长度不足时最后一次间隔重复使用
+    pub session_restore_backoff_secs: Vec<u64>,
 }
 
 /// CodeBuddy 系两个客户端的数据目录覆盖。
@@ -366,6 +370,8 @@ impl Default for AccountsConfig {
         // 想彻底只走浏览器登录的人在设置里关掉即可。
         Self {
             scan_on_startup: true,
+            session_restore_retries: 5,
+            session_restore_backoff_secs: vec![1, 2, 4, 8, 16],
         }
     }
 }

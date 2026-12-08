@@ -17,4 +17,12 @@ latest_episode: string | null,
 /**
  * 未来最近一次计划发行日期（无为空）
  */
-next_release: string | null, };
+next_release: string | null, 
+/**
+ * 用户记录的已看集数 / 已读章节；未记录为空，不替用户猜进度
+ */
+watched_episodes: number | null, 
+/**
+ * 已播（或已出章节）减去已看；任一侧未知则为空
+ */
+missing_episodes: number | null, };

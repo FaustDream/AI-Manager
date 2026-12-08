@@ -4,4 +4,12 @@ export type AccountsConfig = {
 /**
  * 启动时扫描本地客户端登录态并入库（关掉 = 只用浏览器登录添加账号）
  */
-scan_on_startup: boolean, };
+scan_on_startup: boolean, 
+/**
+ * 切换账号后恢复会话失败时的后台重试次数
+ */
+session_restore_retries: number, 
+/**
+ * 每次重试的退避秒数；长度不足时最后一次间隔重复使用
+ */
+session_restore_backoff_secs: Array<bigint>, };

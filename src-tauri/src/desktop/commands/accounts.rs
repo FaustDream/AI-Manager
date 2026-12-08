@@ -746,28 +746,6 @@ pub async fn account_codebuddy_targets(
         .map_err(|e| err_text(AppError::new(ErrorKind::Io, e.to_string())))
 }
 
-/// 把已有会话按引用关联到当前登录账号（只有 WorkBuddy 有本机会话库）。
-/// 会写客户端库：写前自动备份，客户端没关就拒绝执行。
-pub async fn account_restore_sessions(
-    state: &AppState,
-    iid: String,
-) -> std::result::Result<crate::app::sessions::restore::RestoreOutcome, String> {
-    let db = state.db.clone();
-    let roots = state.sessions.roots().clone();
-    let outcome = crate::app::runtime::blocking(move || {
-        crate::app::sessions::restore::for_account(&db, &roots, &iid)
-    })
-    .await
-    .map_err(|e| err_text(AppError::new(ErrorKind::Io, e.to_string())))?
-    .map_err(err_text)?;
-    log::log(
-        Level::Info,
-        "accounts",
-        format!("恢复会话：关联 {} 条", outcome.changed_rows),
-    );
-    Ok(outcome)
-}
-
 /// 账号 UID。列表载荷里不带它（契约 17：界面不渲染 uid），
 /// 只有用户点「UID」时才按需取一次，复制到剪贴板。
 /// 口径：WorkBuddy 国际版带 `@intl` 后缀。

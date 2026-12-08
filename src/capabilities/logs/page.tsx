@@ -8,7 +8,7 @@
 // 上下文按文件物理行号取（后端 `log_context`），前后行数由用户在现场决定。
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight } from 'lucide-react';
+import { Bookmark, ChevronDown, ChevronRight, GitBranch, Trash2 } from 'lucide-react';
 import { queryCmd, runCmd } from '@/lib/cmd';
 import { errText } from '@/lib/ipc';
 import { Button, cn } from '@/components/ui/button';
@@ -18,10 +18,18 @@ import { Drawer } from '@/components/ui/drawer';
 import { Input, SkeletonBlock, StateBlock } from '@/components/ui/form';
 import { DataTable, type Column } from '@/components/ui/table';
 import { toast } from '@/components/ui/toast';
-import { Hint, Picker, Switch, Tabs, Tag } from '@/components/ui';
+import { DropdownMenu, Hint, Picker, Switch, Tabs, Tag, type MenuEntry } from '@/components/ui';
 import { fmtAmount, fmtMs, fmtTime } from '@/lib/format';
 import { takePreset } from '@/lib/nav';
 import { ALERT_SEEN_KEY, newestAlertAt, shouldAlert } from './alerts';
+import {
+  SAVED_VIEWS_KEY,
+  readSavedViews,
+  removeSavedView,
+  upsertSavedView,
+  type SavedLogView,
+} from './saved-views';
+import { buildTrend, labelsOf, matchesLabel, traceOf, type TrendBucket } from './observability';
 import type {
   Level,
   LogContext,
@@ -79,6 +87,19 @@ function LogsPane() {
   const [outcome, setOutcome] = useState('');
   const [trigger, setTrigger] = useState('');
   const [subject, setSubject] = useState('');
+  // Loki 式标签与链路筛选：都不改正文搜索口径，只是把结构化字段变成可点选的条件。
+  const [label, setLabel] = useState<string | null>(null);
+  const [trace, setTrace] = useState<string | null>(null);
+  // Grafana 式保存视图：只存本机筛选状态，不碰后端日志语义。
+  const [savedViews, setSavedViews] = useState<SavedLogView[]>(() => {
+    try {
+      return readSavedViews(localStorage.getItem(SAVED_VIEWS_KEY));
+    } catch {
+      return [];
+    }
+  });
+  const [saveOpen, setSaveOpen] = useState(false);
+  const [saveName, setSaveName] = useState('');
   // 时间窗：默认最近 10 分钟。相对窗口靠 tick 推进，跨过 10 分钟的行会自动掉出列表。
   const [windowKey, setWindowKey] = useState<WindowKey>('10m');
   const [fromDay, setFromDay] = useState<string | null>(null);
@@ -172,6 +193,8 @@ function LogsPane() {
     action_only: view === 'action' ? true : null,
     outcome: view === 'action' ? outcome || null : null,
     trigger: view === 'action' ? trigger || null : null,
+    label,
+    trace_id: trace,
     from: windowFrom,
     to: windowTo,
     hide_legacy: view === 'action' || view === 'alert' ? true : null,
@@ -278,6 +301,110 @@ function LogsPane() {
   const hasNewAlert =
     seenAt !== null && view !== 'alert' && view !== 'claims' && shouldAlert(alertRows, seenRef.current);
 
+  // 标签 / 链路候选来自当前结果，点一下就收窄到对应流，不需要重新打字。
+  const labelCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const row of rows) {
+      const weight = Math.max(1, row.repeat ?? 1);
+      for (const pair of labelsOf(row)) {
+        counts.set(pair.text, (counts.get(pair.text) ?? 0) + weight);
+      }
+    }
+    return [...counts.entries()]
+      .map(([text, count]) => ({ text, count }))
+      .sort((a, b) => b.count - a.count || a.text.localeCompare(b.text))
+      .slice(0, 10);
+  }, [rows]);
+  const traceOptions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const row of rows) {
+      const id = traceOf(row);
+      if (id) counts.set(id, (counts.get(id) ?? 0) + Math.max(1, row.repeat ?? 1));
+    }
+    return [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12);
+  }, [rows]);
+  const trend = useMemo(() => buildTrend(alertRows), [alertRows]);
+
+  const persistViews = useCallback((next: SavedLogView[]) => {
+    setSavedViews(next);
+    try {
+      localStorage.setItem(SAVED_VIEWS_KEY, JSON.stringify(next));
+      return true;
+    } catch {
+      toast('保存视图失败：本机存储不可用');
+      return false;
+    }
+  }, []);
+
+  const snapshotView = (name: string): SavedLogView => ({
+    id: globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    name,
+    view,
+    minLevel: minLevel ? String(minLevel) : null,
+    module,
+    keyword,
+    outcome,
+    trigger,
+    subject,
+    label: label ?? '',
+    trace: trace ?? '',
+    windowKey,
+    fromDay,
+    toDay,
+    limit,
+    showOk,
+  });
+
+  const applySavedView = (item: SavedLogView) => {
+    setView(item.view);
+    setMinLevel((item.minLevel as Level | null) ?? null);
+    setModule(item.module);
+    setKeyword(item.keyword);
+    setOutcome(item.outcome);
+    setTrigger(item.trigger);
+    setSubject(item.subject);
+    setLabel(item.label || null);
+    setTrace(item.trace || null);
+    setWindowKey(item.windowKey);
+    setFromDay(item.fromDay);
+    setToDay(item.toDay);
+    setLimit(item.limit);
+    setShowOk(item.showOk);
+  };
+
+  const savedViewEntries: (MenuEntry | 'separator')[] = savedViews.length
+    ? [
+        ...savedViews.map((item) => ({
+          key: `apply-${item.id}`,
+          label: item.name,
+          icon: <Bookmark size={13} />,
+          onSelect: () => applySavedView(item),
+        })),
+        'separator',
+        ...savedViews.map((item) => ({
+          key: `delete-${item.id}`,
+          label: `删除：${item.name}`,
+          icon: <Trash2 size={13} />,
+          danger: true,
+          onSelect: () => {
+            persistViews(removeSavedView(savedViews, item.id));
+          },
+        })),
+      ]
+    : [{ key: 'empty', label: '还没有保存视图', disabled: true, onSelect: () => {} }];
+
+  const traceEntries: (MenuEntry | 'separator')[] = traceOptions.length
+    ? [
+        { key: 'all', label: '全部链路', onSelect: () => setTrace(null) },
+        'separator',
+        ...traceOptions.map(([id, count]) => ({
+          key: id,
+          label: `${id} · ${count}`,
+          onSelect: () => setTrace(id),
+        })),
+      ]
+    : [{ key: 'none', label: '当前结果没有链路号', disabled: true, onSelect: () => {} }];
+
   // 水位从 kv 读回：读失败按 0 处理（宁可多提示一次，也不能把错误吞掉）
   useEffect(() => {
     queryCmd('settings_get', { key: ALERT_SEEN_KEY })
@@ -320,6 +447,8 @@ function LogsPane() {
     setOutcome('');
     setTrigger('');
     setSubject('');
+    setLabel(null);
+    setTrace(null);
     setFromDay(null);
     setToDay(null);
     if (kind === 'today-fail') {
@@ -383,6 +512,26 @@ function LogsPane() {
                 <Button size="sm" variant="ghost" onClick={() => applyPreset('week-alert')}>
                   近 7 天异常
                 </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setSaveName('');
+                    setSaveOpen(true);
+                  }}
+                >
+                  保存视图
+                </Button>
+                <DropdownMenu
+                  label="应用的日志视图"
+                  tooltip="保存当前筛选；下次一键恢复"
+                  trigger={
+                    <Button size="sm" variant="ghost" disabled={savedViews.length === 0}>
+                      我的视图{savedViews.length ? ` ${savedViews.length}` : ''}
+                    </Button>
+                  }
+                  entries={savedViewEntries}
+                />
               </span>
               {view !== 'alert' && (
                 <Picker
@@ -555,6 +704,58 @@ function LogsPane() {
           </div>
         )}
 
+        {view !== 'claims' && (
+          <div className="flex flex-wrap items-center gap-2 border-b border-line bg-sunken/40 px-2.5 py-1.5 text-xs">
+            <DropdownMenu
+              label="按链路筛选"
+              tooltip="同一批次的行共用链路号"
+              trigger={
+                <Button size="sm" variant="ghost">
+                  <GitBranch size={12} />
+                  {trace ? trace : '全部链路'}
+                </Button>
+              }
+              entries={traceEntries}
+            />
+            <span className="text-muted">标签</span>
+            {labelCounts.length ? (
+              labelCounts.map((item) => (
+                <button
+                  key={item.text}
+                  type="button"
+                  aria-pressed={label === item.text}
+                  className={cn(
+                    'max-w-[180px] cursor-pointer truncate rounded-full border px-2 py-0.5 font-mono transition-colors duration-[var(--dur-1)]',
+                    label === item.text
+                      ? 'border-accent bg-accent-soft text-accent-strong'
+                      : 'border-line bg-card text-muted hover:border-line-strong hover:text-fg',
+                  )}
+                  title={`${item.text} · ${item.count} 次`}
+                  onClick={() => setLabel((current) => (current === item.text ? null : item.text))}
+                >
+                  {item.text}
+                </button>
+              ))
+            ) : (
+              <span className="text-muted">—</span>
+            )}
+            {(label || trace) && (
+              <button
+                type="button"
+                className="cursor-pointer text-muted hover:text-fg"
+                onClick={() => {
+                  setLabel(null);
+                  setTrace(null);
+                }}
+              >
+                清除筛选
+              </button>
+            )}
+            <span className="flex-1" />
+            {trend.length > 0 && <AlertTrend buckets={trend} />}
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center gap-3 px-2.5 py-1.5 text-xs">
           {view === 'claims' ? (
             <span className="text-muted">最近 {(claims.data ?? []).length} 条 · 按领取时间倒序</span>
@@ -718,6 +919,60 @@ function LogsPane() {
         </button>
       </div>
 
+      <Dialog
+        open={saveOpen}
+        title="保存日志视图"
+        subtitle="把当前视图、时间窗与全部筛选条件存到本机；同名视图会覆盖旧定义。"
+        onClose={() => setSaveOpen(false)}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setSaveOpen(false)}>
+              取消
+            </Button>
+            <Button
+              variant="primary"
+              onClick={() => {
+                const name = saveName.trim();
+                if (!name) {
+                  toast('请填写视图名称');
+                  return;
+                }
+                if (persistViews(upsertSavedView(savedViews, snapshotView(name)))) {
+                  setSaveOpen(false);
+                  toast('视图已保存');
+                }
+              }}
+            >
+              保存
+            </Button>
+          </>
+        }
+      >
+        <label className="flex flex-col gap-1.5 text-xs text-muted">
+          视图名称
+          <Input
+            autoFocus
+            value={saveName}
+            placeholder="例如：今日签到失败"
+            onChange={(event) => setSaveName(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter') return;
+              const name = saveName.trim();
+              if (!name) return;
+              if (persistViews(upsertSavedView(savedViews, snapshotView(name)))) {
+                setSaveOpen(false);
+                toast('视图已保存');
+              }
+            }}
+          />
+        </label>
+        <p className="mt-2 text-xs text-muted">
+          当前：{WINDOWS.find((item) => item.key === windowKey)?.label ?? windowLabel} · 最近 {limit} 行
+          {label ? ` · 标签 ${label}` : ''}
+          {trace ? ` · 链路 ${trace}` : ''}
+        </p>
+      </Dialog>
+
       <ContextDrawer
         anchor={contextAnchor}
         onClose={() => setContextAnchor(null)}
@@ -749,6 +1004,35 @@ const CLAIM_SOURCE: Record<string, string> = {
 function goAccount(iid: string) {
   sessionStorage.setItem('aim.focusAccount', iid);
   window.dispatchEvent(new CustomEvent('aim:navigate', { detail: 'account-center' }));
+}
+
+/** 异常趋势柱：只看当前结果的异常分布，点击不跳转——它的作用是判断「还在不在发生」。 */
+function AlertTrend({ buckets }: { buckets: TrendBucket[] }) {
+  const peak = Math.max(1, ...buckets.map((bucket) => bucket.total));
+  const total = buckets.reduce((sum, bucket) => sum + bucket.total, 0);
+  return (
+    <div
+      className="flex items-center gap-2 text-muted"
+      role="img"
+      aria-label={`异常趋势：共 ${total} 次，按时间分成 ${buckets.length} 段`}
+      title="异常趋势：按当前结果等分时间，次数按合并前真实发生数计算"
+    >
+      <span>异常趋势</span>
+      <div className="flex h-5 items-end gap-[2px]">
+        {buckets.map((bucket, index) => (
+          <span
+            key={index}
+            className={cn(
+              'w-[5px] shrink-0 rounded-sm',
+              bucket.error > 0 ? 'bg-bad' : bucket.warn > 0 ? 'bg-warn' : 'bg-line',
+            )}
+            style={{ height: `${Math.max(2, Math.round((bucket.total / peak) * 20))}px` }}
+          />
+        ))}
+      </div>
+      <span className="tabular-nums">{total} 次</span>
+    </div>
+  );
 }
 
 const claimColumns: Column<RecentClaim>[] = [
@@ -898,6 +1182,8 @@ function matchFilter(line: LogLine, filter: LogFilter): boolean {
   if (filter.action_only && line.module !== 'action') return false;
   if (filter.outcome && effectiveOutcome(line) !== filter.outcome) return false;
   if (filter.trigger && line.trigger !== filter.trigger) return false;
+  if (filter.trace_id && traceOf(line) !== filter.trace_id) return false;
+  if (!matchesLabel(line, filter.label)) return false;
   if (filter.subject && !(line.subject ?? '').includes(filter.subject)) return false;
   if (filter.from || filter.to) {
     const ts = new Date(line.ts).getTime();
@@ -954,6 +1240,7 @@ function LogRow({
   const outcomeKey = effectiveOutcome(line);
   const outcome = outcomeKey ? OUTCOME[outcomeKey] : null;
   const failed = line.level === 'error' || line.level === 'warn';
+  const trace = traceOf(line);
   // 历史行里仍有整段 JSON：默认收起到三行，需要时再展开，避免一条日志淹一屏
   const long = line.message.length > 360;
   const [expanded, setExpanded] = useState(false);
@@ -1061,6 +1348,11 @@ function LogRow({
               </Hint>
             )}
             {line.attempts && <span className="text-muted">重试={line.attempts}</span>}
+            {trace && (
+              <Hint content={`链路 ${trace}：同批次日志共用`} focusable={false} className="text-muted">
+                链路={trace}
+              </Hint>
+            )}
           </div>
         )}
     </div>
@@ -1263,6 +1555,8 @@ function DetailDialog({
     { label: '耗时', value: line.ms === null || line.ms === undefined ? '—' : fmtMs(line.ms) },
     { label: '重试', value: line.attempts ?? '—' },
     { label: '批次', value: line.batch ?? '—' },
+    { label: '链路', value: traceOf(line) ?? '—' },
+    { label: '标签', value: labelsOf(line).map((pair) => pair.text).join(' · ') || '—' },
     { label: '合并', value: line.repeat && line.repeat > 1 ? `×${line.repeat}` : '—' },
   ];
 

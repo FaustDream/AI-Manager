@@ -1,0 +1,680 @@
+/* Hallmark · v2.0.0
+ * theme: custom · idea: "A quiet control board for clearing a task queue" · vibe: precise, calm, signal-led
+ * shape: app screen · scope: app · job: triage the next task · genre: modern-minimal
+ * ground: graphite ink · ink: warm chalk · accent: signal honey · faces: Inter / Noto Sans SC
+ * hero: a command rail with live counts and one primary action · signature: the priority matrix
+ * posture: settled · axes: paper dark / display grotesk / accent warm
+ * pre-emit critique: P5 H5 E4 S4 R4 V5 · weakest: E, the dense table still inherits generic table posture; ledger rows now carry priority spines and tabular numerals
+ * copy: verbatim · floor: 0 FAIL
+ */
+:root {
+  --dida-ink: oklch(22% 0.024 245);
+  --dida-ink-2: oklch(27% 0.027 245);
+  --dida-ink-3: oklch(32% 0.03 245);
+  --dida-ink-4: oklch(38% 0.032 245);
+  --dida-paper: oklch(96% 0.012 85);
+  --dida-paper-2: oklch(79% 0.015 85);
+  --dida-muted: oklch(66% 0.018 85);
+  --dida-line: oklch(39% 0.025 245);
+  --dida-line-strong: oklch(52% 0.028 245);
+  --dida-ember: oklch(75% 0.15 32);
+  --dida-ember-soft: oklch(31% 0.055 32);
+  --dida-honey: oklch(84% 0.135 78);
+  --dida-honey-soft: oklch(33% 0.06 78);
+  --dida-mint: oklch(78% 0.11 158);
+  --dida-mint-soft: oklch(31% 0.05 158);
+  --dida-sky: oklch(79% 0.095 220);
+  --dida-sky-soft: oklch(31% 0.05 220);
+  --dida-focus: oklch(88% 0.12 78);
+  --dida-shadow-color: oklch(12% 0.02 245 / 0.42);
+  --dida-shadow: 0 22px 62px var(--dida-shadow-color);
+}
+
+html,
+body {
+  overflow-x: clip;
+}
+
+.dida-shell {
+  --color-canvas: var(--dida-ink);
+  --color-bg: var(--dida-ink-2);
+  --color-card: var(--dida-ink-3);
+  --color-sunken: var(--dida-ink-2);
+  --color-hover: var(--dida-ink-3);
+  --color-scrim: var(--dida-shadow-color);
+  --color-fg: var(--dida-paper);
+  --color-fg2: var(--dida-paper-2);
+  --color-muted: var(--dida-muted);
+  --color-line: var(--dida-line);
+  --color-line-strong: var(--dida-line-strong);
+  --color-switch-off: var(--dida-ink-4);
+  --color-accent: var(--dida-honey);
+  --color-accent-strong: var(--dida-ember);
+  --color-accent-soft: var(--dida-honey-soft);
+  --color-on-accent: var(--dida-ink);
+  --color-ok: var(--dida-mint);
+  --color-ok-soft: var(--dida-mint-soft);
+  --color-warn: var(--dida-honey);
+  --color-warn-soft: var(--dida-honey-soft);
+  --color-bad: var(--dida-ember);
+  --color-bad-strong: var(--dida-ember);
+  --color-bad-soft: var(--dida-ember-soft);
+  --color-info: var(--dida-sky);
+  --color-info-soft: var(--dida-sky-soft);
+  --color-iris: var(--dida-sky);
+  --color-magenta: var(--dida-ember);
+  --shadow-card: var(--dida-shadow);
+  --shadow-pop: var(--dida-shadow);
+}
+
+body:has(.dida-shell) [role="dialog"] {
+  --color-canvas: var(--dida-ink);
+  --color-bg: var(--dida-ink-2);
+  --color-card: var(--dida-ink-2);
+  --color-sunken: var(--dida-ink-3);
+  --color-hover: var(--dida-ink-3);
+  --color-fg: var(--dida-paper);
+  --color-fg2: var(--dida-paper-2);
+  --color-muted: var(--dida-muted);
+  --color-line: var(--dida-line);
+  --color-line-strong: var(--dida-line-strong);
+  --color-switch-off: var(--dida-ink-4);
+  --color-accent: var(--dida-honey);
+  --color-accent-strong: var(--dida-ember);
+  --color-accent-soft: var(--dida-honey-soft);
+  --color-on-accent: var(--dida-ink);
+  --color-ok: var(--dida-mint);
+  --color-ok-soft: var(--dida-mint-soft);
+  --color-warn: var(--dida-honey);
+  --color-warn-soft: var(--dida-honey-soft);
+  --color-bad: var(--dida-ember);
+  --color-bad-strong: var(--dida-ember);
+  --color-bad-soft: var(--dida-ember-soft);
+  --color-info: var(--dida-sky);
+  --color-info-soft: var(--dida-sky-soft);
+  --shadow-card: var(--dida-shadow);
+  --shadow-pop: var(--dida-shadow);
+  color: var(--color-fg);
+}
+
+.dida-shell {
+  position: relative;
+  isolation: isolate;
+  min-height: 100%;
+  padding: 28px;
+  border-radius: 26px;
+  background: var(--dida-ink);
+  color: var(--color-fg);
+  box-shadow: var(--dida-shadow);
+  font-family: var(--font-sans);
+}
+
+.dida-shell::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 4px;
+  border-radius: 26px 0 0 26px;
+  background: var(--dida-honey);
+  pointer-events: none;
+}
+
+.dida-shell ::selection {
+  background: var(--dida-honey);
+  color: var(--dida-ink);
+}
+
+.dida-shell :focus-visible {
+  outline: 2px solid var(--dida-focus);
+  outline-offset: 2px;
+}
+
+.dida-shell input {
+  caret-color: var(--dida-honey);
+}
+
+.dida-topbar {
+  display: grid;
+  grid-template-columns: minmax(240px, 1fr) auto auto;
+  align-items: center;
+  gap: 24px;
+}
+
+.dida-brand {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 12px;
+}
+
+.dida-brand__mark {
+  display: grid;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  place-items: center;
+  border-radius: 14px;
+  background: var(--dida-honey);
+  color: var(--dida-ink);
+}
+
+.dida-brand h1 {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 650;
+  line-height: 1.1;
+  overflow-wrap: break-word;
+  min-width: 0;
+  text-wrap: balance;
+}
+
+.dida-brand p {
+  margin: 4px 0 0;
+  color: var(--color-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.dida-pulse {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.dida-pulse__item {
+  display: flex;
+  min-width: 64px;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.dida-pulse__value {
+  color: var(--dida-paper);
+  font-size: 30px;
+  font-weight: 650;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.dida-pulse__item--alert .dida-pulse__value {
+  color: var(--dida-ember);
+}
+
+.dida-pulse__label {
+  margin-top: 4px;
+  color: var(--color-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.dida-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.dida-shell button[data-variant="primary"] {
+  border-color: var(--dida-honey);
+  background: var(--dida-honey);
+  color: var(--dida-ink);
+}
+
+.dida-shell button[data-variant="primary"]:enabled:hover {
+  border-color: var(--dida-ember);
+  background: var(--dida-ember);
+}
+
+.dida-shell button[data-variant="ghost"] {
+  color: var(--color-fg2);
+}
+
+.dida-shell button[data-variant="ghost"]:enabled:hover {
+  background: var(--dida-ink-3);
+  color: var(--color-fg);
+}
+
+.dida-shell button:not(:disabled):active {
+  transform: scale(0.96);
+}
+
+.dida-shell button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.dida-segment {
+  border-radius: 12px;
+  background: var(--dida-ink-3);
+  padding: 4px;
+}
+
+.dida-segment button {
+  border-radius: 9px;
+}
+
+.dida-segment button[aria-pressed="true"] {
+  border-color: var(--dida-line-strong);
+  background: var(--dida-ink-4);
+  color: var(--dida-paper);
+  box-shadow: none;
+}
+
+.dida-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  margin-top: 24px;
+  padding: 16px;
+  border: 1px solid var(--color-line);
+  border-radius: 16px;
+  background: var(--dida-ink-2);
+}
+
+.dida-toolbar label {
+  color: var(--color-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.dida-toolbar input,
+.dida-toolbar [role="combobox"] {
+  min-height: 36px;
+  border-color: var(--color-line-strong);
+  border-radius: 10px;
+  background: var(--dida-ink-3);
+  color: var(--color-fg);
+}
+
+.dida-toolbar input::placeholder {
+  color: var(--dida-muted);
+}
+
+.dida-toolbar__spacer {
+  flex: 1;
+}
+
+.dida-switch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+}
+
+.dida-switch label {
+  color: var(--color-muted);
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.dida-notices {
+  display: grid;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.dida-selection {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
+  padding: 12px 16px;
+  border: 1px solid var(--dida-honey);
+  border-radius: 14px;
+  background: var(--dida-honey-soft);
+}
+
+.dida-selection__count {
+  margin-right: 4px;
+  border-radius: 999px;
+  background: var(--dida-ink);
+  padding: 4px 12px;
+  color: var(--dida-honey);
+  font-size: 12px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.dida-main {
+  margin-top: 20px;
+}
+
+.dida-matrix {
+  display: grid;
+  grid-template-columns: minmax(0, 1.16fr) minmax(0, 0.84fr);
+  grid-template-rows: minmax(214px, auto) minmax(184px, auto);
+  overflow: hidden;
+  border: 1px solid var(--color-line);
+  border-radius: 20px;
+  background: var(--dida-ink-2);
+}
+
+.dida-quadrant {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px;
+  border-right: 1px solid var(--color-line);
+  border-bottom: 1px solid var(--color-line);
+}
+
+.dida-quadrant:nth-child(2n) {
+  border-right: 0;
+}
+
+.dida-quadrant:nth-child(n + 3) {
+  border-bottom: 0;
+}
+
+.dida-quadrant::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--dida-quadrant-accent);
+}
+
+.dida-quadrant--i {
+  --dida-quadrant-accent: var(--dida-ember);
+  --dida-quadrant-soft: var(--dida-ember-soft);
+  background: var(--dida-quadrant-soft);
+}
+
+.dida-quadrant--ii {
+  --dida-quadrant-accent: var(--dida-honey);
+  --dida-quadrant-soft: var(--dida-honey-soft);
+  background: var(--dida-quadrant-soft);
+}
+
+.dida-quadrant--iii {
+  --dida-quadrant-accent: var(--dida-sky);
+  --dida-quadrant-soft: var(--dida-sky-soft);
+  background: var(--dida-quadrant-soft);
+}
+
+.dida-quadrant--iv {
+  --dida-quadrant-accent: var(--dida-mint);
+  --dida-quadrant-soft: var(--dida-mint-soft);
+  background: var(--dida-quadrant-soft);
+}
+
+.dida-quadrant__head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding-left: 8px;
+}
+
+.dida-quadrant__index {
+  color: var(--dida-quadrant-accent);
+  font-size: 20px;
+  font-weight: 650;
+  line-height: 1;
+}
+
+.dida-quadrant__head h2 {
+  margin: 0;
+  color: var(--color-fg);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+  min-width: 0;
+  overflow-wrap: break-word;
+  text-wrap: balance;
+}
+
+.dida-quadrant__count {
+  margin-left: auto;
+  border: 1px solid var(--color-line);
+  border-radius: 999px;
+  padding: 2px 8px;
+  color: var(--color-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dida-quadrant__body {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  min-height: 96px;
+}
+
+.dida-quadrant__empty {
+  margin: auto;
+  color: var(--color-muted);
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: center;
+}
+
+.dida-task {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 12px;
+  background: var(--dida-ink-3);
+  box-shadow: inset 3px 0 0 var(--dida-quadrant-accent);
+  cursor: pointer;
+  transition: background-color var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out);
+}
+
+.dida-task:hover {
+  border-color: var(--color-line-strong);
+  background: var(--dida-ink-4);
+}
+
+.dida-task__body {
+  min-width: 0;
+  flex: 1;
+}
+
+.dida-task__title {
+  display: block;
+  overflow: hidden;
+  color: var(--color-fg);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dida-task__meta {
+  display: flex;
+  gap: 8px;
+  overflow: hidden;
+  margin-top: 4px;
+  color: var(--color-muted);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.dida-task__meta span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dida-priority {
+  flex: none;
+  border: 1px solid var(--color-line);
+  border-radius: 999px;
+  padding: 2px 8px;
+  background: var(--dida-ink-4);
+  color: var(--color-muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.dida-priority--high {
+  border-color: var(--dida-ember);
+  color: var(--dida-ember);
+}
+
+.dida-priority--medium {
+  border-color: var(--dida-honey);
+  color: var(--dida-honey);
+}
+
+.dida-priority--low {
+  border-color: var(--dida-sky);
+  color: var(--dida-sky);
+}
+
+.dida-ledger {
+  overflow: hidden;
+  border: 1px solid var(--color-line);
+  border-radius: 20px;
+  background: var(--dida-ink-2);
+}
+
+.dida-ledger th {
+  border-bottom: 1px solid var(--color-line-strong);
+  background: var(--dida-ink-3);
+  color: var(--color-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.dida-ledger td {
+  border-bottom: 1px solid var(--color-line);
+  color: var(--color-fg);
+}
+
+.dida-ledger tbody tr {
+  transition: background-color var(--dur-1) var(--ease-out);
+}
+
+.dida-ledger tbody tr:hover {
+  background: var(--dida-ink-3);
+}
+
+.dida-ledger tbody tr.dida-row--done {
+  color: var(--color-muted);
+}
+
+.dida-ledger tbody tr.dida-row--high td:first-child {
+  box-shadow: inset 3px 0 0 var(--dida-ember);
+}
+
+.dida-ledger tbody tr.dida-row--medium td:first-child {
+  box-shadow: inset 3px 0 0 var(--dida-honey);
+}
+
+.dida-ledger tbody tr.dida-row--low td:first-child {
+  box-shadow: inset 3px 0 0 var(--dida-sky);
+}
+
+.dida-statusbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 16px;
+  border-top: 1px solid var(--color-line);
+  padding-top: 12px;
+  color: var(--color-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.dida-statusbar__grow {
+  flex: 1;
+}
+
+.dida-state {
+  min-height: 220px;
+  border: 1px solid var(--color-line);
+  border-radius: 20px;
+  background: var(--dida-ink-2);
+  padding: 28px;
+}
+
+.dida-state h1 {
+  margin: 0 0 20px;
+  font-size: 24px;
+  font-weight: 650;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  text-wrap: balance;
+}
+
+.dida-gate {
+  max-width: 680px;
+  margin: 0 auto;
+}
+
+@media (max-width: 960px) {
+  .dida-topbar {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+
+  .dida-actions {
+    justify-content: flex-start;
+  }
+
+  .dida-matrix {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+  }
+
+  .dida-quadrant,
+  .dida-quadrant:nth-child(2n),
+  .dida-quadrant:nth-child(n + 3) {
+    border-right: 0;
+    border-bottom: 1px solid var(--color-line);
+  }
+
+  .dida-quadrant:last-child {
+    border-bottom: 0;
+  }
+}
+
+@media (max-width: 640px) {
+  .dida-shell {
+    padding: 16px;
+    border-radius: 20px;
+  }
+
+  .dida-brand h1 {
+    font-size: 24px;
+  }
+
+  .dida-pulse {
+    gap: 12px;
+  }
+
+  .dida-toolbar > * {
+    width: 100%;
+  }
+
+  .dida-ledger {
+    overflow-x: auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dida-task,
+  .dida-shell button,
+  .dida-ledger tbody tr {
+    transition: none;
+  }
+
+  .dida-shell .animate-spin {
+    animation: none;
+  }
+}

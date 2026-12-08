@@ -585,7 +585,8 @@ pub fn mcp_add(hub: &Hub, entry: &McpEntry, keys: &[TargetKey]) -> DeployReport 
 }
 
 /// 把一条**已存在**的 MCP 条目写到更多平台（界面上每行的「部署」）。
-/// 源条目从它所在的平台读回——优先本工具写入的（带标记、格式归一过），
+/// 源条目优先取 `hub.json` 里的清单配置（改一处即全平台生效）；清单里没有
+/// 或配置不完整时才从平台配置读回——优先本工具写入的（带标记、格式归一过），
 /// 否则退回任意平台上的同名条目；写入走与粘贴导入相同的冲突检查。
 pub fn mcp_deploy(hub: &Hub, name: &str, keys: &[TargetKey]) -> DeployReport {
     match mcp_source_entry(hub, name) {
@@ -595,7 +596,7 @@ pub fn mcp_deploy(hub: &Hub, name: &str, keys: &[TargetKey]) -> DeployReport {
             report.push(
                 false,
                 name,
-                "所有平台里都找不到这条 MCP，可能已被删除",
+                "清单里没有这条 MCP 的配置，所有平台里也找不到它",
                 &std::path::PathBuf::new(),
                 false,
             );
@@ -604,7 +605,32 @@ pub fn mcp_deploy(hub: &Hub, name: &str, keys: &[TargetKey]) -> DeployReport {
     }
 }
 
+/// 从 `data/hub.json` 的 `mcp.<name>.config` 取源条目。
+///
+/// hub.json 里存的是平台无关的原始 config（command / args / env / timeoutMs /
+/// disabled），用标准平台的 `from_body` 解析即可；`cwd` / `description` / `type`
+/// 这类平台专属字段不在 `McpEntry` 里，读进来自然被忽略。真正落盘时仍由
+/// `mcp_add` → `mcp::to_platform` 按目标平台转换，这里不写死任何平台格式。
+fn mcp_source_entry_from_hub(hub: &Hub, name: &str) -> Option<McpEntry> {
+    let text = std::fs::read_to_string(hub.data.join("hub.json")).ok()?;
+    let root: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let config = root.get("mcp")?.get(name)?.get("config")?;
+    if !config.is_object() {
+        return None;
+    }
+    let entry = mcp::from_body(name, config, TargetKey::QoderCn);
+    // 没有 command 说明这份 config 不完整（比如只有 description），
+    // 不能拿它去覆盖各平台已有的可用条目，交给平台读回的回退路径。
+    if entry.command.is_none() {
+        return None;
+    }
+    Some(entry)
+}
+
 fn mcp_source_entry(hub: &Hub, name: &str) -> Option<McpEntry> {
+    if let Some(entry) = mcp_source_entry_from_hub(hub, name) {
+        return Some(entry);
+    }
     let mut fallback = None;
     for target in targets::TARGETS {
         let Some(path) = hub.mcp_path(target.key) else {
@@ -973,6 +999,114 @@ mod tests {
         let raw = mcp::read_config(&hub.mcp_path(TargetKey::QoderCn).unwrap());
         let parsed = mcp::from_platform(&raw, TargetKey::QoderCn).unwrap();
         assert_eq!(parsed.args, Some(vec!["-y".to_string()]));
+    }
+
+    fn write_hub_json(dir: &std::path::Path, value: serde_json::Value) {
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("hub.json"), value.to_string()).unwrap();
+    }
+
+    /// 清单里的 config 必须压过平台文件——否则改 hub.json 一处不会全平台生效。
+    /// 旧代码只从平台读回，这里会拿到 "npx" 而不是 "from-hub"。
+    #[test]
+    fn mcp_source_entry_prefers_hub_config() {
+        let dir = tempfile::tempdir().unwrap();
+        write_hub_json(
+            dir.path(),
+            serde_json::json!({
+                "mcp": {
+                    "github": {
+                        "config": {
+                            "command": "from-hub",
+                            "args": ["hub-arg"],
+                            "env": {"TOKEN": "hub-token"},
+                            "timeoutMs": 12345,
+                            "type": "stdio"
+                        }
+                    }
+                }
+            }),
+        );
+        let hub = hub(dir.path());
+        // 平台侧放一份内容不同的同名条目；带归属标记，旧逻辑一定会选中它
+        write_entry(&hub, &entry("github"), TargetKey::QoderCn).unwrap();
+
+        let got = mcp_source_entry(&hub, "github").unwrap();
+        assert_eq!(got.command.as_deref(), Some("from-hub"));
+        assert_eq!(got.args, Some(vec!["hub-arg".to_string()]));
+        assert_eq!(
+            got.env,
+            Some(vec![("TOKEN".to_string(), "hub-token".to_string())])
+        );
+        assert_eq!(got.timeout_ms, Some(12345));
+    }
+
+    /// 清单里没有这个 MCP 时，退回原来的「从平台配置读回」路径。
+    #[test]
+    fn mcp_source_entry_falls_back_when_hub_has_no_config() {
+        let dir = tempfile::tempdir().unwrap();
+        write_hub_json(dir.path(), serde_json::json!({"mcp": {}}));
+        let hub = hub(dir.path());
+        write_entry(&hub, &entry("github"), TargetKey::QoderCn).unwrap();
+
+        let got = mcp_source_entry(&hub, "github").unwrap();
+        assert_eq!(got.command.as_deref(), Some("npx"));
+    }
+
+    /// 清单里有条目但 config 不完整（没有 command）时也不能覆盖平台上的可用条目。
+    #[test]
+    fn mcp_source_entry_falls_back_when_hub_config_is_incomplete() {
+        let dir = tempfile::tempdir().unwrap();
+        write_hub_json(
+            dir.path(),
+            serde_json::json!({"mcp": {"github": {"config": {"description": "还没配好"}}}}),
+        );
+        let hub = hub(dir.path());
+        write_entry(&hub, &entry("github"), TargetKey::QoderCn).unwrap();
+
+        let got = mcp_source_entry(&hub, "github").unwrap();
+        assert_eq!(got.command.as_deref(), Some("npx"));
+    }
+
+    /// 清单是平台无关的：取出来之后仍要按目标平台各自转换，不能写死某一种格式。
+    #[test]
+    fn mcp_deploy_converts_hub_config_per_platform() {
+        let dir = tempfile::tempdir().unwrap();
+        write_hub_json(
+            dir.path(),
+            serde_json::json!({
+                "mcp": {"github": {"config": {
+                    "command": "from-hub", "args": ["x"], "timeoutMs": 12345, "type": "stdio"
+                }}}
+            }),
+        );
+        let hub = hub(dir.path());
+        let report = mcp_deploy(&hub, "github", &[TargetKey::CodeBuddy, TargetKey::ZCode]);
+        assert_eq!(report.failed(), 0, "{}", report.summary());
+
+        let cb = mcp::read_config(&hub.mcp_path(TargetKey::CodeBuddy).unwrap());
+        let cb_body = mcp::entries_of(&cb, TargetKey::CodeBuddy)
+            .get("github")
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            cb_body.get("disabled"),
+            Some(&serde_json::Value::Bool(false))
+        );
+        assert!(mcp::written_by_us(&cb_body));
+
+        let zc = mcp::read_config(&hub.mcp_path(TargetKey::ZCode).unwrap());
+        let zc_body = mcp::entries_of(&zc, TargetKey::ZCode)
+            .get("github")
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            zc_body.get("enabled"),
+            Some(&serde_json::Value::Bool(true))
+        );
+        assert_eq!(zc_body.get("type").and_then(|v| v.as_str()), Some("stdio"));
+        assert_eq!(zc_body.get("timeoutMs").and_then(|v| v.as_u64()), Some(12345));
     }
 
     /// 统一删除连 foreign 条目一起清：那批原本会被 `mcp_remove` 当成冲突拒绝。

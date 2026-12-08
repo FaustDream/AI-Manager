@@ -1,0 +1,83 @@
+/* 启动画面：配色与唯一风格一致，见 src/index.css 的令牌表。
+   从 index.html 的内联 <style> 移出：Vite 在含空格的路径下无法解析内联样式代理。 */
+:root {
+  --splash-bg: oklch(100% 0 0);
+  --splash-fg: oklch(14.1% 0.005 285.823);
+  --splash-muted: oklch(55.2% 0.016 285.938);
+  --splash-line: oklch(92% 0.004 286.32);
+  --splash-accent: oklch(50% 0.16 258);
+}
+html,
+body {
+  margin: 0;
+  background: var(--splash-bg);
+}
+#splash {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 14px;
+  background: var(--splash-bg);
+  font: 14px/1.429 "Inter", "Noto Sans SC", system-ui, sans-serif;
+  color: var(--splash-fg);
+  transition: opacity 0.22s ease-out;
+}
+#splash[data-hide] {
+  opacity: 0;
+}
+.splash-mark {
+  width: 44px;
+  height: 44px;
+  object-fit: contain;
+  animation: splash-breathe 2.4s ease-in-out infinite;
+}
+.splash-name {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.splash-track {
+  width: 132px;
+  height: 2px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--splash-line);
+}
+.splash-track > span {
+  display: block;
+  width: 38%;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--splash-accent);
+  animation: splash-slide 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+@keyframes splash-slide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(320%);
+  }
+}
+@keyframes splash-breathe {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .splash-mark,
+  .splash-track > span {
+    animation: none;
+  }
+  .splash-track > span {
+    width: 100%;
+    opacity: 0.45;
+  }
+}

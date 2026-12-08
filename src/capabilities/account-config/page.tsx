@@ -1,11 +1,6 @@
-// 账号配置：按平台分卡片管理该平台自己的任务总闸、逐号开关与显示开关
-// → 定时任务（按类型各一条，含原内置任务）→ 运行参数（签到节奏、请求超时、
-// GET 重试、旅行记录条数、技能刷新间隔与 CodeBuddy 客户端目录）。
-//
-// 页面名保持宽泛，后续新增配置项不必再改导航；参数卡片叫「运行参数」而不是「账号配置」，
-// 免得以后加东西时名字不够用。保存仍走 config_set（整份覆盖），
-// 所以先取最新配置再只覆盖本页编辑的字段，不静默写回别处的改动。
-// 各平台的开关改动各自即时保存，不跟着参数一起提交。
+// 账号运行参数：嵌在设置页的「账号配置」标签里，不再占一级页面。
+// 定时任务已拆到独立一级页；这里只保留签到节奏、网络、旅行记录、
+// 技能刷新与 CodeBuddy 目录等本地参数。
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Section } from '@/components/ui/card';
@@ -16,8 +11,6 @@ import { toast } from '@/components/ui/toast';
 import { queryCmd, runCmd, useBusy } from '@/lib/cmd';
 import { numOr } from '@/lib/num';
 import type { AppConfig } from '@/lib/types';
-import { PlatformConfigCard } from './platform-config-card';
-import { ScheduleCard } from './schedule-card';
 
 export default function AccountConfigPage() {
   const qc = useQueryClient();
@@ -33,15 +26,9 @@ export default function AccountConfigPage() {
     if (!draft && config.data) setDraft(config.data);
   }, [config.data, draft]);
 
-  // 下面这只是「运行参数」区：另外两张卡片不依赖 draft，先渲染出来，
-  // 本地配置没到时只留一处细提示，不让整页跟着转圈。
   if (!draft) {
     return (
       <div className="flex flex-col gap-4">
-        <PlatformConfigCard />
-        <div id="account-task-schedule" className="scroll-mt-6">
-          <ScheduleCard />
-        </div>
         {config.isError ? (
           <div className="rounded-sm border border-line bg-card">
             <StateBlock
@@ -87,10 +74,6 @@ export default function AccountConfigPage() {
 
   return (
     <div className="flex flex-col gap-4">
-    <PlatformConfigCard />
-    <div id="account-task-schedule" className="scroll-mt-6">
-      <ScheduleCard />
-    </div>
     <Section
       title={<span className="text-md">运行参数</span>}
       note="data\config.toml · 越界值保存时按允许范围修正"

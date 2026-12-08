@@ -13,6 +13,7 @@ import {
   FolderInput,
   LayoutGrid,
   List,
+  ListPlus,
   ListTodo,
   Pencil,
   Plus,
@@ -28,18 +29,18 @@ import {
   Input,
   Notice,
   Picker,
-  Section,
   SkeletonBlock,
   StateBlock,
   Switch,
-  Tag,
+  Tooltip,
   cn,
   confirmAction,
   toast,
 } from '@/components/ui';
 import { DataTable } from '@/components/ui/table';
-import { queryCmd, runCmd } from '@/lib/cmd';
+import { errMsg, queryCmd, runCmd } from '@/lib/cmd';
 import type { DidaProject, DidaTask, DidaView } from '@/lib/types';
+import './dida.css';
 import { TaskEditor } from './editor';
 import { ProjectDialog } from './projectDialog';
 import { didaColumns, didaTrail, type DidaRow } from './columns';
@@ -64,25 +65,27 @@ const RANGES = [
   { value: '90', label: '最近 90 天' },
 ];
 
-/** 任务行低透明度语义底色：高=红、中=橙、低=蓝、无=透明；不用大面积高饱和填充。 */
-const ROW_PRIORITY_BG: Record<number, string> = {
-  5: 'bg-bad-soft/60',
-  3: 'bg-warn-soft/60',
-  1: 'bg-info-soft/60',
+/** 列表行的优先级只留一道内侧色脊，不铺满低饱和底色。 */
+const ROW_PRIORITY_CLASS: Record<number, string> = {
+  5: 'dida-row--high',
+  3: 'dida-row--medium',
+  1: 'dida-row--low',
   0: '',
 };
 
-const QUADRANTS: {
-  key: QuadrantKey;
-  title: string;
-  soft: string;
-  bar: string;
-}[] = [
-  { key: 'I', title: '重要且紧急', soft: 'bg-bad-soft/50', bar: 'bg-bad' },
-  { key: 'II', title: '重要不紧急', soft: 'bg-warn-soft/50', bar: 'bg-warn' },
-  { key: 'III', title: '不重要但紧急', soft: 'bg-info-soft/50', bar: 'bg-info' },
-  { key: 'IV', title: '不重要不紧急', soft: 'bg-ok-soft/50', bar: 'bg-ok' },
+const QUADRANTS: { key: QuadrantKey; title: string }[] = [
+  { key: 'I', title: '重要且紧急' },
+  { key: 'II', title: '重要不紧急' },
+  { key: 'III', title: '不重要但紧急' },
+  { key: 'IV', title: '不重要不紧急' },
 ];
+
+const PRIORITY_MARK: Record<number, string> = {
+  5: 'dida-priority--high',
+  3: 'dida-priority--medium',
+  1: 'dida-priority--low',
+  0: '',
+};
 
 const isoAt = (daysFromNow: number) => {
   const dt = new Date(Date.now() + daysFromNow * 86400000);
@@ -274,6 +277,17 @@ export default function DidaPage() {
     qc.invalidateQueries({ queryKey: ['dida-snapshot'] });
   }, [qc]);
 
+  // isFetching 同时驱动禁用与图标旋转：刷新期间的重复点击不另起一次请求。
+  const refreshSnapshot = async () => {
+    if (snapshotQ.isFetching) return;
+    const result = await snapshotQ.refetch();
+    if (result.isError) {
+      toast('刷新失败，请稍后重试', undefined, errMsg(result.error));
+      return;
+    }
+    toast('已刷新滴答清单数据');
+  };
+
   const openEditor = (task: DidaTask | null, parentId?: string) => {
     setEditing(task);
     setChildParent(parentId);
@@ -463,21 +477,27 @@ export default function DidaPage() {
   // ---- 未配置 / 加载中 / 出错 ----
   if (stateQ.isLoading) {
     return (
-      <Section title="滴答清单">
-        <SkeletonBlock rows={5} />
-      </Section>
+      <div className="dida-shell">
+        <div className="dida-state">
+          <h1>滴答清单</h1>
+          <SkeletonBlock rows={5} />
+        </div>
+      </div>
     );
   }
   if (stateQ.isError) {
     return (
-      <Section title="滴答清单">
-        <StateBlock
-          kind="error"
-          title="读不到滴答清单状态"
-          detail="后端没有响应，先看「日志 → 运行日志」里的原因。"
-          onRetry={() => void stateQ.refetch()}
-        />
-      </Section>
+      <div className="dida-shell">
+        <div className="dida-state">
+          <h1>滴答清单</h1>
+          <StateBlock
+            kind="error"
+            title="读不到滴答清单状态"
+            detail="后端没有响应，先看「日志 → 运行日志」里的原因。"
+            onRetry={() => void stateQ.refetch()}
+          />
+        </div>
+      </div>
     );
   }
   if (!configured || showTokenGate) {
@@ -519,98 +539,104 @@ export default function DidaPage() {
   }));
 
   return (
-    <div className="flex flex-col gap-4">
-      <Section
-        title="任务"
-        note={
-          <span className="inline-flex flex-wrap items-center gap-2">
-            <Tag tone="ok" dot className="rounded-full px-2.5">
-              已配置
-            </Tag>
-            <span className="text-xs text-muted tabular-nums">
-              {tab === 'open' ? `${openCount} 条待处理` : `${completed.length} 条已完成`}
-              {tab === 'open' && overdueCount > 0 && ` · ${overdueCount} 条逾期`}
-            </span>
+    <div className="dida-shell">
+      <header className="dida-topbar">
+        <div className="dida-brand">
+          <span className="dida-brand__mark" aria-hidden>
+            <CheckCheck size={22} />
           </span>
-        }
-        actions={
-          <div className="flex flex-wrap items-center justify-end gap-2">
+          <div className="min-w-0">
+            <h1>滴答清单</h1>
+            <p>当前清单：{selectedProject?.name ?? '全部清单'}</p>
+          </div>
+        </div>
+        <div className="dida-pulse" aria-label="任务概览">
+          <div className="dida-pulse__item">
+            <span className="dida-pulse__value tabular-nums">{openCount}</span>
+            <span className="dida-pulse__label">待处理</span>
+          </div>
+          <div className="dida-pulse__item dida-pulse__item--alert">
+            <span className="dida-pulse__value tabular-nums">{overdueCount}</span>
+            <span className="dida-pulse__label">逾期</span>
+          </div>
+          <div className="dida-pulse__item">
+            <span className="dida-pulse__value tabular-nums">{completed.length}</span>
+            <span className="dida-pulse__label">已完成</span>
+          </div>
+        </div>
+        <div className="dida-actions">
+          <Segmented
+            label="任务状态"
+            value={tab}
+            onChange={(next: Tab) => {
+              setTab(next);
+              setSelected(new Set());
+            }}
+            options={[
+              { value: 'open', label: '待处理', icon: ListTodo },
+              { value: 'done', label: '已完成', icon: Archive },
+            ]}
+          />
+          {tab === 'open' && !isNoteProject && (
             <Segmented
-              label="任务状态"
-              value={tab}
-              onChange={(next: Tab) => {
-                setTab(next);
-                setSelected(new Set());
-              }}
+              label="任务视图"
+              value={mode}
+              onChange={setMode}
               options={[
-                { value: 'open', label: '待处理', icon: ListTodo },
-                { value: 'done', label: '已完成', icon: Archive },
+                { value: 'list', label: '列表', icon: List },
+                { value: 'quadrant', label: '四象限', icon: LayoutGrid },
               ]}
             />
-            {tab === 'open' && !isNoteProject && (
-              <Segmented
-                label="任务视图"
-                value={mode}
-                onChange={setMode}
-                options={[
-                  { value: 'list', label: '列表', icon: List },
-                  { value: 'quadrant', label: '四象限', icon: LayoutGrid },
-                ]}
-              />
-            )}
-            <span className="mx-0.5 h-5 w-px bg-line" aria-hidden />
+          )}
+          <Tooltip content={'刷新滴答清单数据\n从滴答重新拉取任务与清单，当前筛选与视图不变'}>
             <Button
               size="sm"
               variant="ghost"
               className="h-8 w-8 px-0"
               aria-label="刷新数据"
-              onClick={() => void snapshotQ.refetch()}
+              onClick={() => void refreshSnapshot()}
+              disabled={snapshotQ.isFetching}
             >
-              <RefreshCw size={16} />
+              <RefreshCw size={16} className={cn(snapshotQ.isFetching && 'animate-spin')} aria-hidden />
             </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              className="h-8 w-8 px-0"
-              aria-label="编辑当前清单"
-              onClick={() => {
-                setEditingProject(selectedProject);
-                setProjectDialogOpen(true);
-              }}
-              disabled={!selectedProject}
-            >
-              <Pencil size={16} />
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              className="h-8 w-8 px-0"
-              aria-label="新建清单"
-              onClick={() => {
-                setEditingProject(null);
-                setProjectDialogOpen(true);
-              }}
-            >
+          </Tooltip>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-8 w-8 px-0"
+            aria-label="编辑当前清单"
+            onClick={() => {
+              setEditingProject(selectedProject);
+              setProjectDialogOpen(true);
+            }}
+            disabled={!selectedProject}
+          >
+            <Pencil size={16} />
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-8 w-8 px-0"
+            aria-label="新建清单"
+            onClick={() => {
+              setEditingProject(null);
+              setProjectDialogOpen(true);
+            }}
+          >
+            <ListPlus size={16} />
+          </Button>
+          {tab === 'open' && (
+            <Button size="md" variant="primary" onClick={() => openEditor(null)}>
               <Plus size={16} />
+              新建任务
             </Button>
-            {tab === 'open' && (
-              <Button
-                size="md"
-                variant="primary"
-                className="text-sm"
-                onClick={() => openEditor(null)}
-              >
-                <Plus size={16} />
-                新建任务
-              </Button>
-            )}
-          </div>
-        }
-        flush
-      >
-        {stateError && (
-          <div className="px-4 pt-4">
-            <Notice tone="warn">
+          )}
+        </div>
+      </header>
+
+      {stateError && (
+        <div className="dida-notices">
+          <Notice tone="warn">
               {stateError}
               <Button
                 size="sm"
@@ -623,9 +649,9 @@ export default function DidaPage() {
             </Notice>
           </div>
         )}
-        {errors.length > 0 && (
-          <div className="flex flex-col gap-2 px-4 pt-4">
-            {errors.map((err) => (
+      {errors.length > 0 && (
+        <div className="dida-notices">
+          {errors.map((err) => (
               <Notice key={err.partition} tone="warn">
                 「{err.partition}」分区读取失败：{err.message}，其余数据照常显示。
               </Notice>
@@ -633,9 +659,9 @@ export default function DidaPage() {
           </div>
         )}
 
-        <div className="flex flex-wrap items-end gap-3 border-b border-line bg-bg/40 px-4 py-3">
-          <Field
-            label="清单"
+      <div className="dida-toolbar">
+        <Field
+          label="清单"
             htmlFor="dida-project-picker"
             className="min-w-[180px] flex-1 sm:max-w-xs"
           >
@@ -730,8 +756,11 @@ export default function DidaPage() {
               清除筛选
             </Button>
           )}
-          <div className="ml-auto flex items-center gap-3">
+          <div className="dida-toolbar__spacer" />
+          <div className="dida-switch">
+            <label htmlFor="dida-show-completed">显示已完成</label>
             <Switch
+              id="dida-show-completed"
               checked={showCompleted}
               onCheckedChange={setShowCompleted}
               label="显示已完成"
@@ -740,82 +769,66 @@ export default function DidaPage() {
           </div>
         </div>
 
-        {undo && (
-          <div className="border-b border-line px-4 py-3">
-            <Notice tone="warn">
-              已删除「{undo.task.title}」。
-              <Button size="sm" variant="soft" className="ml-2" onClick={() => void restore()}>
-                撤销（按原字段重建）
-              </Button>
-              <Button size="sm" variant="ghost" className="ml-1" onClick={() => setUndo(null)}>
-                忽略
-              </Button>
-            </Notice>
-          </div>
-        )}
+      {undo && (
+        <div className="dida-notices">
+          <Notice tone="warn">
+            已删除「{undo.task.title}」。
+            <Button size="sm" variant="soft" className="ml-2" onClick={() => void restore()}>
+              撤销（按原字段重建）
+            </Button>
+            <Button size="sm" variant="ghost" className="ml-1" onClick={() => setUndo(null)}>
+              忽略
+            </Button>
+          </Notice>
+        </div>
+      )}
 
-        {selected.size > 0 && (
-          <div className="flex flex-wrap items-center gap-2 border-b border-line bg-accent-soft/40 px-4 py-3">
-            <span className="inline-flex items-center rounded-full bg-card px-2.5 py-1 text-xs font-medium text-accent-strong tabular-nums shadow-card">
-              已选 {selected.size} 条
-            </span>
-            {tab === 'open' && (
-              <>
-                <Button
-                  size="sm"
-                  variant="soft"
-                  className="text-sm"
-                  onClick={() => void bulkComplete()}
-                >
-                  <CheckCheck size={16} />
-                  批量完成
+      {selected.size > 0 && (
+        <div className="dida-selection">
+          <span className="dida-selection__count">已选 {selected.size} 条</span>
+          {tab === 'open' && (
+            <>
+              <Button size="sm" variant="soft" onClick={() => void bulkComplete()}>
+                <CheckCheck size={16} />
+                批量完成
+              </Button>
+              <Picker
+                label="移动到清单"
+                className="w-36"
+                value={moveTarget}
+                onValueChange={setMoveTarget}
+                placeholder="移动到…"
+                options={projects
+                  .filter((p) => !p.closed)
+                  .map((p) => ({ value: p.id, label: p.name }))}
+              />
+              {moveTarget && (
+                <Button size="sm" variant="soft" onClick={() => void bulkMove()}>
+                  <FolderInput size={16} />
+                  确认移动
                 </Button>
-                <Picker
-                  label="移动到清单"
-                  className="w-36"
-                  value={moveTarget}
-                  onValueChange={setMoveTarget}
-                  placeholder="移动到…"
-                  options={projects
-                    .filter((p) => !p.closed)
-                    .map((p) => ({ value: p.id, label: p.name }))}
-                />
-                {moveTarget && (
-                  <Button
-                    size="sm"
-                    variant="soft"
-                    className="text-sm"
-                    onClick={() => void bulkMove()}
-                  >
-                    <FolderInput size={16} />
-                    确认移动
-                  </Button>
-                )}
-              </>
-            )}
-            <Button
-              size="sm"
-              variant="danger"
-              className="text-sm"
-              onClick={() => void bulkDelete()}
-            >
-              <Trash2 size={16} />
-              批量删除
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              className="h-8 w-8 px-0"
-              aria-label="取消选择"
-              onClick={() => setSelected(new Set())}
-            >
-              <X size={16} />
-            </Button>
-          </div>
-        )}
+              )}
+            </>
+          )}
+          <Button size="sm" variant="danger" onClick={() => void bulkDelete()}>
+            <Trash2 size={16} />
+            批量删除
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-8 w-8 px-0"
+            aria-label="取消选择"
+            onClick={() => setSelected(new Set())}
+          >
+            <X size={16} />
+          </Button>
+        </div>
+      )}
 
+      <main className="dida-main">
         {snapshotQ.isError ? (
-          <div className="p-4">
+          <div className="dida-state">
             <StateBlock
               kind="error"
               title="读不到滴答数据"
@@ -824,163 +837,159 @@ export default function DidaPage() {
             />
           </div>
         ) : showQuadrant ? (
-          <div className="grid gap-4 p-4 sm:grid-cols-2">
+          <div className="dida-matrix">
             {quadrantGroups.map((q) => (
-              <div key={q.key} className={`flex flex-col rounded-lg border border-line ${q.soft}`}>
-                <header className="flex items-center gap-2 border-b border-line px-4 py-3">
-                  <span className={`h-2.5 w-2.5 rounded-full ${q.bar}`} aria-hidden />
-                  <span className="text-sm font-semibold text-fg">{q.key}</span>
-                  <span className="text-xs text-muted">{q.title}</span>
-                  <span className="ml-auto rounded-full bg-card px-2 py-0.5 text-xs text-fg2 tabular-nums shadow-card">
-                    {q.tasks.length}
-                  </span>
+              <section
+                key={q.key}
+                className={`dida-quadrant dida-quadrant--${q.key.toLowerCase()}`}
+              >
+                <header className="dida-quadrant__head">
+                  <span className="dida-quadrant__index">{q.key}</span>
+                  <h2>{q.title}</h2>
+                  <span className="dida-quadrant__count">{q.tasks.length}</span>
                 </header>
-                <div className="flex min-h-24 flex-col gap-2 p-3">
+                <div className="dida-quadrant__body">
                   {q.tasks.length === 0 ? (
-                    <p className="px-2 py-4 text-center text-xs text-muted">没有任务</p>
+                    <p className="dida-quadrant__empty">没有任务</p>
                   ) : (
-                    q.tasks.map((task) => (
-                      <div
-                        key={task.id}
-                        role="button"
-                        tabIndex={0}
-                        onClick={() => openEditor(task)}
-                        onKeyDown={(event) => {
-                          if (event.key === 'Enter' || event.key === ' ') {
-                            event.preventDefault();
-                            openEditor(task);
-                          }
-                        }}
-                        className="flex cursor-pointer items-center gap-2 rounded-lg border border-line bg-card px-2.5 py-2 transition-colors duration-[var(--dur-1)] hover:border-line-strong"
-                      >
-                        <Checkbox
-                          checked={isCompleted(task)}
-                          aria-label={`${isCompleted(task) ? '恢复' : '完成'}「${task.title}」`}
-                          onChange={() =>
-                            isCompleted(task) ? void reopenTask(task) : void completeTask(task)
-                          }
-                          onClick={(event) => event.stopPropagation()}
-                        />
-                        <div className="min-w-0 flex-1">
-                          <span className="block truncate text-sm text-fg">{task.title}</span>
-                          <span className="block truncate text-xs text-muted">
-                            {projectNames.get(task.project_id) ?? task.project_id}
-                            {formatDueInZone(
-                              task.due_date,
-                              task.is_all_day,
-                              isCompleted(task),
-                              task.time_zone,
-                            )
-                              ? ` · ${formatDueInZone(task.due_date, task.is_all_day, isCompleted(task), task.time_zone)?.text}`
-                              : ''}
+                    q.tasks.map((task) => {
+                      const due = formatDueInZone(
+                        task.due_date,
+                        task.is_all_day,
+                        isCompleted(task),
+                        task.time_zone,
+                      );
+                      return (
+                        <div
+                          key={task.id}
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => openEditor(task)}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter' || event.key === ' ') {
+                              event.preventDefault();
+                              openEditor(task);
+                            }
+                          }}
+                          className="dida-task"
+                        >
+                          <Checkbox
+                            checked={isCompleted(task)}
+                            aria-label={`${isCompleted(task) ? '恢复' : '完成'}「${task.title}」`}
+                            onChange={() =>
+                              isCompleted(task) ? void reopenTask(task) : void completeTask(task)
+                            }
+                            onClick={(event) => event.stopPropagation()}
+                          />
+                          <div className="dida-task__body">
+                            <span className="dida-task__title">{task.title}</span>
+                            <span className="dida-task__meta">
+                              <span>{projectNames.get(task.project_id) ?? task.project_id}</span>
+                              {due && <span>{due.text}</span>}
+                            </span>
+                          </div>
+                          <span className={cn('dida-priority', PRIORITY_MARK[task.priority])}>
+                            {task.priority === 0 ? '无' : String(task.priority)}
                           </span>
                         </div>
-                        <Tag
-                          tone={PRIORITY_TAG_TONE[task.priority] ?? 'muted'}
-                          className="rounded-full px-2.5"
-                        >
-                          {task.priority === 0 ? '无' : String(task.priority)}
-                        </Tag>
-                      </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
-              </div>
+              </section>
             ))}
           </div>
         ) : (
-          <div className="m-4 overflow-hidden rounded-lg border border-line bg-card">
+          <div className="dida-ledger">
             <DataTable<DidaRow>
               columns={didaColumns({
-              projectNames: projectId === '' ? projectNames : undefined,
-              onToggleItem:
-                tab === 'open' ? (t, i, d) => void toggleItem(t, i, d) : undefined,
-            })}
-            rows={rows}
-            rowKey={(row) => row.task.id}
-            loading={snapshotQ.isLoading}
-            skeletonRows={6}
-            stickyHead
-            rowClassName={(row) =>
-              [
-                isCompleted(row.task) ? 'opacity-60' : '',
-                ROW_PRIORITY_BG[row.task.priority] ?? '',
-              ]
-                .filter(Boolean)
-                .join(' ')
-            }
-            lead={{
-              width: 32,
-              cell: (row) => (
-                <Checkbox
-                  checked={selected.has(row.task.id)}
-                  aria-label={`选择「${row.task.title}」`}
-                  onChange={(event) =>
-                    setSelected((set) => {
-                      const next = new Set(set);
-                      if (event.target.checked) next.add(row.task.id);
-                      else next.delete(row.task.id);
-                      return next;
-                    })
+                projectNames: projectId === '' ? projectNames : undefined,
+                onToggleItem:
+                  tab === 'open' ? (t, i, d) => void toggleItem(t, i, d) : undefined,
+              })}
+              rows={rows}
+              rowKey={(row) => row.task.id}
+              loading={snapshotQ.isLoading}
+              skeletonRows={6}
+              stickyHead
+              rowClassName={(row) =>
+                [
+                  isCompleted(row.task) ? 'dida-row--done' : '',
+                  ROW_PRIORITY_CLASS[row.task.priority] ?? '',
+                ]
+                  .filter(Boolean)
+                  .join(' ')
+              }
+              lead={{
+                width: 32,
+                cell: (row) => (
+                  <Checkbox
+                    checked={selected.has(row.task.id)}
+                    aria-label={`选择「${row.task.title}」`}
+                    onChange={(event) =>
+                      setSelected((set) => {
+                        const next = new Set(set);
+                        if (event.target.checked) next.add(row.task.id);
+                        else next.delete(row.task.id);
+                        return next;
+                      })
+                    }
+                  />
+                ),
+              }}
+              trail={didaTrail(
+                (task) => void completeTask(task),
+                (task) => openEditor(task),
+                (task) => void deleteTask(task),
+                tab === 'open' ? (task) => openEditor(null, task.id) : undefined,
+                (task) => void reopenTask(task),
+              )}
+              empty={
+                <StateBlock
+                  kind="empty"
+                  title={
+                    mixedPool.length === 0
+                      ? tab === 'done'
+                        ? '这个区间里没有已完成任务'
+                        : '没有待处理任务'
+                      : '没有匹配的任务'
+                  }
+                  detail={
+                    mixedPool.length === 0
+                      ? tab === 'done'
+                        ? '换一个更长的时间区间，或先在滴答里完成几条任务。'
+                        : '先在滴答里写一条任务，或把清单切到「全部清单」。'
+                      : '当前筛选把任务挡住了，不是任务丢了。'
+                  }
+                  action={
+                    mixedPool.length > 0 && filtered.length === 0 ? (
+                      <Button size="sm" variant="soft" onClick={clearFilters}>
+                        清除筛选
+                      </Button>
+                    ) : undefined
                   }
                 />
-              ),
-            }}
-            trail={didaTrail(
-              (task) => void completeTask(task),
-              (task) => openEditor(task),
-              (task) => void deleteTask(task),
-              tab === 'open' ? (task) => openEditor(null, task.id) : undefined,
-              (task) => void reopenTask(task),
-            )}
-            empty={
-              <StateBlock
-                kind="empty"
-                title={
-                  mixedPool.length === 0
-                    ? tab === 'done'
-                      ? '这个区间里没有已完成任务'
-                      : '没有待处理任务'
-                    : '没有匹配的任务'
-                }
-                detail={
-                  mixedPool.length === 0
-                    ? tab === 'done'
-                      ? '换一个更长的时间区间，或先在滴答里完成几条任务。'
-                      : '先在滴答里写一条任务，或把清单切到「全部清单」。'
-                    : '当前筛选把任务挡住了，不是任务丢了。'
-                }
-                action={
-                  mixedPool.length > 0 && filtered.length === 0 ? (
-                    <Button size="sm" variant="soft" onClick={clearFilters}>
-                      清除筛选
-                    </Button>
-                  ) : undefined
-                }
-              />
-            }
-            />
-          </div>
-        )}
-
-        {rows.length > 0 && (
-          <div className="flex items-center gap-3 border-t border-line px-4 py-2.5">
-            <Checkbox
-              checked={rows.length > 0 && rows.every((r) => selected.has(r.task.id))}
-              aria-label="全选当前列表"
-              onChange={(event) =>
-                setSelected(event.target.checked ? new Set(rows.map((r) => r.task.id)) : new Set())
               }
             />
-            <span className="text-xs text-fg2">全选当前列表</span>
-            <span className="flex-1" />
-            <span className="text-xs text-muted tabular-nums">
-              显示 {rows.length} / 匹配 {filtered.length}
-            </span>
-            <span className="text-xs text-muted">子项可直接勾选</span>
           </div>
         )}
-      </Section>
+      </main>
+
+      {rows.length > 0 && (
+        <footer className="dida-statusbar">
+          <Checkbox
+            checked={rows.length > 0 && rows.every((r) => selected.has(r.task.id))}
+            aria-label="全选当前列表"
+            onChange={(event) =>
+              setSelected(event.target.checked ? new Set(rows.map((r) => r.task.id)) : new Set())
+            }
+          />
+          <span>全选当前列表</span>
+          <span className="dida-statusbar__grow" />
+          <span className="tabular-nums">显示 {rows.length} / 匹配 {filtered.length}</span>
+          <span>子项可直接勾选</span>
+        </footer>
+      )}
 
       <TaskEditor
         open={editorOpen}
@@ -1015,14 +1024,6 @@ export default function DidaPage() {
   );
 }
 
-/** 四象限卡片里的优先级标签语气。 */
-const PRIORITY_TAG_TONE: Record<number, 'bad' | 'warn' | 'accent' | 'muted'> = {
-  5: 'bad',
-  3: 'warn',
-  1: 'accent',
-  0: 'muted',
-};
-
 type DidaSnapshotLike = {
   configured: boolean;
   projects: DidaProject[];
@@ -1051,35 +1052,38 @@ function TokenGate({ onSaved, reason }: { onSaved: () => void; reason?: string |
     toast('已连接滴答清单');
   };
   return (
-    <Section title="连接滴答清单">
-      <div className="flex flex-col gap-3">
-        {reason && <Notice tone="warn">{reason}</Notice>}
-        <StateBlock
-          kind="empty"
-          title="还没有连接滴答清单"
-          detail="在滴答清单网页版 → 头像 → 设置 → 账户与安全 → API 口令 生成一串口令，粘贴到下面。口令只经本机加密保存，不进日志。"
-        />
-        <Field label="API 口令" htmlFor="dida-token">
-          <Input
-            id="dida-token"
-            type="password"
-            value={token}
-            autoComplete="off"
-            placeholder="粘贴滴答清单 API 口令"
-            onChange={(event) => setToken(event.target.value)}
+    <div className="dida-shell">
+      <div className="dida-state dida-gate">
+        <h1>连接滴答清单</h1>
+        <div className="flex flex-col gap-3">
+          {reason && <Notice tone="warn">{reason}</Notice>}
+          <StateBlock
+            kind="empty"
+            title="还没有连接滴答清单"
+            detail="在滴答清单网页版 → 头像 → 设置 → 账户与安全 → API 口令 生成一串口令，粘贴到下面。口令只经本机加密保存，不进日志。"
           />
-        </Field>
-        <div>
-          <Button variant="primary" loading={saving} onClick={() => void save()}>
-            保存并连接
-          </Button>
+          <Field label="API 口令" htmlFor="dida-token">
+            <Input
+              id="dida-token"
+              type="password"
+              value={token}
+              autoComplete="off"
+              placeholder="粘贴滴答清单 API 口令"
+              onChange={(event) => setToken(event.target.value)}
+            />
+          </Field>
+          <div>
+            <Button variant="primary" loading={saving} onClick={() => void save()}>
+              保存并连接
+            </Button>
+          </div>
         </div>
       </div>
-    </Section>
+    </div>
   );
 }
 
-/** 分段控件：同一组模式只允许一个选中项，选中态用白底小阴影从灰底胶囊里抬起来。 */
+/** 分段控件：同一组模式只允许一个选中项，选中态在控制台轨道里抬一档。 */
 function Segmented<T extends string>({
   label,
   value,
@@ -1095,7 +1099,7 @@ function Segmented<T extends string>({
     <div
       role="group"
       aria-label={label}
-      className="inline-flex items-center gap-1 rounded-full bg-bg/60 p-1"
+      className="dida-segment inline-flex items-center gap-1"
     >
       {options.map((option) => {
         const active = option.value === value;
@@ -1108,11 +1112,7 @@ function Segmented<T extends string>({
             variant="ghost"
             aria-pressed={active}
             onClick={() => onChange(option.value)}
-            className={cn(
-              'h-6 rounded-full px-2.5 text-sm',
-              active &&
-                'bg-card text-fg shadow-[0_1px_2px_rgba(15,23,42,.08)] enabled:hover:bg-card',
-            )}
+            className={cn('h-6 px-2.5', active && 'enabled:hover:bg-card')}
           >
             {Icon && <Icon size={16} aria-hidden />}
             {option.label}

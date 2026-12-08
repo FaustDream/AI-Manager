@@ -43,11 +43,11 @@ pub const TASKS: &[TaskDef] = &[
     },
     TaskDef {
         key: "travel",
-        label: "猫猫旅行",
-        hint: "自动派出与领取；还要在账号详情里打开自动旅行",
+        label: "猫猫旅行领取",
+        hint: "自动派出并领取奖励；还要在账号详情里打开自动旅行",
         capability: "travel",
         schedule_action: "travel_round",
-        schedule_label: "猫猫旅行",
+        schedule_label: "猫猫旅行领取",
         default_enabled: true,
     },
     TaskDef {

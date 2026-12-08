@@ -903,6 +903,54 @@ fn follow_set_and_list_roundtrip() {
 }
 
 #[test]
+fn follow_progress_reports_missing_without_guessing() {
+    let (_dir, db) = setup();
+    let mut draft = sample("bilibili", "1");
+    draft.media.aired_episodes = Some(12);
+    upsert(&db, &[draft], "2026-11-25").unwrap();
+    follow_set(&db, "bilibili:1", Some("watching"), "2026-11-26").unwrap();
+
+    // 没记录进度就是未知，不能把「没填」当成「看了 0 集」。
+    let row = &follow_list(&db, &[]).unwrap()[0];
+    assert_eq!(row.watched_episodes, None);
+    assert_eq!(row.missing_episodes, None);
+
+    follow_progress_set(&db, "bilibili:1", Some(3), "2026-11-27").unwrap();
+    let row = &follow_list(&db, &[]).unwrap()[0];
+    assert_eq!(row.watched_episodes, Some(3));
+    assert_eq!(row.missing_episodes, Some(9));
+
+    // 进度超过已播只说明「全看完了」，不能出现负数。
+    follow_progress_set(&db, "bilibili:1", Some(99), "2026-11-28").unwrap();
+    assert_eq!(follow_list(&db, &[]).unwrap()[0].missing_episodes, Some(0));
+
+    follow_progress_set(&db, "bilibili:1", None, "2026-11-29").unwrap();
+    let row = &follow_list(&db, &[]).unwrap()[0];
+    assert_eq!(row.watched_episodes, None);
+    assert_eq!(row.missing_episodes, None);
+    assert!(follow_progress_set(&db, "bilibili:404", Some(1), "2026-11-29").is_err());
+
+    // 取消收藏要清掉进度，重新收藏不能读回上次的已看数。
+    follow_progress_set(&db, "bilibili:1", Some(4), "2026-11-30").unwrap();
+    follow_set(&db, "bilibili:1", None, "2026-11-30").unwrap();
+    follow_set(&db, "bilibili:1", Some("watching"), "2026-12-01").unwrap();
+    assert_eq!(follow_list(&db, &[]).unwrap()[0].watched_episodes, None);
+}
+
+#[test]
+fn manga_progress_uses_chapter_count() {
+    let (_dir, db) = setup();
+    let mut draft = sample("bilibili", "manga");
+    draft.media.kind = "manga".into();
+    draft.media.chapter_count = Some(30);
+    upsert(&db, &[draft], "2026-11-25").unwrap();
+    follow_set(&db, "bilibili:manga", Some("watching"), "2026-11-26").unwrap();
+    follow_progress_set(&db, "bilibili:manga", Some(12), "2026-11-27").unwrap();
+    let row = &follow_list(&db, &[]).unwrap()[0];
+    assert_eq!(row.missing_episodes, Some(18));
+}
+
+#[test]
 fn merge_moves_follow_to_target_and_keeps_existing_state() {
     let (_dir, db) = setup();
     // 年份错开让两行共存（ingest 二级匹配只合并同年同题）
@@ -915,13 +963,15 @@ fn merge_moves_follow_to_target_and_keeps_existing_state() {
     })
     .unwrap();
 
-    // 分支 A：target 未收藏 → follow 整行搬移到 target
+    // 分支 A：target 未收藏 → follow 与进度整行搬移到 target
     follow_set(&db, "iqiyi:2", Some("want"), "2026-11-26").unwrap();
+    follow_progress_set(&db, "iqiyi:2", Some(5), "2026-11-26").unwrap();
     merge_candidates(&db, "bilibili:1", "iqiyi:2", true, "2026-11-27").unwrap();
     let rows = follow_list(&db, &[]).unwrap();
     assert_eq!(rows.len(), 1, "follow 跟到 target，不产生第二行");
     assert_eq!(rows[0].media.key, "bilibili:1");
     assert_eq!(rows[0].state, "want");
+    assert_eq!(rows[0].watched_episodes, Some(5), "追剧进度不能随合并丢失");
 
     // 分支 B：target 已收藏 → 保留 target 的状态，败者收藏删除
     let mut older2 = sample("tencent", "3");
@@ -929,10 +979,143 @@ fn merge_moves_follow_to_target_and_keeps_existing_state() {
     upsert(&db, &[older2], "2026-11-27").unwrap();
     follow_set(&db, "bilibili:1", Some("watching"), "2026-11-28").unwrap();
     follow_set(&db, "tencent:3", Some("done"), "2026-11-28").unwrap();
+    follow_progress_set(&db, "bilibili:1", Some(8), "2026-11-28").unwrap();
+    follow_progress_set(&db, "tencent:3", Some(2), "2026-11-28").unwrap();
     merge_candidates(&db, "bilibili:1", "tencent:3", true, "2026-11-29").unwrap();
     let rows = follow_list(&db, &[]).unwrap();
     assert_eq!(rows.len(), 1, "合并后收藏行不能重复");
     assert_eq!(rows[0].media.key, "bilibili:1");
     assert_eq!(rows[0].state, "watching", "target 已收藏时保留 target 的状态");
+    assert_eq!(rows[0].watched_episodes, Some(8), "target 已有进度时保留 target 的进度");
+}
+
+#[test]
+fn purge_foreign_keeps_domestic_and_mixed_media_without_orphans() {
+    let (_dir, db) = setup();
+    let mut foreign = sample("tvmaze", "only-f");
+    foreign.media.title = "纯国外测试".into();
+    foreign.media.year = Some(2011);
+    foreign.media.aliases = vec!["别名F".into()];
+    foreign.media.genres = vec!["Drama".into()];
+    foreign.media.regions = vec!["US".into()];
+    foreign.media.platforms = vec!["TVmaze".into()];
+    foreign.media.cast = vec!["演员F".into()];
+    foreign.ratings = vec![rating("tvmaze", "audience", 8.0, 10.0)];
+    foreign.seasons = vec![CatalogSeason {
+        source: "tvmaze".into(),
+        external_id: "s-f".into(),
+        number: Some(1),
+        ..Default::default()
+    }];
+    foreign.releases = vec![episode("e-f", "2026-01-01")];
+
+    let mut domestic = sample("bilibili", "only-d");
+    domestic.media.title = "纯国内测试".into();
+    domestic.media.year = Some(2012);
+
+    let mut mixed = sample("anilist", "mixed-f");
+    mixed.media.title = "混合来源测试".into();
+    mixed.media.year = Some(2013);
+    mixed.external_ids = vec![CatalogExternalId {
+        source: "youku".into(),
+        external_id: "mixed-d".into(),
+    }];
+    mixed.ratings = vec![rating("anilist", "audience", 7.0, 10.0)];
+    upsert(
+        &db,
+        &[foreign, domestic, mixed],
+        "2026-12-01T00:00:00Z",
+    )
+    .unwrap();
+
+    // 草稿装不下的关联表直接建行，覆盖级联清单里的每一个表。
+    follow_set(&db, "tvmaze:only-f", Some("want"), "2026-12-01").unwrap();
+    db.write(|conn| {
+        conn.execute(
+            "INSERT INTO episodes(source,external_id,media_key,season,number,title)
+             VALUES ('tvmaze','ep-f','tvmaze:only-f',1,'1','E1')",
+            [],
+        )?;
+        conn.execute(
+            "INSERT INTO manga_chapters(source,external_id,media_key,number,title)
+             VALUES ('mangadex','ch-f','tvmaze:only-f','1','C1')",
+            [],
+        )?;
+        conn.execute(
+            "INSERT INTO media_dupe_candidates(key_a,key_b,reason,status,created_at)
+             VALUES ('tvmaze:only-f','bilibili:only-d','标题相似','open','2026-12-01')",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    assert_eq!(purge_foreign_media(&db).unwrap(), 1);
+    let keys = db
+        .read(|conn| {
+            let mut stmt = conn.prepare("SELECT key FROM media ORDER BY key")?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
+        })
+        .unwrap();
+    assert_eq!(keys, vec!["anilist:mixed-f", "bilibili:only-d"]);
+
+    db.read(|conn| {
+        for table in [
+            "media_reviews",
+            "media_ratings",
+            "seasons",
+            "episodes",
+            "manga_chapters",
+            "release_schedules",
+            "media_external_ids",
+            "media_aliases",
+            "media_genres",
+            "media_regions",
+            "media_platforms",
+            "media_people",
+            "media_source_info",
+            "media_follows",
+        ] {
+            let count: i64 = conn.query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE media_key='tvmaze:only-f'"),
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(count, 0, "{table} 残留已删条目的孤儿行");
+        }
+        let dupes: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM media_dupe_candidates
+             WHERE key_a='tvmaze:only-f' OR key_b='tvmaze:only-f'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(dupes, 0, "疑似重复候选仍指向已删条目");
+
+        // 保留条目的关联行不能有附带损伤，混合来源两侧 ID 都要还在。
+        for (table, key) in [
+            ("media_external_ids", "anilist:mixed-f"),
+            ("media_ratings", "anilist:mixed-f"),
+            ("media_source_info", "anilist:mixed-f"),
+            ("media_external_ids", "bilibili:only-d"),
+        ] {
+            let count: i64 = conn.query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE media_key=?1"),
+                [key],
+                |r| r.get(0),
+            )?;
+            assert!(count > 0, "{table} 中 {key} 的关联行被误删");
+        }
+        let mixed_ids: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM media_external_ids WHERE media_key='anilist:mixed-f'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(mixed_ids, 2, "混合来源的国内外部 ID 必须保留");
+        Ok(())
+    })
+    .unwrap();
 }
 

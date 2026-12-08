@@ -195,6 +195,10 @@ pub struct CatalogFollowRow {
     pub latest_episode: Option<String>,
     /// 未来最近一次计划发行日期（无为空）
     pub next_release: Option<String>,
+    /// 用户记录的已看集数 / 已读章节；未记录为空，不替用户猜进度
+    pub watched_episodes: Option<u32>,
+    /// 已播（或已出章节）减去已看；任一侧未知则为空
+    pub missing_episodes: Option<u32>,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -288,6 +292,9 @@ pub struct CatalogSyncRequest {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(export, export_to = "../../src/lib/types/"))]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+// 来源状态是持久化快照：字段只会随版本新增，旧记录缺新键时必须能读回来
+// （scope 就是后加的，缺 default 会让整条状态反序列化失败、采集页空白）。
+#[serde(default)]
 pub struct CatalogSourceStatus {
     pub source: String,
     pub label: String,

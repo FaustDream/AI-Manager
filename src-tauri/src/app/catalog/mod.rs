@@ -258,6 +258,14 @@ impl Service {
         blocking(move || store::follow_set(&db, &key, state.as_deref(), &now)).await?
     }
 
+    pub async fn follow_progress_set(&self, key: String, watched: Option<u32>) -> Result<()> {
+        if key.trim().is_empty() {
+            return Err(AppError::new(ErrorKind::Invalid, "资料条目 ID 不能为空"));
+        }
+        let db = self.db.clone(); let key = key.trim().to_string(); let now = now_text();
+        blocking(move || store::follow_progress_set(&db, &key, watched, &now)).await?
+    }
+
     pub async fn follow_list(&self, states: Option<Vec<String>>) -> Result<Vec<CatalogFollowRow>> {
         let db = self.db.clone();
         let states = states.unwrap_or_default();
@@ -358,7 +366,9 @@ impl Service {
         let jobs = self.jobs().await?;
         let mut resumed = Vec::new();
         let mut report = CatalogRefreshReport::default();
-        for state in states.iter().filter(|s| s.enabled && s.implemented && s.configured && s.cursor.is_some() && matches!(s.status.as_str(), "partial" | "failed" | "running")) {
+        for state in states.iter().filter(|s| s.enabled && s.implemented && s.configured && s.cursor.is_some() && matches!(s.status.as_str(), "partial" | "failed" | "running"))
+            // 续跑历史中断任务同样会触发国外采集，暂停口径下必须一并挡住。
+            .filter(|s| !sources::FOREIGN_SOURCES.contains(&s.source.as_str())) {
             if let Some(job) = jobs.iter().find(|j| j.source == state.source) {
                 let result = self.retry(job.id.clone()).await?;
                 report.added += result.added; report.updated += result.updated; report.releases += result.releases;
@@ -366,6 +376,8 @@ impl Service {
             }
         }
         let selected = states.iter().filter(|s| s.enabled && s.implemented && s.configured && !resumed.contains(&s.source))
+            // 自动采集暂停国外源；手动 catalog_refresh 显式指定仍可用，不动 enabled 配置。
+            .filter(|s| !sources::FOREIGN_SOURCES.contains(&s.source.as_str()))
             .filter(|s| detail_due || full_due || !matches!(s.source.as_str(), "bangumi" | "kitsu" | "omdb" | "mal") || s.last_success.is_none())
             .map(|s| s.source.clone()).collect();
         let fresh = self.refresh(CatalogSyncRequest { sources: Some(selected), mode: Some(if full_due { "full" } else { "incremental" }.into()), ..Default::default() }).await?;

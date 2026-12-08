@@ -50,6 +50,77 @@ export function dockSpread(scales: readonly number[], base: number): number[] {
   });
 }
 
+/** 拖动开始时冻结的一个槽位（相对视口的布局坐标，不含 transform）。 */
+export interface DockSlotRect {
+  id: string;
+  left: number;
+  right: number;
+  center: number;
+}
+
+/**
+ * 落点翻面的死区（px）。指针停在图标中心线上时，`before` 会在 true/false 间反复
+ * 翻转；而「插到前一个还是后一个」直接决定整排让位是 0 还是整整一个位宽，
+ * 于是拖动看起来在反复来回弹。死区把中心线附近变成一个「保持原判」的带。
+ */
+const FLIP_DEADZONE = 10;
+/** 粘滞容差（px）：上一个落点仍覆盖指针时保持它，避免相邻槽位之间来回跳。 */
+const STICKY_SLOP = 3;
+
+/**
+ * 拖动落点：在冻结槽位里找离指针最近的一个，返回它以及「插在它前面还是后面」。
+ *
+ * 只比横坐标，不读实时几何——图标让位会改 transform，拿实时 rect 做命中测试会
+ * 「让位→指针下变空→撤销→弹回→又命中」自激抖动。指针落在图标之间的空隙时
+ * 取最近槽而不是判成无落点：否则指针每扫过一条缝，整排让位就全撤一次。
+ * 拖离整条 Dock 超过 `slack` 才视为「不要了」。
+ *
+ * `previous` 传入上一次的落点，用于两处防抖：粘滞（槽位内移动不换槽）与
+ * 翻面死区（中心线附近不来回切前后）。没有它时退化为纯就近判定。
+ */
+export function nearestSlot(
+  slots: readonly DockSlotRect[],
+  x: number,
+  excludeId: string,
+  previous?: { id: string; before: boolean } | null,
+  slack = 60,
+): { id: string; before: boolean } | null {
+  // 1) 粘滞：上一个落点仍罩着指针就继续用它。图标宽 46px，指针在同一个图标内
+  //    移动时没必要换槽；只有越过它的边界才重新找最近的。
+  let chosen: DockSlotRect | null = null;
+  if (previous) {
+    const held = slots.find((slot) => slot.id === previous.id);
+    if (held && x >= held.left - STICKY_SLOP && x <= held.right + STICKY_SLOP) {
+      chosen = held;
+    }
+  }
+
+  let gap = 0;
+  if (!chosen) {
+    let nearestGap = Number.POSITIVE_INFINITY;
+    for (const slot of slots) {
+      // 源项原位仍占着空间，拿它当落点等于「没动」
+      if (slot.id === excludeId) continue;
+      const distance = x < slot.left ? slot.left - x : x > slot.right ? x - slot.right : 0;
+      if (distance < nearestGap) {
+        nearestGap = distance;
+        chosen = slot;
+      }
+    }
+    gap = nearestGap;
+  }
+  if (!chosen || gap > slack) return null;
+
+  // 2) 翻面死区：同一个槽位里，只有明确越过中心线 ± 死区才改「前/后」。
+  if (previous && previous.id === chosen.id) {
+    const before = previous.before
+      ? x <= chosen.center + FLIP_DEADZONE
+      : x < chosen.center - FLIP_DEADZONE;
+    return { id: chosen.id, before };
+  }
+  return { id: chosen.id, before: x < chosen.center };
+}
+
 /** 落点 → 拖动项移动后的下标；落点无效时返回 -1（不做让位动画）。 */
 export function dropIndex(
   ids: readonly string[],

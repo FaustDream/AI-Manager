@@ -75,6 +75,12 @@ pub(crate) fn bootstrap(conn: &Connection) -> Result<()> {
             created_at TEXT NOT NULL, updated_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_media_follows_state ON media_follows(state, updated_at DESC);
+        -- 追剧进度：只记用户明确填过的已看集数；没有记录时 missing 保持未知，不猜「看过」。
+        CREATE TABLE IF NOT EXISTS media_follow_progress (
+            media_key TEXT PRIMARY KEY REFERENCES media(key),
+            watched_episodes INTEGER NOT NULL CHECK(watched_episodes >= 0),
+            updated_at TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS media_dupe_candidates (
             key_a TEXT NOT NULL, key_b TEXT NOT NULL, reason TEXT NOT NULL,
             status TEXT NOT NULL DEFAULT 'open', created_at TEXT NOT NULL,
@@ -1747,6 +1753,23 @@ fn merge_row_into(conn: &Connection, target: &str, loser: &str, now: &str) -> Re
             params![loser, target],
         )?;
     }
+    // 追剧进度跟收藏走：target 已有进度就保留 target 的，否则整行搬移。
+    let target_has_progress: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM media_follow_progress WHERE media_key=?1)",
+            [target],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(false);
+    if target_has_progress {
+        conn.execute("DELETE FROM media_follow_progress WHERE media_key=?1", params![loser])?;
+    } else {
+        conn.execute(
+            "UPDATE media_follow_progress SET media_key=?2 WHERE media_key=?1",
+            params![loser, target],
+        )?;
+    }
     conn.execute("DELETE FROM media_dupe_candidates WHERE key_a=?1 OR key_b=?1",
         params![loser],
     )?;
@@ -1783,6 +1806,78 @@ pub fn merge_candidates(db: &Db, keep: &str, drop: &str, merge: bool, now: &str)
     })
 }
 
+/// 永久清除只被国外源采集的条目。挂了任一国内源外部 ID 的作品必须保留——
+/// 混合来源删掉会连带丢国内侧数据。regions 与 media.source 都是首采单值，
+/// 不反映多源归属，不能拿来判定。
+pub fn purge_foreign_media(db: &Db) -> Result<usize> {
+    let foreign = super::sources::FOREIGN_SOURCES;
+    let domestic = super::sources::DOMESTIC_SOURCES;
+    let foreign_ph = vec!["?"; foreign.len()].join(",");
+    let domestic_ph = vec!["?"; domestic.len()].join(",");
+    let targets = format!(
+        "SELECT m.key FROM media m
+         WHERE EXISTS(SELECT 1 FROM media_external_ids e
+                      WHERE e.media_key=m.key AND e.source IN ({foreign_ph}))
+           AND NOT EXISTS(SELECT 1 FROM media_external_ids e
+                          WHERE e.media_key=m.key AND e.source IN ({domestic_ph}))"
+    );
+    db.write(|conn| {
+        let tx = conn.unchecked_transaction()?;
+        // 先把待删集合固定下来：级联删除会动 media_external_ids，
+        // 判定条件必须在任何删除之前求值一次，否则集合会在过程中漂移。
+        tx.execute_batch(
+            "DROP TABLE IF EXISTS purge_foreign_targets;
+             CREATE TEMP TABLE purge_foreign_targets(key TEXT PRIMARY KEY);",
+        )?;
+        let values: Vec<Value> = foreign
+            .iter()
+            .chain(domestic.iter())
+            .map(|source| Value::Text((*source).to_string()))
+            .collect();
+        tx.prepare(&format!("INSERT INTO purge_foreign_targets(key) {targets}"))?
+            .execute(params_from_iter(values))?;
+
+        // 这些表都没有 ON DELETE CASCADE；reviews 的外键指向 ratings，顺序不能反。
+        for table in [
+            "media_reviews",
+            "media_ratings",
+            "seasons",
+            "episodes",
+            "manga_chapters",
+            "release_schedules",
+            "media_external_ids",
+            "media_aliases",
+            "media_genres",
+            "media_regions",
+            "media_platforms",
+            "media_people",
+            "media_source_info",
+            "media_follows",
+            "media_follow_progress",
+        ] {
+            tx.execute(
+                &format!(
+                    "DELETE FROM {table} WHERE media_key IN (SELECT key FROM purge_foreign_targets)"
+                ),
+                [],
+            )?;
+        }
+        tx.execute(
+            "DELETE FROM media_dupe_candidates
+             WHERE key_a IN (SELECT key FROM purge_foreign_targets)
+                OR key_b IN (SELECT key FROM purge_foreign_targets)",
+            [],
+        )?;
+        let removed = tx.execute(
+            "DELETE FROM media WHERE key IN (SELECT key FROM purge_foreign_targets)",
+            [],
+        )?;
+        tx.execute("DROP TABLE purge_foreign_targets", [])?;
+        tx.commit()?;
+        Ok(removed)
+    })
+}
+
 pub const FOLLOW_STATES: &[&str] = &["want", "watching", "shelve", "done"];
 
 /// 设置/取消追剧收藏。state=None = 取消收藏（整行删除）。
@@ -1805,19 +1900,53 @@ pub fn follow_set(db: &Db, key: &str, state: Option<&str>, now: &str) -> Result<
             return Err(invalid("资料条目不存在，可能已被合并；请重新打开详情"));
         }
         match state {
-            Some(state) => conn.execute(
-                "INSERT INTO media_follows(media_key,state,created_at,updated_at)
-                 VALUES (?1,?2,?3,?4)
-                 ON CONFLICT(media_key) DO UPDATE SET state=excluded.state,updated_at=excluded.updated_at",
-                params![key, state, now, now],
-            )?,
-            None => conn.execute("DELETE FROM media_follows WHERE media_key=?1", params![key])?,
+            Some(state) => {
+                conn.execute(
+                    "INSERT INTO media_follows(media_key,state,created_at,updated_at)
+                     VALUES (?1,?2,?3,?4)
+                     ON CONFLICT(media_key) DO UPDATE SET state=excluded.state,updated_at=excluded.updated_at",
+                    params![key, state, now, now],
+                )?;
+            }
+            None => {
+                conn.execute("DELETE FROM media_follows WHERE media_key=?1", params![key])?;
+                // 取消收藏要把进度一起清掉：否则重新收藏时会读到上次遗留的已看数。
+                conn.execute("DELETE FROM media_follow_progress WHERE media_key=?1", params![key])?;
+            }
         };
         Ok(())
     })
 }
 
-/// 「我的追剧」列表：收藏条目 + 最近发行 / 最近集数 / 即将更新。
+/// 设置追剧进度。watched=None = 清除进度（回到未知），不把「没填」当「看了 0 集」。
+pub fn follow_progress_set(db: &Db, key: &str, watched: Option<u32>, now: &str) -> Result<()> {
+    db.write(|conn| {
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM media WHERE key=?1)",
+                [key],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(false);
+        if !exists {
+            return Err(invalid("资料条目不存在，可能已被合并；请重新打开详情"));
+        }
+        match watched {
+            Some(value) => conn.execute(
+                "INSERT INTO media_follow_progress(media_key,watched_episodes,updated_at)
+                 VALUES (?1,?2,?3)
+                 ON CONFLICT(media_key) DO UPDATE SET watched_episodes=excluded.watched_episodes,
+                     updated_at=excluded.updated_at",
+                params![key, value, now],
+            )?,
+            None => conn.execute("DELETE FROM media_follow_progress WHERE media_key=?1", params![key])?,
+        };
+        Ok(())
+    })
+}
+
+/// 「我的追剧」列表：收藏条目 + 最近发行 / 最近集数 / 即将更新 / 已看与待补。
 pub fn follow_list(db: &Db, states: &[String]) -> Result<Vec<CatalogFollowRow>> {
     db.read(|conn| {
         let mut sql = "SELECT m.payload,f.state,f.updated_at,
@@ -1825,8 +1954,10 @@ pub fn follow_list(db: &Db, states: &[String]) -> Result<Vec<CatalogFollowRow>> 
                 (SELECT r.episode FROM release_schedules r WHERE r.media_key=m.key
                      ORDER BY r.date DESC,r.local_time DESC,r.key LIMIT 1) AS latest_episode,
                 (SELECT MIN(r.date) FROM release_schedules r WHERE r.media_key=m.key
-                     AND r.date>date('now','localtime')) AS next_release
-             FROM media_follows f JOIN media m ON m.key=f.media_key".to_string();
+                     AND r.date>date('now','localtime')) AS next_release,
+                p.watched_episodes
+             FROM media_follows f JOIN media m ON m.key=f.media_key
+             LEFT JOIN media_follow_progress p ON p.media_key=m.key".to_string();
         if !states.is_empty() {
             let placeholders = states.iter().map(|_| "?").collect::<Vec<_>>().join(",");
             sql.push_str(&format!(" WHERE f.state IN ({placeholders})"));
@@ -1834,13 +1965,24 @@ pub fn follow_list(db: &Db, states: &[String]) -> Result<Vec<CatalogFollowRow>> 
         sql.push_str(" ORDER BY latest DESC,m.updated_at DESC,m.key");
         let mut stmt = conn.prepare(&sql)?;
         let map_row = |r: &Row<'_>| -> rusqlite::Result<CatalogFollowRow> {
+            let media: CatalogMedia = json_row(r, 0)?;
+            let watched: Option<i64> = r.get(6)?;
+            let watched = watched.and_then(|value| u32::try_from(value).ok());
+            // 漫画用章节数，剧集用已播集数；两者都没有就不算 missing。
+            let aired = media.aired_episodes.or(media.chapter_count);
+            let missing = match (aired, watched) {
+                (Some(total), Some(seen)) => Some(total.saturating_sub(seen)),
+                _ => None,
+            };
             Ok(CatalogFollowRow {
-                media: json_row(r, 0)?,
+                media,
                 state: r.get(1)?,
                 updated_at: r.get(2)?,
                 latest_release: r.get(3)?,
                 latest_episode: r.get(4)?,
                 next_release: r.get(5)?,
+                watched_episodes: watched,
+                missing_episodes: missing,
             })
         };
         let rows = if states.is_empty() {

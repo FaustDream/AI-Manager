@@ -389,14 +389,6 @@ pub async fn dispatch(state: &AppState, name: &str, v: &Value) -> Result<Value, 
             to_json(cmd::accounts::account_reauth_start(state, iid).await)
         }
         "account_refresh_all" => to_json(cmd::accounts::account_refresh_all(state).await),
-        "account_refresh_credential" => {
-            let iid = arg(v, "iid")?;
-            to_json(cmd::accounts::account_refresh_credential(state, iid).await)
-        }
-        "account_refresh_credentials" => {
-            let iids = arg(v, "iids")?;
-            to_json(cmd::accounts::account_refresh_credentials(state, iids).await)
-        }
         "account_rotation_preview" => {
             to_json(cmd::accounts::account_rotation_preview(state).await)
         }
@@ -457,10 +449,6 @@ pub async fn dispatch(state: &AppState, name: &str, v: &Value) -> Result<Value, 
         }
         "account_codebuddy_targets" => {
             to_json(cmd::accounts::account_codebuddy_targets(state).await)
-        }
-        "account_restore_sessions" => {
-            let iid = arg(v, "iid")?;
-            to_json(cmd::accounts::account_restore_sessions(state, iid).await)
         }
         "account_uid" => {
             let iid = arg(v, "iid")?;
@@ -868,6 +856,44 @@ pub async fn dispatch(state: &AppState, name: &str, v: &Value) -> Result<Value, 
         "catalog_follow_set" => {
             let (key, follow_state) = (arg(v, "key")?, arg(v, "state")?);
             to_json(cmd::catalog::catalog_follow_set(state, key, follow_state).await)
+        }
+        "catalog_follow_progress_set" => {
+            let (key, watched) = (arg(v, "key")?, arg(v, "watched")?);
+            to_json(cmd::catalog::catalog_follow_progress_set(state, key, watched).await)
+        }
+        "catalog_purge_foreign" => to_json(cmd::catalog::catalog_purge_foreign(state).await),
+
+        // ------------------------------------------------------------ downloader
+        "downloader_analyze" => {
+            let url = arg(v, "url")?;
+            to_json(cmd::downloader::downloader_analyze(state, url).await)
+        }
+        "downloader_start" => {
+            let (url, format_id, download_type) =
+                (arg(v, "url")?, arg(v, "format_id")?, arg(v, "download_type")?);
+            to_json(cmd::downloader::downloader_start(state, url, format_id, download_type).await)
+        }
+        "downloader_cancel" => {
+            let id = arg(v, "id")?;
+            to_json(cmd::downloader::downloader_cancel(state, id).await)
+        }
+        "downloader_retry" => {
+            let id = arg(v, "id")?;
+            to_json(cmd::downloader::downloader_retry(state, id).await)
+        }
+        "downloader_remove" => {
+            let id = arg(v, "id")?;
+            to_json(cmd::downloader::downloader_remove(state, id).await)
+        }
+        "downloader_clear" => to_json(cmd::downloader::downloader_clear(state).await),
+        "downloader_tasks" => to_json(cmd::downloader::downloader_tasks(state).await),
+        "downloader_settings_get" => {
+            to_json(cmd::downloader::downloader_settings_get(state).await)
+        }
+        "downloader_settings_set" => {
+            let (output_dir, yt_dlp_path, ffmpeg_path) =
+                (arg(v, "output_dir")?, arg(v, "yt_dlp_path")?, arg(v, "ffmpeg_path")?);
+            to_json(cmd::downloader::downloader_settings_set(state, output_dir, yt_dlp_path, ffmpeg_path).await)
         }
 
         // ------------------------------------------------------------ schedule

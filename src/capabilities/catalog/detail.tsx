@@ -6,7 +6,7 @@ import { DataTable, type Column } from '@/components/ui/table';
 import { errMsg, queryCmd, runCmd } from '@/lib/cmd';
 import type { CatalogRating, CatalogRelease, CatalogSeason, CatalogSourceInfo, CatalogDupeCandidate, CatalogFollowRow } from '@/lib/types';
 import { Poster, ReleaseStamp } from './cards';
-import { followLabel, kindLabel, listOrUnknown, originalRating, platformSearchUrl, provenanceText, ratingCategory, regionsLabel, safeMetadataUrl, sourceLabel, statusLabel, textOrUnknown } from './helpers';
+import { followLabel, kindLabel, listOrUnknown, originalRating, platformSearchUrl, progressText, provenanceText, ratingCategory, regionsLabel, safeMetadataUrl, sourceLabel, statusLabel, textOrUnknown } from './helpers';
 
 export function MetadataLink({ source, url }: { source: string; url: string | null }) {
   const verified = safeMetadataUrl(source, url);
@@ -74,6 +74,12 @@ export function CatalogDetailDrawer({ mediaKey, onClose }: { mediaKey: string | 
     await qc.invalidateQueries({ queryKey: ['catalog', 'follow'] });
     await followQ.refetch();
   };
+  const setProgress = async (watched: number | null) => {
+    if (mediaKey === null) return;
+    if ((await runCmd('catalog_follow_progress_set', { key: mediaKey, watched })) === undefined) return;
+    await qc.invalidateQueries({ queryKey: ['catalog', 'follow'] });
+    await followQ.refetch();
+  };
 
   const handleMerge = async (candidate: CatalogDupeCandidate, merge: boolean) => {
     if (!media) return;
@@ -113,6 +119,20 @@ export function CatalogDetailDrawer({ mediaKey, onClose }: { mediaKey: string | 
                 ]} />
                 <Button type="button" size="sm" variant="ghost" onClick={() => void setFollow(null)}>取消收藏</Button>
                 <span className="text-xs text-muted">在追的作品有新发行时，会在「我的追剧」标记并弹桌面通知</span>
+                <div className="flex w-full flex-wrap items-center gap-2 border-t border-line pt-2 text-xs">
+                  <span className="text-muted">已看进度</span>
+                  <span className="tabular-nums text-fg2">{progressText(follow)}</span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={media.aired_episodes === null && media.chapter_count === null}
+                    onClick={() => void setProgress(media.aired_episodes ?? media.chapter_count ?? null)}
+                  >
+                    标为全看
+                  </Button>
+                  {follow.watched_episodes !== null && <Button type="button" size="sm" variant="ghost" onClick={() => void setProgress(null)}>清除进度</Button>}
+                </div>
               </> : <>
                 <Button type="button" size="sm" variant="soft" onClick={() => void setFollow('watching')}>＋ 加入追剧</Button>
                 <Picker label="追剧状态" value="" size="sm" onValueChange={(next) => void setFollow(next)} options={[

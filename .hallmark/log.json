@@ -1,0 +1,32 @@
+[
+ {
+  "scope": "app",
+  "shape": "app screen",
+  "theme": "custom",
+  "axes": "paper dark / display grotesk / accent warm",
+  "hero": "command rail with live counts and one primary action",
+  "nav": "project shell bottom dock",
+  "footer": "status bar",
+  "imagery": "none; product data only",
+  "photos": [],
+  "entry": "dida custom control board",
+  "fingerprint": [
+   "command-rail",
+   "priority-matrix",
+   "ledger",
+   "toolbar",
+   "statusbar"
+  ],
+  "sections": [
+   "command rail",
+   "toolbar",
+   "priority matrix / ledger",
+   "status bar"
+  ],
+  "signature": "priority matrix",
+  "waived": [],
+  "prompt": "Make the Dida page visually distinctive",
+  "date": "2026-12-08",
+  "mode": "build"
+ }
+]

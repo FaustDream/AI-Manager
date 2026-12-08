@@ -61,11 +61,8 @@ import type {
   Preview,
   PurgeReport,
   RefreshReport,
-  RefreshCredentialOutcome,
-  RefreshCredentialsReport,
   RotationPreview,
   RotationReport,
-  RestoreOutcome,
   RewardCredits,
   RecentClaim,
   RefreshRoundReport,
@@ -104,6 +101,10 @@ import type {
   ExportRequest,
   OrdersExportReport,
   CacheSummary,
+  DownloadType,
+  DownloaderMedia,
+  DownloaderTask,
+  DownloaderSettings,
 } from './types';
 
 /** 每个命令一行：JS 入参。省略 `State`/`AppHandle` 这类注入参数。 */
@@ -134,8 +135,6 @@ export interface CmdArgs {
   account_login_start: { platform: string };
   account_reauth_start: { iid: string };
   account_refresh_all: void;
-  account_refresh_credential: { iid: string };
-  account_refresh_credentials: { iids?: string[] | null };
   account_rotation_preview: void;
   account_rotation_run: {
     iids?: string[] | null;
@@ -157,7 +156,6 @@ export interface CmdArgs {
   account_switch: { iid: string };
   account_switch_codebuddy: { iid: string; target: 'software' | 'idea' };
   account_codebuddy_targets: void;
-  account_restore_sessions: { iid: string };
   account_uid: { iid: string };
   account_current: void;
   account_switchable: void;
@@ -260,9 +258,11 @@ export interface CmdArgs {
   catalog_merge: { request: CatalogMergeRequest };
   catalog_follow_list: { states?: string[] | null };
   catalog_follow_set: { key: string; state?: string | null };
+  catalog_follow_progress_set: { key: string; watched?: number | null };
   catalog_source_set: { source: string; enabled: boolean; token?: string | null; clear_key?: boolean };
   catalog_retry: { id: string };
   catalog_facets: { query: CatalogQuery };
+  catalog_purge_foreign: void;
   system_health: void;
   platform_capabilities: void;
   platform_features: void;
@@ -328,6 +328,19 @@ export interface CmdArgs {
   orders_export: { request: ExportRequest };
   orders_clear: void;
   orders_cache_summary: void;
+  downloader_analyze: { url: string };
+  downloader_start: { url: string; format_id?: string | null; download_type: DownloadType };
+  downloader_cancel: { id: string };
+  downloader_retry: { id: string };
+  downloader_remove: { id: string };
+  downloader_clear: void;
+  downloader_tasks: void;
+  downloader_settings_get: void;
+  downloader_settings_set: {
+    output_dir?: string | null;
+    yt_dlp_path?: string | null;
+    ffmpeg_path?: string | null;
+  };
 }
 
 /** 每个命令一行：成功返回值（Result<T, _> 只留 T）。 */
@@ -358,8 +371,6 @@ export interface CmdReturn {
   account_login_start: LoginStart;
   account_reauth_start: LoginStart;
   account_refresh_all: RefreshReport;
-  account_refresh_credential: RefreshCredentialOutcome;
-  account_refresh_credentials: RefreshCredentialsReport;
   account_rotation_preview: RotationPreview;
   account_rotation_run: RotationReport;
   // 后端未为状态单独生成类型，按契约内联
@@ -377,7 +388,6 @@ export interface CmdReturn {
   account_switch: SwitchResult;
   account_switch_codebuddy: SwitchResult;
   account_codebuddy_targets: CodebuddyTargetStatus[];
-  account_restore_sessions: RestoreOutcome;
   account_uid: string;
   account_current: string[];
   account_switchable: string[];
@@ -465,9 +475,11 @@ export interface CmdReturn {
   catalog_merge: string;
   catalog_follow_list: CatalogFollowRow[];
   catalog_follow_set: string;
+  catalog_follow_progress_set: string;
   catalog_source_set: CatalogSourceStatus[];
   catalog_retry: CatalogRefreshReport;
   catalog_facets: CatalogFacets;
+  catalog_purge_foreign: number;
   system_health: HealthReport;
   platform_capabilities: CapabilityMatrix;
   platform_features: FeatureMatrix;
@@ -521,6 +533,15 @@ export interface CmdReturn {
   orders_export: OrdersExportReport;
   orders_clear: number;
   orders_cache_summary: CacheSummary[];
+  downloader_analyze: DownloaderMedia;
+  downloader_start: string;
+  downloader_cancel: void;
+  downloader_retry: void;
+  downloader_remove: void;
+  downloader_clear: void;
+  downloader_tasks: DownloaderTask[];
+  downloader_settings_get: DownloaderSettings;
+  downloader_settings_set: void;
 }
 
 export type CmdName = keyof CmdReturn;
@@ -602,8 +623,6 @@ const CMD_LABELS: Record<string, string> = {
   account_login_start: '开始添加账号',
   account_reauth_start: '重新授权账号',
   account_refresh_all: '刷新账号状态',
-  account_refresh_credential: '刷新凭据',
-  account_refresh_credentials: '批量刷新凭据',
   account_rotation_preview: '预览凭据轮换',
   account_rotation_run: '批量轮换凭据',
   account_rotation_status: '读取轮换状态',
@@ -620,7 +639,6 @@ const CMD_LABELS: Record<string, string> = {
   account_switch: '切换登录',
   account_switch_codebuddy: '切换 CodeBuddy 登录',
   account_codebuddy_targets: '读取 CodeBuddy 登录状态',
-  account_restore_sessions: '恢复会话归属',
   account_uid: '复制账号 UID',
   account_current: '读取当前登录',
   account_add_prepare: '打开客户端登录页',
@@ -734,9 +752,11 @@ const CMD_LABELS: Record<string, string> = {
   catalog_merge: '合并疑似重复作品',
   catalog_follow_list: '读取我的追剧',
   catalog_follow_set: '设置追剧状态',
+  catalog_follow_progress_set: '记录追剧进度',
   catalog_source_set: '配置资料库数据源',
   catalog_retry: '重试资料库采集任务',
   catalog_facets: '读取剧集筛选值',
+  catalog_purge_foreign: '清除纯国外作品数据',
   log_export: '导出日志',
   log_clear: '清空日志',
   log_level: '调整日志级别',
@@ -761,6 +781,15 @@ const CMD_LABELS: Record<string, string> = {
   orders_export: '导出订单',
   orders_clear: '清空订单',
   orders_cache_summary: '读取订单数据概览',
+  downloader_analyze: '解析下载链接',
+  downloader_start: '开始下载',
+  downloader_cancel: '取消下载',
+  downloader_retry: '重试下载',
+  downloader_remove: '移除下载任务',
+  downloader_clear: '清空下载任务',
+  downloader_tasks: '读取下载任务',
+  downloader_settings_get: '读取下载设置',
+  downloader_settings_set: '保存下载设置',
 };
 
 /**
@@ -786,7 +815,6 @@ const KEY_ACTIONS = new Set<string>([
   'account_delete',
   'account_switch',
   'account_switch_codebuddy',
-  'account_restore_sessions',
   'account_reorder',
   'model_free_quota_refresh_all',
   'account_add_prepare',
@@ -837,6 +865,7 @@ const KEY_ACTIONS = new Set<string>([
   'catalog_refresh',
   'catalog_source_set',
   'catalog_retry',
+  'catalog_purge_foreign',
   'log_level',
   'log_export',
   'log_clear',
@@ -850,6 +879,12 @@ const KEY_ACTIONS = new Set<string>([
   'orders_logout',
   'orders_export',
   'orders_clear',
+  'downloader_start',
+  'downloader_cancel',
+  'downloader_retry',
+  'downloader_remove',
+  'downloader_clear',
+  'downloader_settings_set',
 ]);
 
 /** 这些参数是凭据，进日志前必须打码——执行动作是长期留存的。

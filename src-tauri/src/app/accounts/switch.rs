@@ -9,6 +9,7 @@ use super::credential::Credential;
 use super::repo;
 use super::{edition_of, uid_of};
 use crate::app::clients::Roots;
+use crate::app::config;
 use crate::app::db::Db;
 use crate::app::error::{AppError, ErrorKind, Result};
 use crate::app::log;
@@ -157,15 +158,16 @@ pub fn switch(db: &Db, roots: &Roots, iid: &str) -> Result<SwitchResult> {
             }
             Ok(_) => {}
             Err(e) => {
-                // 会话没关联上不影响登录态已经切好：给用户一条能自己重试的路
+                // 会话没关联上不影响登录态已经切好：交给后台按配置退避重试，不再让用户点第二次
                 log::item(
                     log::Item::new("切换账号", &subject, log::Outcome::Partial)
                         .step("关联历史会话")
                         .reason(e.message.clone())
-                        .evidence("处置=登录态已切好，可在账号上点「恢复对话」重试")
+                        .evidence("处置=登录态已切好，后台重试恢复会话")
                         .ms(started.elapsed().as_millis() as u64),
                 );
-                message.push_str("，历史会话未关联（可在账号上点「恢复对话」重试）");
+                spawn_restore_retry(roots.clone(), edition.to_string(), uid.to_string(), subject.clone());
+                message.push_str("，历史会话将在后台恢复");
             }
         }
     }
@@ -207,6 +209,42 @@ pub fn switch(db: &Db, roots: &Roots, iid: &str) -> Result<SwitchResult> {
         format!("切换登录：{} → {message}", identity.name),
     );
     Ok(SwitchResult { message })
+}
+
+/// 切换账号后恢复会话失败的后台重试。次数与退避表都来自 `[accounts]` 配置，
+/// 不另建轮询、不占用 UI；全部失败只落日志，不再让用户点第二个按钮。
+fn spawn_restore_retry(roots: Roots, edition: String, uid: String, subject: String) {
+    let settings = config::get().accounts;
+    let retries = settings.session_restore_retries;
+    let backoffs = settings.session_restore_backoff_secs;
+    std::thread::spawn(move || {
+        for attempt in 1..=retries {
+            let secs = backoffs
+                .get((attempt - 1) as usize)
+                .copied()
+                .or_else(|| backoffs.last().copied())
+                .unwrap_or(1);
+            std::thread::sleep(std::time::Duration::from_secs(secs));
+            match crate::app::sessions::restore::account(&roots, &edition, &uid, &subject) {
+                Ok(report) if report.changed_rows > 0 => {
+                    log::item(
+                        log::Item::new("恢复会话", &subject, log::Outcome::Ok)
+                            .step("后台重试")
+                            .reason(format!("第 {attempt} 次重试关联 {} 条", report.changed_rows)),
+                    );
+                    return;
+                }
+                Ok(_) => return,
+                Err(e) => {
+                    log::item(
+                        log::Item::new("恢复会话", &subject, log::Outcome::Fail)
+                            .step("后台重试")
+                            .reason(format!("第 {attempt}/{retries} 次失败：{}", e.message)),
+                    );
+                }
+            }
+        }
+    });
 }
 
 /// 用 WorkBuddy **国内版**账号的档案切换 CodeBuddy 家族客户端（CodeBuddy IDE / 插件）的登录。

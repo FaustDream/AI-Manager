@@ -8,12 +8,15 @@ use crate::app::paths;
 use chrono::Local;
 use serde::Serialize;
 use std::fs::{File, OpenOptions};
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 const MAX_BYTES: u64 = 5 * 1024 * 1024;
 const KEEP: u32 = 3;
+static TRACE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(export, export_to = "../../src/lib/types/"))]
@@ -47,11 +50,50 @@ impl Level {
     }
 }
 
-/// 结构化日志协议版本。新增字段默认带版本号，旧行缺省按 1 读。
-pub const LOG_SCHEMA_VERSION: u8 = 1;
+/// 结构化日志协议版本。v2 起带 `trace_id` 与 `labels`，旧行缺省字段为空。
+pub const LOG_SCHEMA_VERSION: u8 = 2;
 
 fn default_schema() -> u8 {
     LOG_SCHEMA_VERSION
+}
+
+/// 给没有批次号的单行一个可引用的链路号。
+/// 不依赖随机数：时间 + 进程内序号已经足够在日志里唯一定位，且没有额外依赖。
+fn next_trace_id() -> String {
+    let seq = TRACE_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("tr-{}-{:04x}", Local::now().timestamp_millis(), seq & 0xffff)
+}
+
+/// 统一补标签：写盘前做一次，调用点不用各自记得填。
+/// 有批次的行直接复用批次号作链路号——这是现有语义，不是另造一条 trace。
+fn decorate(line: &mut Line) {
+    if line.trace_id.is_none() {
+        line.trace_id = Some(
+            line.batch
+                .clone()
+                .unwrap_or_else(next_trace_id),
+        );
+    }
+    if line.labels.is_empty() {
+        let mut labels = BTreeMap::new();
+        labels.insert("module".to_string(), line.module.clone());
+        if let Some(v) = line.action.as_deref().filter(|v| !v.is_empty()) {
+            labels.insert("action".to_string(), v.to_string());
+        }
+        if let Some(v) = line.trigger.as_deref().filter(|v| !v.is_empty()) {
+            labels.insert("trigger".to_string(), v.to_string());
+        }
+        if let Some(v) = line.effective_outcome() {
+            labels.insert("outcome".to_string(), v.to_string());
+        }
+        if let Some(v) = line.subject.as_deref().filter(|v| !v.is_empty()) {
+            labels.insert("account".to_string(), v.to_string());
+        }
+        if let Some(v) = line.batch.as_deref().filter(|v| !v.is_empty()) {
+            labels.insert("batch".to_string(), v.to_string());
+        }
+        line.labels = labels;
+    }
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -102,6 +144,14 @@ pub struct Line {
     /// 批次号：批量动作的逐条记录都挂在同一个批次下
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch: Option<String>,
+    /// 链路号：同一批次的多行共用一个 id；没有批次的单行也会拿到独立 id，便于引用。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace_id: Option<String>,
+    /// 低基数标签：模块 / 动作 / 触发方 / 结果 / 主体。借 Loki 的标签索引思路，
+    /// 不索引正文也能把一次操作的相关行聚起来。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(feature = "ts", ts(type = "Record<string, string>"))]
+    pub labels: BTreeMap<String, String>,
     /// 合并次数：连续重复的同一行只写一次，次数记在这里（首行没有这个字段）。
     /// 有它才能「少输出」又不丢信息——重复 400 次和 1 次必须能区分开。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -247,7 +297,8 @@ pub fn write(line: Line) {
     write_with(line, REPEAT_WINDOW);
 }
 
-fn write_with(line: Line, window: std::time::Duration) {
+fn write_with(mut line: Line, window: std::time::Duration) {
+    decorate(&mut line);
     let key = fingerprint(&line);
     let now = std::time::Instant::now();
     let done = {
@@ -453,6 +504,8 @@ pub fn log(level: Level, module: &str, message: impl Into<String>) {
         outcome: None,
         attempts: None,
         batch: None,
+        trace_id: None,
+        labels: BTreeMap::new(),
         repeat: None,
         last_ts: None,
         seq: None,
@@ -481,6 +534,8 @@ pub fn action(action: &str, trigger: &str, ok: bool, ms: u64, message: impl Into
         outcome: Some(if ok { "ok" } else { "fail" }.to_string()),
         attempts: None,
         batch: None,
+        trace_id: None,
+        labels: BTreeMap::new(),
         repeat: None,
         last_ts: None,
         seq: None,
@@ -706,6 +761,8 @@ pub fn fail(module: &str, action: &str, message: impl Into<String>, evidence: im
         outcome: Some("fail".to_string()),
         attempts: None,
         batch: None,
+        trace_id: None,
+        labels: BTreeMap::new(),
         repeat: None,
         last_ts: None,
         seq: None,
@@ -735,6 +792,8 @@ pub fn ui(level: Level, action: Option<&str>, message: impl Into<String>, eviden
         }),
         attempts: None,
         batch: None,
+        trace_id: None,
+        labels: BTreeMap::new(),
         repeat: None,
         last_ts: None,
         seq: None,
@@ -761,6 +820,8 @@ pub fn item(item: Item) {
         outcome: outcome.map(|o| o.as_str().to_string()),
         attempts: item.attempts,
         batch: item.batch,
+        trace_id: None,
+        labels: BTreeMap::new(),
         repeat: None,
         last_ts: None,
         seq: None,
@@ -795,6 +856,10 @@ pub struct LogFilter {
     pub outcome: Option<String>,
     /// 触发方精确匹配：`user` / `schedule` / `startup`
     pub trigger: Option<String>,
+    /// 链路号精确匹配：一次批次动作的所有行共用同一 id
+    pub trace_id: Option<String>,
+    /// 标签精确匹配，格式 `key=value`：借 Loki 的标签查询，不改正文搜索语义
+    pub label: Option<String>,
     /// 起始时间（RFC3339，含）
     pub from: Option<String>,
     /// 结束时间（RFC3339，含）
@@ -1137,6 +1202,20 @@ fn matches_filter(line: &Line, filter: &LogFilter) -> bool {
             return false;
         }
     }
+    if let Some(trace) = filter.trace_id.as_deref().filter(|s| !s.is_empty()) {
+        if line.trace_id.as_deref() != Some(trace) {
+            return false;
+        }
+    }
+    if let Some(label) = filter.label.as_deref().filter(|s| !s.is_empty()) {
+        let (key, value) = match label.split_once('=') {
+            Some(pair) => pair,
+            None => return false,
+        };
+        if line.labels.get(key.trim()).map(String::as_str) != Some(value.trim()) {
+            return false;
+        }
+    }
     if !in_time_range(line, filter) {
         return false;
     }
@@ -1150,6 +1229,7 @@ fn matches_filter(line: &Line, filter: &LogFilter) -> bool {
             line.evidence.as_deref(),
             line.action.as_deref(),
             line.batch.as_deref(),
+            line.trace_id.as_deref(),
         ]
         .into_iter()
         .flatten()
@@ -1306,7 +1386,7 @@ mod tests {
             "jsonl 每行必须是 JSON 对象"
         );
         assert!(
-            json.contains("\"schema\":1"),
+            json.contains(&format!("\"schema\":{LOG_SCHEMA_VERSION}")),
             "机器消费方必须先看到协议版本：{json}"
         );
     }
@@ -1741,6 +1821,8 @@ mod tests {
             outcome: None,
             attempts: None,
             batch: None,
+            trace_id: None,
+            labels: BTreeMap::new(),
             repeat: None,
             last_ts: None,
             seq: None,
@@ -1863,6 +1945,63 @@ mod tests {
         .unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1].repeat, Some(2));
+    }
+
+    /// 标签与链路来自写入时的统一装饰；查询要能按这两项精确收敛。
+    #[test]
+    fn trace_and_labels_are_queryable() {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::TempDir::new().unwrap();
+        init_at(Level::Info, dir.path()).unwrap();
+        let case = "trace-case";
+        let batch = format!("batch-{case}");
+
+        item(
+            Item::new("签到", case, Outcome::Ok)
+                .batch(&batch)
+                .note("开始"),
+        );
+        item(
+            Item::new("签到", case, Outcome::Fail)
+                .batch(&batch)
+                .step("提交签到"),
+        );
+        flush();
+
+        let all = query(&LogFilter {
+            module: Some("action".into()),
+            keyword: Some(case.into()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(all.len(), 2);
+        assert!(all.iter().all(|line| line.trace_id.as_deref() == Some(batch.as_str())));
+        assert!(all.iter().all(|line| line.labels.get("module").map(String::as_str) == Some("action")));
+        assert!(all.iter().all(|line| line.labels.get("batch").map(String::as_str) == Some(batch.as_str())));
+
+        let by_trace = query(&LogFilter {
+            trace_id: Some(batch.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(by_trace.len(), 2, "同一批次的两行应共用 trace");
+
+        let by_label = query(&LogFilter {
+            label: Some("outcome=fail".into()),
+            keyword: Some(case.into()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(by_label.len(), 1);
+        assert_eq!(by_label[0].labels.get("outcome").map(String::as_str), Some("fail"));
+
+        let missing = query(&LogFilter {
+            label: Some("outcome=nope".into()),
+            keyword: Some(case.into()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(missing.is_empty());
     }
 
     /// 合并行在 app.log 里也要说清次数，人读的那份不能只剩一句话。
