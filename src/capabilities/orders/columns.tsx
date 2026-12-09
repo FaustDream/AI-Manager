@@ -18,8 +18,11 @@ export function orderColumns(platforms: PlatformInfo[]): Column<Order>[] {
       header: '下单时间',
       width: 138,
       sortValue: (order) => order.createdAt ?? '',
+      // table-fixed 下 138px 列放不下 19 位完整时间戳，秒数会被硬切；
+      // 显示到分钟，完整值放 title，既不丢信息也不会把年份截掉。
+      title: (order) => order.createdAt || undefined,
       cell: (order) => (
-        <span className="tabular-nums text-fg2">{order.createdAt ?? '—'}</span>
+        <span className="tabular-nums text-fg2">{order.createdAt?.slice(0, 16) ?? '—'}</span>
       ),
     },
     {
@@ -31,7 +34,9 @@ export function orderColumns(platforms: PlatformInfo[]): Column<Order>[] {
     {
       key: 'title',
       header: '商品',
-      width: 'auto',
+      // 固定上限：长标题曾把 auto 列撑到 ~720px，把后面 6 列推出视口。
+      // 280 + 其余 8 列 822 + 勾选列 36 = 1138px，1440 视口（可用约 1145px）内 9 列全可见。
+      width: 280,
       truncate: true,
       title: (order) => order.title || undefined,
       cell: (order) => order.title || <span className="text-muted">—</span>,

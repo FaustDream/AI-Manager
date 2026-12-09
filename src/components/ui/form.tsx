@@ -1,4 +1,5 @@
 import type { InputHTMLAttributes, ReactNode, Ref, SelectHTMLAttributes, TextareaHTMLAttributes } from 'react';
+import { cloneElement, isValidElement, useId } from 'react';
 import { CircleAlert, Inbox, RotateCw } from 'lucide-react';
 import { cn } from './button';
 
@@ -93,19 +94,30 @@ export function Field({
   children: ReactNode;
   className?: string;
 }) {
+  const msgId = useId();
+  // 错误与说明共用同一个消息节点（互斥），aria-describedby 一律指它；错误态再补 aria-invalid。
+  // 只在 children 是单个元素时注入，且保留调用方已有的同名 props——包装层不抢调用方的值。
+  const control = isValidElement<Record<string, unknown>>(children)
+    ? cloneElement(children, {
+        'aria-describedby':
+          (children.props['aria-describedby'] as string | undefined) ?? ((error || hint) ? msgId : undefined),
+        'aria-invalid':
+          (children.props['aria-invalid'] as boolean | string | undefined) ?? (error ? true : undefined),
+      })
+    : children;
   return (
     <div className={cn('flex flex-col gap-1.5', className)}>
       <label htmlFor={htmlFor} className="text-xs font-medium text-fg2">
         {label}
       </label>
-      {children}
+      {control}
       {error ? (
-        <p className="flex items-start gap-1 text-xs text-bad-strong">
+        <p id={msgId} className="flex items-start gap-1 text-xs text-bad-strong">
           <CircleAlert size={13} className="mt-px shrink-0" />
           <span className="min-w-0">{error}</span>
         </p>
       ) : (
-        hint && <p className="text-xs text-muted">{hint}</p>
+        hint && <p id={msgId} className="text-xs text-muted">{hint}</p>
       )}
     </div>
   );

@@ -16,6 +16,11 @@ use std::sync::{Mutex, OnceLock};
 
 const MAX_BYTES: u64 = 5 * 1024 * 1024;
 const KEEP: u32 = 3;
+/// `rotated()` 的降频阈值：累计写入超过它才做一次 `file.metadata()`。
+/// 取舍：保持裸 `File`，不引入 BufWriter / 后台线程 / mpsc——日志是排障命脉，
+/// 缓冲会把最后几行卡在退出前，异步落盘还要处理背压和关停顺序，收益不抵复杂度。
+/// 代价是单文件可能比 MAX_BYTES 多出至多一个阈值，误差有上界（5MB + 64KB）。
+const ROTATE_CHECK_BYTES: u64 = 64 * 1024;
 static TRACE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -201,6 +206,9 @@ struct Sink {
     dir: PathBuf,
     text: File,
     json: File,
+    /// 距上次 `rotated()` 检查累计写入的字节数（含换行），只用来降频 stat
+    text_bytes: u64,
+    json_bytes: u64,
 }
 
 static SINK: OnceLock<Mutex<Option<Sink>>> = OnceLock::new();
@@ -238,6 +246,8 @@ pub fn init_at(level: Level, dir: &Path) -> Result<()> {
         dir: dir.to_path_buf(),
         text,
         json,
+        text_bytes: 0,
+        json_bytes: 0,
     };
     *slot()
         .lock()
@@ -368,17 +378,24 @@ fn emit(line: Line) {
 
     // 结构化行不受级别门槛限制
     let json = serde_json::to_string(&line).unwrap_or_default();
+    // File::flush() 是空操作（没有用户态缓冲），逐行 flush 只是白调 syscall，去掉。
+    let json_bytes = (json.len() + 1) as u64; // writeln! 额外写一个 \n
     let _ = writeln!(sink.json, "{json}");
-    let _ = sink.json.flush();
-    // jsonl 同样要轮转：托盘常驻跑数月，不轮转就是无限增长
-    if rotated(&sink.json, &sink.dir, "app.jsonl").unwrap_or(false) {
-        sink.json = open_rotating(sink.dir.join("app.jsonl")).unwrap_or_else(|_| {
-            OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(std::env::temp_dir().join("ai-manager-fallback.jsonl"))
-                .expect("兜底日志文件")
-        });
+    // jsonl 同样要轮转：托盘常驻跑数月，不轮转就是无限增长。
+    // 每行都 rotated() 会每行一次 file.metadata()；这里按累计字节降频，
+    // rotated() 内部仍以真实文件长度对 MAX_BYTES 判定，所以语义不变、只是最多晚一个阈值。
+    sink.json_bytes += json_bytes;
+    if sink.json_bytes >= ROTATE_CHECK_BYTES {
+        sink.json_bytes = 0;
+        if rotated(&sink.json, &sink.dir, "app.jsonl").unwrap_or(false) {
+            sink.json = open_rotating(sink.dir.join("app.jsonl")).unwrap_or_else(|_| {
+                OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(std::env::temp_dir().join("ai-manager-fallback.jsonl"))
+                    .expect("兜底日志文件")
+            });
+        }
     }
 
     if line.level >= sink.level {
@@ -399,8 +416,8 @@ fn emit(line: Line) {
             (Some(action), None) => action.to_string(),
             _ => line.module.clone(),
         };
-        let _ = writeln!(
-            sink.text,
+        // 先 format! 拿到精确字节数，再整行写入：格式串没变，输出与原来逐字节一致
+        let text = format!(
             "{ts} [{}] {head} · {}{}{}",
             line.level.as_str(),
             line.message,
@@ -411,16 +428,21 @@ fn emit(line: Line) {
             // 否则读者会以为这条只发生过一次
             repeat_suffix(&line)
         );
-        let _ = sink.text.flush();
-        if rotated(&sink.text, &sink.dir, "app.log").unwrap_or(false) {
-            let dir = sink.dir.clone();
-            sink.text = open_rotating(dir.join("app.log")).unwrap_or_else(|_| {
-                OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(std::env::temp_dir().join("ai-manager-fallback.log"))
-                    .expect("兜底日志文件")
-            });
+        let text_bytes = (text.len() + 1) as u64; // writeln! 额外写一个 \n
+        let _ = writeln!(sink.text, "{text}");
+        sink.text_bytes += text_bytes;
+        if sink.text_bytes >= ROTATE_CHECK_BYTES {
+            sink.text_bytes = 0;
+            if rotated(&sink.text, &sink.dir, "app.log").unwrap_or(false) {
+                let dir = sink.dir.clone();
+                sink.text = open_rotating(dir.join("app.log")).unwrap_or_else(|_| {
+                    OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(std::env::temp_dir().join("ai-manager-fallback.log"))
+                        .expect("兜底日志文件")
+                });
+            }
         }
     }
 }
@@ -483,6 +505,8 @@ pub fn clear() -> Result<()> {
         dir,
         text,
         json,
+        text_bytes: 0,
+        json_bytes: 0,
     });
     Ok(())
 }

@@ -213,6 +213,8 @@ impl Service {
             for facet in store.facets()?.sources {
                 if !seen.contains(&facet.value) {
                     store.drop_source(&facet.value)?;
+                    // 连同 MsgCache 里该来源的条目一起清掉，否则卸载后键会永久残留。
+                    cache.drop_source(&facet.value);
                     let _ = db.kv_delete(&format!("sess_fp:{}", facet.value));
                 }
             }

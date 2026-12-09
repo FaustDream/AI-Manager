@@ -93,7 +93,7 @@ export function MediaCard({ media, release, onOpen }: { media: CatalogMedia; rel
       }}
     >
       <Poster src={media.poster} title={media.title} />
-      <div className="min-w-0">
+      <div className="mt-auto min-h-[72px] min-w-0">
         <div className="line-clamp-2 text-md font-medium leading-5 text-fg">{media.title}</div>
         <div className="mt-2 flex flex-wrap gap-1.5">
           <Tag tone="info" variant="outline" className="rounded-full px-2.5">{kindLabel(media.kind)}</Tag>

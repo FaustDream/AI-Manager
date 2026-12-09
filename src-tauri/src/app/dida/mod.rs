@@ -11,7 +11,7 @@ use crate::app::net::{Http, HttpRequest, HttpResponse};
 use crate::app::runtime::blocking;
 use crate::app::secret;
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 const BASE: &str = "https://api.dida365.com/open/v1";
@@ -418,6 +418,8 @@ impl Service {
         Ok(())
     }
 
+    /// 单个清单的开关读取口径（供单点调用与语义对照）。缺省/读失败都按「显示」。
+    #[allow(dead_code)]
     async fn smart_list_flag(&self, project_id: &str) -> bool {
         let db = self.db.clone();
         let key = smart_key(project_id);
@@ -425,6 +427,24 @@ impl Service {
             Ok(Ok(Some(value))) => value == "true",
             _ => true,
         }
+    }
+
+    /// 首屏批量读：一次取回 `dida.smart.` 前缀下的全部开关，按清单 id 索引。
+    /// 语义与 `smart_list_flag` 逐项一致（未记录 = true，读 kv 失败 = 全部 true），
+    /// 用现成的 `kv_entries` 一次读回后在内存里按前缀筛，不把 SQL 带进业务层。
+    async fn smart_list_flags(&self) -> HashMap<String, bool> {
+        let db = self.db.clone();
+        let entries = match blocking(move || db.kv_entries()).await {
+            Ok(Ok(entries)) => entries,
+            _ => return HashMap::new(),
+        };
+        entries
+            .into_iter()
+            .filter_map(|(key, value)| {
+                let id = key.strip_prefix(KV_SMART_PREFIX)?;
+                Some((id.to_string(), value == "true"))
+            })
+            .collect()
     }
 
     /// 新建任务（旧签名保留给既有调用点与测试，内部走统一的 save_task）。
@@ -788,7 +808,15 @@ impl Service {
         };
         let mut errors = Vec::new();
 
-        let projects = match self.fetch_projects(&token).await {
+        // 清单 / 文件夹 / 未完成任务三者互不依赖，并发拉取；错误按原顺序记录，
+        // 对外返回结构、字段与分区顺序都不变。
+        let (projects_result, groups_result, undone_result) = tokio::join!(
+            self.fetch_projects(&token),
+            self.fetch_groups(&token),
+            self.undone_tasks(),
+        );
+
+        let projects = match projects_result {
             Ok(projects) => projects,
             Err(e) => {
                 errors.push(DidaSnapshotError {
@@ -798,7 +826,7 @@ impl Service {
                 Vec::new()
             }
         };
-        let groups = match self.fetch_groups(&token).await {
+        let groups = match groups_result {
             Ok(groups) => groups,
             Err(e) => {
                 errors.push(DidaSnapshotError {
@@ -817,7 +845,7 @@ impl Service {
 
         // 不限清单一次取回，再在本地按 kind 分区：平台筛选端点对 projectIds 的支持
         // 从未验证，而 22d163c 验证过的口径只发 {status:[0]}。
-        let (tasks, notes) = match self.undone_tasks().await {
+        let (tasks, notes) = match undone_result {
             Ok(all) => {
                 let mut tasks = Vec::new();
                 let mut notes = Vec::new();
@@ -855,9 +883,11 @@ impl Service {
             }
         };
 
+        // 原先每个清单一次阻塞 kv 读（N+1）；现在一次前缀批量读进内存，循环内只查表。
+        let flags = self.smart_list_flags().await;
         let mut projects_out = Vec::with_capacity(projects.len());
         for mut project in projects {
-            project.show_in_smart_list = self.smart_list_flag(&project.id).await;
+            project.show_in_smart_list = flags.get(&project.id).copied().unwrap_or(true);
             projects_out.push(project);
         }
         let projects = projects_out;
@@ -2000,6 +2030,30 @@ mod tests {
         assert_eq!(snap.notes[0].project_id, "p2");
         assert_eq!(snap.completed.len(), 1);
         assert!(snap.errors.is_empty());
+    }
+
+    #[tokio::test]
+    async fn snapshot_reads_smart_flags_from_one_batch() {
+        let (_dir, db, http, service) = service();
+        http.on(
+            PROJECT_URL,
+            200,
+            r#"[{"id":"p1","name":"工作","kind":"TASK"},{"id":"p2","name":"私事","kind":"TASK"}]"#,
+        );
+        http.on(GROUP_URL, 200, "[]");
+        http.on(FILTER_URL, 200, "[]");
+        http.on(COMPLETED_URL, 200, "[]");
+        service.set_token("tk-123").await.unwrap();
+        // p1 显式关闭；p2 不写键，按单点语义应默认 true。
+        db.kv_set(&smart_key("p1"), "false").unwrap();
+
+        let snap = service.snapshot("a", "b").await;
+        let flags: Vec<bool> = snap
+            .projects
+            .iter()
+            .map(|p| p.show_in_smart_list)
+            .collect();
+        assert_eq!(flags, [false, true]);
     }
 
     #[tokio::test]

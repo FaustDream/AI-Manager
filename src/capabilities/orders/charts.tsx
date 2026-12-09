@@ -156,7 +156,7 @@ function MonthColumn({
         </span>
         <span
           className={cn(
-            'flex items-center justify-center text-[11px] tabular-nums',
+            'flex items-center justify-center text-xs tabular-nums',
             selected ? 'font-medium text-accent-strong' : 'text-muted',
           )}
           style={{ height: LABEL_H }}
@@ -187,7 +187,7 @@ export function MonthlyBars({
         {TICKS.map((ratio) => (
           <span
             key={ratio}
-            className="absolute right-0 -translate-y-1/2 text-[11px] tabular-nums text-muted"
+            className="absolute right-0 -translate-y-1/2 text-xs tabular-nums text-muted"
             style={{ top: `${(1 - ratio) * 100}%` }}
           >
             {tickText(max * ratio, max)}

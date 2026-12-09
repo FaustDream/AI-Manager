@@ -70,10 +70,14 @@ pub async fn emit_account(db: Arc<Db>, iid: &str) {
     let wanted = iid.to_string();
     let read_db = db.clone();
     let row = blocking(move || {
-        let mut rows = repo::list(&read_db)?;
-        crate::app::checkin::store::hydrate(&read_db, &mut rows, &crate::app::clock::SystemClock);
-        crate::app::zcode::quota::decorate(&read_db, &mut rows);
-        Ok::<_, AppError>(rows.into_iter().find(|row| row.iid == wanted))
+        // 只取目标行：批量刷新时这个函数每账号调一次，整表 list + 逐行 hydrate 会退化成 O(N²)
+        let Some(mut row) = repo::one(&read_db, &wanted)? else {
+            return Ok(None);
+        };
+        let one = std::slice::from_mut(&mut row);
+        crate::app::checkin::store::hydrate(&read_db, one, &crate::app::clock::SystemClock);
+        crate::app::zcode::quota::decorate(&read_db, one);
+        Ok::<_, AppError>(Some(row))
     })
     .await;
     let Ok(Ok(Some(mut row))) = row else {

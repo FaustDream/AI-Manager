@@ -4,6 +4,7 @@ import {
   ChevronDown,
   Film,
   Image as ImageIcon,
+  Inbox,
   Music2,
   RotateCcw,
   Trash2,
@@ -48,6 +49,7 @@ import type {
   DownloaderTask,
 } from './helpers';
 import { Segmented } from './segmented';
+import { EmptyState } from './empty-state';
 
 const TASKS_KEY = ['downloader', 'tasks'];
 const SETTINGS_KEY = ['downloader', 'settings'];
@@ -450,10 +452,14 @@ export default function DownloaderPage() {
             onRetry={() => void tasksQ.refetch()}
           />
         ) : rows.length === 0 ? (
-          <StateBlock
-            kind="empty"
+          <EmptyState
+            icon={Inbox}
             title="还没有下载任务"
-            detail="在上面粘贴链接并解析，选好类型与格式后开始下载。"
+            description="在上面粘贴链接并解析，选好类型与格式后开始下载。"
+            action={{
+              label: '去粘贴链接',
+              onClick: () => document.getElementById('downloader-url')?.focus(),
+            }}
           />
         ) : (
           <DataTable columns={columns} rows={rows} rowKey={(row) => row.id} trail={trail} dense />

@@ -16,6 +16,7 @@ use crate::app::db::Db;
 use crate::app::error::Result;
 use crate::app::sessions::preview::{self, Target};
 use chrono::Local;
+use rusqlite::Connection;
 
 /// 单会话正文的字节上限：超出的尾部直接截掉（索引里少一段，比把库撑爆强）。
 const BODY_BYTES_CAP: usize = 200_000;
@@ -60,10 +61,13 @@ fn pending(db: &Db, limit: usize) -> Result<Vec<Pending>> {
 }
 
 /// 后台索引一批（限流由调用方控制，后台任务每轮 20 条）。
-/// 返回本轮成功索引的条数。单条失败只记日志，不影响其他条。
+/// 返回本轮成功索引的条数。读不出正文的行跳过；整批 text + fts 写入与 prune 共用一个事务。
 pub fn index_batch(roots: &Roots, db: &Db, limit: usize) -> Result<usize> {
     let batch = pending(db, limit)?;
-    let mut done = 0usize;
+    // 正文读取是慢 I/O，放在写锁之外先备好；一次事务只圈住 DB 写入，
+    // 不把几十 MB 的文件读取挂在锁上。
+    let mut prepared: Vec<(String, String, String, bool, String)> =
+        Vec::with_capacity(batch.len());
     for item in batch {
         let target = Target {
             kind: item.kind,
@@ -93,23 +97,24 @@ pub fn index_batch(roots: &Roots, db: &Db, limit: usize) -> Result<usize> {
             body.truncate(cut);
         }
         let truncated = loaded.truncated || loaded.total > loaded.messages.len();
-        write_one(
-            db,
-            &item.source_key,
-            &item.session_id,
-            &item.fp,
-            truncated,
-            &body,
-        )?;
-        done += 1;
+        prepared.push((item.source_key, item.session_id, item.fp, truncated, body));
     }
-    if done > 0 {
-        prune_gone(db)?;
-    }
-    Ok(done)
+    let done = prepared.len();
+    db.write(|conn| {
+        let tx = conn.unchecked_transaction()?;
+        for (source_key, session_id, fp, truncated, body) in &prepared {
+            write_one_on(&tx, source_key, session_id, fp, *truncated, body)?;
+        }
+        if done > 0 {
+            prune_gone_on(&tx)?;
+        }
+        tx.commit()?;
+        Ok(done)
+    })
 }
 
-/// 写一行正文索引（text + fts 成对更新）。
+/// 写一行正文索引（text + fts 成对更新）。原签名保留给单测；生产批量路径走 `index_batch` 的事务。
+#[cfg(test)]
 pub(crate) fn write_one(
     db: &Db,
     source_key: &str,
@@ -118,77 +123,92 @@ pub(crate) fn write_one(
     truncated: bool,
     body: &str,
 ) -> Result<()> {
-    db.write(|conn| {
-        let existing: Option<i64> = conn
-            .query_row(
-                "SELECT rowid FROM session_text WHERE source_key = ?1 AND session_id = ?2",
-                rusqlite::params![source_key, session_id],
-                |row| row.get(0),
-            )
-            .ok();
-        match existing {
-            Some(rowid) => {
-                conn.execute(
-                    "UPDATE session_text SET fp = ?1, truncated = ?2, body = ?3
-                     WHERE rowid = ?4",
-                    rusqlite::params![fp, truncated as i64, body, rowid],
-                )?;
-                // external-content 表不会自己感知内容变化：删旧插新
-                conn.execute("DELETE FROM session_fts WHERE rowid = ?1", [rowid])?;
-                conn.execute(
-                    "INSERT INTO session_fts(rowid, body) VALUES (?1, ?2)",
-                    rusqlite::params![rowid, body],
-                )?;
-            }
-            None => {
-                conn.execute(
-                    "INSERT INTO session_text(source_key, session_id, fp, truncated, body)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
-                    rusqlite::params![source_key, session_id, fp, truncated as i64, body],
-                )?;
-                let rowid = conn.last_insert_rowid();
-                conn.execute(
-                    "INSERT INTO session_fts(rowid, body) VALUES (?1, ?2)",
-                    rusqlite::params![rowid, body],
-                )?;
-            }
+    db.write(|conn| write_one_on(conn, source_key, session_id, fp, truncated, body))
+}
+
+/// `write_one` 的连接级实现：批量调用把同一个事务传进来，不再每行各开一次 write。
+fn write_one_on(
+    conn: &Connection,
+    source_key: &str,
+    session_id: &str,
+    fp: &str,
+    truncated: bool,
+    body: &str,
+) -> Result<()> {
+    let existing: Option<i64> = conn
+        .query_row(
+            "SELECT rowid FROM session_text WHERE source_key = ?1 AND session_id = ?2",
+            rusqlite::params![source_key, session_id],
+            |row| row.get(0),
+        )
+        .ok();
+    match existing {
+        Some(rowid) => {
+            conn.execute(
+                "UPDATE session_text SET fp = ?1, truncated = ?2, body = ?3
+                 WHERE rowid = ?4",
+                rusqlite::params![fp, truncated as i64, body, rowid],
+            )?;
+            // external-content 表不会自己感知内容变化：删旧插新
+            conn.execute("DELETE FROM session_fts WHERE rowid = ?1", [rowid])?;
+            conn.execute(
+                "INSERT INTO session_fts(rowid, body) VALUES (?1, ?2)",
+                rusqlite::params![rowid, body],
+            )?;
         }
-        Ok(())
-    })
+        None => {
+            conn.execute(
+                "INSERT INTO session_text(source_key, session_id, fp, truncated, body)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![source_key, session_id, fp, truncated as i64, body],
+            )?;
+            let rowid = conn.last_insert_rowid();
+            conn.execute(
+                "INSERT INTO session_fts(rowid, body) VALUES (?1, ?2)",
+                rusqlite::params![rowid, body],
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// 会话从索引表里消失（客户端删了 / 彻底删除 / 整源换掉）时，正文索引跟着摘掉。
-/// 每轮索引完顺手清一次；彻底删除走 `forget_keys` 即时清。
+/// 生产路径由 `index_batch` 在同一个事务里调用 `prune_gone_on`；本包装仅单测使用。
+#[cfg(test)]
 pub(crate) fn prune_gone(db: &Db) -> Result<usize> {
-    db.write(|conn| {
-        let mut stmt = conn.prepare(
-            "SELECT t.rowid FROM session_text t
-             WHERE NOT EXISTS (
-                 SELECT 1 FROM session_index s
-                 WHERE s.source_key = t.source_key AND s.session_id = t.session_id
-             )",
-        )?;
-        let rowids: Vec<i64> = stmt
-            .query_map([], |row| row.get(0))?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        let mut removed = 0;
-        for rowid in rowids {
-            conn.execute("DELETE FROM session_fts WHERE rowid = ?1", [rowid])?;
-            conn.execute("DELETE FROM session_text WHERE rowid = ?1", [rowid])?;
-            removed += 1;
-        }
-        Ok(removed)
-    })
+    db.write(|conn| prune_gone_on(conn))
 }
 
-/// 彻底删除后即时清掉正文索引（delete.rs 调用）。
+/// `prune_gone` 的连接级实现，供 `index_batch` 复用同一个事务。
+fn prune_gone_on(conn: &Connection) -> Result<usize> {
+    let mut stmt = conn.prepare(
+        "SELECT t.rowid FROM session_text t
+         WHERE NOT EXISTS (
+             SELECT 1 FROM session_index s
+             WHERE s.source_key = t.source_key AND s.session_id = t.session_id
+         )",
+    )?;
+    let rowids: Vec<i64> = stmt
+        .query_map([], |row| row.get(0))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut removed = 0;
+    for rowid in rowids {
+        conn.execute("DELETE FROM session_fts WHERE rowid = ?1", [rowid])?;
+        conn.execute("DELETE FROM session_text WHERE rowid = ?1", [rowid])?;
+        removed += 1;
+    }
+    Ok(removed)
+}
+
+/// 彻底删除后即时清掉正文索引（delete.rs 调用）。一批 key 共用一个事务。
 pub fn forget_keys(db: &Db, keys: &[String]) -> Result<()> {
-    for key in keys {
-        let Ok(target) = preview::parse_key(key) else {
-            continue;
-        };
-        db.write(|conn| {
-            let rowid: Option<i64> = conn
+    db.write(|conn| {
+        let tx = conn.unchecked_transaction()?;
+        for key in keys {
+            let Ok(target) = preview::parse_key(key) else {
+                continue;
+            };
+            let rowid: Option<i64> = tx
                 .query_row(
                     "SELECT rowid FROM session_text WHERE source_key = ?1 AND session_id = ?2",
                     rusqlite::params![target.source_key, target.session_id],
@@ -196,13 +216,13 @@ pub fn forget_keys(db: &Db, keys: &[String]) -> Result<()> {
                 )
                 .ok();
             if let Some(rowid) = rowid {
-                conn.execute("DELETE FROM session_fts WHERE rowid = ?1", [rowid])?;
-                conn.execute("DELETE FROM session_text WHERE rowid = ?1", [rowid])?;
+                tx.execute("DELETE FROM session_fts WHERE rowid = ?1", [rowid])?;
+                tx.execute("DELETE FROM session_text WHERE rowid = ?1", [rowid])?;
             }
-            Ok(())
-        })?;
-    }
-    Ok(())
+        }
+        tx.commit()?;
+        Ok(())
+    })
 }
 
 /// 索引全量重建（external-content 表与事实表错位时的自救出口：FTS 出脏结果时用）。

@@ -1,8 +1,7 @@
-// hub 的展示件：分区卡片外壳、条目卡片网格、平台标签与报告文案。
+// hub 的展示件：分区卡片外壳、条目卡片网格与平台标签。
 // 从 page.tsx 拆出——纯展示、无业务状态；技能与 MCP 共用同一套卡片外观。
 import type { ReactNode } from 'react';
 import { Card, Tag } from '@/components/ui';
-import type { Step } from '@/lib/types';
 
 /**
  * 库/清单风的行密度：单元格与卡片头共用 px-4 起线、py-3 行高。
@@ -34,13 +33,6 @@ export function PaneCard({
       <div className="overflow-x-auto">{children}</div>
     </div>
   );
-}
-
-/** 把部署报告压成一句话。conflict 只由 MCP 写入产生：同名非本工具写入不覆盖。 */
-export function reportText(steps: Step[]): string {
-  return steps
-    .map((s) => `${s.target}：${s.message}${s.conflict ? '（同名条目非本工具写入，未覆盖）' : ''}`)
-    .join('\n');
 }
 
 /** 分发清单的卡片网格：两种视图共用，间距与断点只定在这一处。 */
@@ -77,7 +69,7 @@ export function PlatformTags({
 }) {
   if (synced.length === 0 && stale.length === 0) {
     return (
-      <Tag tone="muted" variant="outline" className="px-1.5 py-0.5 text-[11px]">
+      <Tag tone="muted" variant="outline" className="px-1.5 py-0.5 text-xs">
         未部署
       </Tag>
     );
@@ -85,12 +77,12 @@ export function PlatformTags({
   return (
     <div className="flex flex-wrap items-center gap-1.5">
       {synced.map((name) => (
-        <Tag key={`s-${name}`} tone="ok" variant="outline" className="px-1.5 py-0.5 text-[11px]">
+        <Tag key={`s-${name}`} tone="ok" variant="outline" className="px-1.5 py-0.5 text-xs">
           {name}
         </Tag>
       ))}
       {stale.map((name) => (
-        <Tag key={`t-${name}`} tone="warn" variant="outline" className="px-1.5 py-0.5 text-[11px]">
+        <Tag key={`t-${name}`} tone="warn" variant="outline" className="px-1.5 py-0.5 text-xs">
           {name}
         </Tag>
       ))}

@@ -46,6 +46,9 @@ export default function SettingsPage() {
   return (
     <div className="stagger flex flex-col gap-5">
       <TabBar tab={tab} onChange={setTab} />
+      {/* 分区内容高度差很大（维护 1.4GB 明细 / 关于长文 / 账号配置 6 个参数），
+          给内容区一个下限，切页时整页不上下跳。 */}
+      <div className="flex min-h-[520px] flex-col gap-5">
       {tab === 'general' && (
         <>
           <AppearancePane />
@@ -66,6 +69,7 @@ export default function SettingsPage() {
           <AboutPane />
         </>
       )}
+      </div>
     </div>
   );
 }

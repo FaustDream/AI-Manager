@@ -56,7 +56,7 @@ export function Dialog({
           <header className="flex items-start gap-3 border-b border-line px-6 py-4">
             <div className="min-w-0 flex-1">
               <RadixDialog.Title asChild>
-                <h3 className="text-lg leading-7 font-semibold tracking-tight">{title}</h3>
+                <h3 className="text-lg font-semibold tracking-tight">{title}</h3>
               </RadixDialog.Title>
               {subtitle && (
                 <RadixDialog.Description asChild>
@@ -80,7 +80,25 @@ export function Dialog({
               </button>
             </RadixDialog.Close>
           </header>
-          <div className="min-h-0 flex-1 overflow-auto px-6 py-5">{children}</div>
+          {/* 纯 CSS 滚动阴影：local 渐隐层随内容滚动，scroll 阴影固定在视口边缘；
+              滚到顶/底时同色渐隐层恰好盖住阴影，额外内容因此可感知且不会常驻。颜色只取令牌。 */}
+          <div
+            className="min-h-0 flex-1 overflow-auto overscroll-contain px-6 py-5"
+            style={{
+              backgroundImage: [
+                'linear-gradient(var(--color-card) 30%, transparent)',
+                'linear-gradient(transparent, var(--color-card) 70%)',
+                'radial-gradient(farthest-side at 50% 0, color-mix(in oklab, var(--color-fg) 18%, transparent), transparent)',
+                'radial-gradient(farthest-side at 50% 100%, color-mix(in oklab, var(--color-fg) 18%, transparent), transparent)',
+              ].join(', '),
+              backgroundSize: '100% 40px, 100% 40px, 100% 12px, 100% 12px',
+              backgroundPosition: 'top, bottom, top, bottom',
+              backgroundRepeat: 'no-repeat',
+              backgroundAttachment: 'local, local, scroll, scroll',
+            }}
+          >
+            {children}
+          </div>
           {footer && (
             <footer className="flex flex-wrap justify-end gap-2 border-t border-line px-6 py-4">
               {footer}

@@ -15,6 +15,25 @@ export function isCompleted(task: { status: number }): boolean {
   return task.status === 2;
 }
 
+/**
+ * 任务标题/备注里偶尔带着滴答同步过来的 markdown 图片语法。
+ * 列表是纯文本单元格，原样渲染会把百分号编码的整条 URL 撑到行尾外；
+ * 这里把 `![alt](url)` 收成可读的文件名（URL 末段解码），其余文本不动。
+ */
+export function plainTaskText(value: string): string {
+  if (!value) return value;
+  return value.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_match, alt: string, url: string) => {
+    const last = url.split('/').pop() ?? '';
+    let name = last;
+    try {
+      name = decodeURIComponent(last);
+    } catch {
+      // 非法百分号编码就保留原串，至少不再是整条 URL
+    }
+    return name || alt || '附件';
+  });
+}
+
 /** datetime-local 不带时区：按需求固定成 +0800，后端原样转给滴答。 */
 export function toDidaDue(value: string, allDay: boolean): string | null {
   const text = value.trim();

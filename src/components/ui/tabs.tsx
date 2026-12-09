@@ -58,7 +58,7 @@ export function Tabs({
                 'transition-colors duration-[var(--dur-1)]',
                 'hover:bg-hover hover:text-fg',
                 variant === 'solid'
-                  ? 'data-[state=active]:bg-card data-[state=active]:font-medium data-[state=active]:text-fg data-[state=active]:shadow-card'
+                  ? 'data-[state=active]:border-accent/30 data-[state=active]:bg-accent-soft data-[state=active]:font-medium data-[state=active]:text-accent-strong data-[state=active]:shadow-card'
                   : variant === 'underline'
                     ? '-mb-px rounded-none border-x-0 border-t-0 border-b-2 data-[state=active]:border-accent data-[state=active]:font-medium data-[state=active]:text-accent'
                     : 'data-[state=active]:border-accent/25 data-[state=active]:bg-accent-soft data-[state=active]:font-medium data-[state=active]:text-accent-strong',

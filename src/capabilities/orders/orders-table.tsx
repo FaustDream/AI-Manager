@@ -48,6 +48,9 @@ export function OrdersTable({
         rowKey={ORDER_ROW_KEY}
         dense
         stickyHead
+        // 列宽是硬预算：不加 table-fixed 时浏览器 auto 布局会被长商品名撑开，
+        // 把实付 / 状态 / 订单号整列推出视口（1440 下只剩 3 列可见）。
+        className="table-fixed"
         // 整行可点即勾选：复选框只有 14px，靠它点选一百行太细；键盘 Enter/Space 同样生效
         onRowClick={(order) => onToggle(ORDER_ROW_KEY(order))}
         rowClassName={(order) => (selected.has(ORDER_ROW_KEY(order)) ? 'bg-accent-soft/50' : '')}

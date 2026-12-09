@@ -728,7 +728,7 @@ export function AccountList(props: AccountListProps) {
                     data-iid={row.iid}
                     data-platform={group.key}
                     className={cn(
-                      'group relative flex flex-col gap-3 rounded-xl border border-line bg-bg p-4',
+                      'group relative flex min-h-[168px] flex-col gap-3 rounded-xl border border-line bg-bg p-4',
                       'shadow-card account-card transition-[box-shadow,opacity] duration-[var(--dur-1)]',
                       state.selectedRow && 'bg-accent-soft/60 ring-1 ring-accent/25',
                       props.switchingIid === row.iid && 'switch-pending',

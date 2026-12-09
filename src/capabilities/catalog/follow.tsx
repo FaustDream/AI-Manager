@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { BellRing, CalendarDays } from 'lucide-react';
+import { BellRing, Bookmark, CalendarDays, Search } from 'lucide-react';
 import { Button, Card, Input, Picker, SkeletonBlock, StateBlock, Tag, cn } from '@/components/ui';
 import { errMsg, queryCmd, runCmd } from '@/lib/cmd';
 import { listen } from '@/lib/events';
 import { notify } from '@/lib/notify';
 import type { CatalogFollowRow } from '@/lib/types';
 import { Poster } from './cards';
+import { EmptyState } from './empty-state';
 import { followCalendar, followLabel, formatDay, kindLabel, platformSearchUrl, progressText } from './helpers';
 
 const FOLLOW_STATES = [
@@ -66,7 +67,12 @@ function latest_release_key(row: CatalogFollowRow): string {
   return row.media.key;
 }
 
-export function CatalogFollowView({ onOpen, search = '' }: { onOpen: (key: string) => void; search?: string }) {
+export function CatalogFollowView({ onOpen, search = '', onBrowseAll, onClearSearch }: {
+  onOpen: (key: string) => void;
+  search?: string;
+  onBrowseAll: () => void;
+  onClearSearch: () => void;
+}) {
   const qc = useQueryClient();
   const [states, setStates] = useState<string[]>([]);
   const [onlyMissing, setOnlyMissing] = useState(false);
@@ -200,7 +206,14 @@ export function CatalogFollowView({ onOpen, search = '' }: { onOpen: (key: strin
     </Card>}
     {rowsQ.isError ? <StateBlock kind="error" title="追剧列表读取失败" detail={errMsg(rowsQ.error)} onRetry={() => void rowsQ.refetch()} />
       : rowsQ.isLoading ? <SkeletonBlock rows={6} />
-        : rows.length === 0 ? <StateBlock kind="empty" title={keyword ? '没有匹配的作品' : '还没有收藏的作品'} detail={keyword ? '换个关键词，或清空上方搜索框。' : '在「全部作品」打开任意作品的详情，用「追剧状态」加入追剧；有新发行时会出现在这里并弹提醒。'} />
+        : rows.length === 0 ? <EmptyState
+          icon={keyword ? Search : Bookmark}
+          title={keyword ? '没有匹配的作品' : '还没有收藏的作品'}
+          description={keyword ? '换个关键词，或清空上方搜索框。' : '在「全部作品」打开任意作品的详情，用「追剧状态」加入追剧；有新发行时会出现在这里并弹提醒。'}
+          action={keyword
+            ? { label: '清空搜索', onClick: onClearSearch }
+            : { label: '去全部作品', onClick: onBrowseAll }}
+        />
           : <div className="flex flex-col gap-3">
             {rows.map((row) => (
               <Card key={row.media.key} className="p-4">

@@ -482,10 +482,6 @@ function LogsPane() {
             variant="solid"
             value={view}
             onValueChange={(next) => {
-              if (next === 'alert') {
-                openAlerts();
-                return;
-              }
               setView(next as View);
               if (next === 'all') {
                 setOutcome('');
@@ -495,12 +491,16 @@ function LogsPane() {
             }}
             items={[
               { value: 'all', label: '全部日志' },
-              { value: 'alert', label: `异常 ${stats.abnormal}` },
               { value: 'action', label: '执行动作' },
               { value: 'stat', label: '聚合' },
               { value: 'claims', label: '最近领取' },
             ]}
           />
+          {/* 「异常」是抽屉动作，不是视图：曾伪装成 tab，点了却永远选不中（aria-selected 恒 false）。 */}
+          <Button size="sm" variant="ghost" onClick={openAlerts}>
+            异常 {stats.abnormal}
+          </Button>
+          {view === 'claims' && <div className="h-[38px]" aria-hidden />}
           {view !== 'claims' && (
             <>
               {/* 排障预设（P2-15）：最常问的两句话「今天哪里失败了」「这周有什么异常」
@@ -548,12 +548,14 @@ function LogsPane() {
                 />
               )}
               <Input
+                aria-label="按模块筛选"
                 placeholder="模块"
                 className="w-24"
                 value={module}
                 onChange={(e) => setModule(e.target.value)}
               />
               <Input
+                aria-label="按关键词或证据筛选"
                 placeholder="关键词 / 证据"
                 className="w-36"
                 value={keyword}

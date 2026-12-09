@@ -315,7 +315,13 @@ impl RealHttp {
                     .map(|text| (key.as_str().to_string(), text.to_string()))
             })
             .collect();
-        let body = resp.text().await.unwrap_or_default();
+        let body = resp.text().await.map_err(|e| {
+            // 读体/解码失败不能吞成空串：否则上层会把它当「返回内容不是 JSON」并误归 Provider，
+            // 真实链路问题就被掩盖成平台错误。网络层错误口径不变，解码无需重试（POST 本来也不重试）。
+            // detail 只进日志，用 brief 过滤掉 URL 里的查询参数，避免把凭据写进日志。
+            let err = net_error(&e).with_detail(format!("响应体读取失败：{}", brief(&e)));
+            (err, false)
+        })?;
         Ok(HttpResponse {
             status,
             body,

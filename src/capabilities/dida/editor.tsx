@@ -177,220 +177,240 @@ export function TaskEditor({
 
   const body = (
       <div className="flex flex-col gap-4">
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="清单" htmlFor="dida-editor-project">
-            <Picker
-              id="dida-editor-project"
-              label="清单"
-              value={projectId}
-              onValueChange={(next) => {
-                setProjectId(next);
-                // 换清单后原父任务不再同清单，清掉避免提交被平台拒绝
-                setParentId('');
-              }}
-              options={projects.map((p) => ({
-                value: p.id,
-                label: p.closed ? `${p.name}（已关闭）` : p.name,
-              }))}
-            />
-          </Field>
-          <Field label="父任务" htmlFor="dida-editor-parent" hint="真父子关系要求父子同清单">
-            <Picker
-              id="dida-editor-parent"
-              label="父任务"
-              value={parentId}
-              onValueChange={setParentId}
-              options={parentOptions}
-            />
-          </Field>
-        </div>
-
-        <Field label="任务标题" htmlFor="dida-editor-title">
-          <Input
-            id="dida-editor-title"
-            value={title}
-            onChange={(event) => setTitle(event.target.value)}
-            placeholder="要做什么"
-          />
-        </Field>
-
-        <Field label="备注" htmlFor="dida-editor-content" hint="单行备注，显示在列表标题下方">
-          <Input
-            id="dida-editor-content"
-            value={content}
-            onChange={(event) => setContent(event.target.value)}
-            placeholder="补充说明或链接"
-          />
-        </Field>
-
-        <Field label="描述" htmlFor="dida-editor-desc" hint="多行正文，只在详情里展开">
-          <Textarea
-            id="dida-editor-desc"
-            value={desc}
-            onChange={(event) => setDesc(event.target.value)}
-            placeholder="验收标准、步骤、上下文"
-          />
-        </Field>
-
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="开始时间" htmlFor="dida-editor-start" hint="留空则只设截止">
-            <Input
-              id="dida-editor-start"
-              type={allDay ? 'date' : 'datetime-local'}
-              value={allDay ? start.slice(0, 10) : start}
-              onChange={(event) =>
-                setStart(allDay ? `${event.target.value}T00:00` : event.target.value)
-              }
-            />
-          </Field>
-          <Field label="截止时间" htmlFor="dida-editor-due" hint="留空则不设置截止时间">
-            <Input
-              id="dida-editor-due"
-              type={allDay ? 'date' : 'datetime-local'}
-              value={allDay ? due.slice(0, 10) : due}
-              onChange={(event) =>
-                setDue(allDay ? `${event.target.value}T00:00` : event.target.value)
-              }
-            />
-          </Field>
-        </div>
-
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="时区" htmlFor="dida-editor-zone" hint="上面的时间按这个时区解释">
-            <Picker
-              id="dida-editor-zone"
-              label="时区"
-              value={zone}
-              onValueChange={setZone}
-              options={ZONES}
-            />
-          </Field>
-          <Field label="优先级" htmlFor="dida-editor-priority">
-            <Picker
-              id="dida-editor-priority"
-              label="优先级"
-              value={priority}
-              onValueChange={setPriority}
-              options={PRIORITIES.map((p) => ({ value: String(p.value), label: p.label }))}
-            />
-          </Field>
-        </div>
-
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="提醒" htmlFor="dida-editor-reminder" hint="相对截止时间的提前量">
-            <Picker
-              id="dida-editor-reminder"
-              label="提醒"
-              value={reminder}
-              onValueChange={setReminder}
-              options={REMINDERS}
-            />
-          </Field>
-          <Field label="重复" htmlFor="dida-editor-repeat">
-            <Picker
-              id="dida-editor-repeat"
-              label="重复"
-              value={repeat}
-              onValueChange={setRepeat}
-              options={REPEATS}
-            />
-          </Field>
-        </div>
-
-        <Field label="标签" htmlFor="dida-editor-tags" hint="逗号分隔，留空清空全部标签">
-          <Input
-            id="dida-editor-tags"
-            value={tags}
-            onChange={(event) => setTags(event.target.value)}
-            placeholder="工作, 本周"
-          />
-        </Field>
-
-        <div className="flex items-center justify-between rounded-lg border border-line bg-bg px-2.5 py-2">
-          <span className="text-sm text-fg2">全天任务（只记日期）</span>
-          <Switch
-            checked={allDay}
-            onCheckedChange={setAllDay}
-            label="全天任务"
-          />
-        </div>
-
-        {/* 清单子项：与真父子任务分开，标题写清避免混淆 */}
-        <div className="rounded-lg border border-line">
-          <div className="flex items-center justify-between border-b border-line bg-sunken px-2.5 py-1.5">
-            <span className="text-xs font-semibold text-muted">
-              清单子项
-              {items.length > 0 && (
-                <span className="ml-1.5 font-normal tabular-nums">
-                  {doneCount}/{items.length}
-                </span>
-              )}
-            </span>
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() =>
-                setItems((list) => [
-                  ...list,
-                  {
-                    key: nextKey(),
-                    id: '',
-                    title: '',
-                    status: 0,
-                    sort_order: list.length,
-                    start_date: null,
-                    is_all_day: false,
-                    time_zone: null,
-                    completed_time: null,
-                  },
-                ])
-              }
-            >
-              <Plus size={13} />
-              加一项
-            </Button>
+        {/* 归属：清单决定父任务的候选范围，放一起改就不会漏 */}
+        <section className="rounded-xl border border-line bg-sunken/40 p-3.5">
+          <h4 className="mb-3 text-xs font-semibold uppercase tracking-wider text-muted">归属</h4>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="清单" htmlFor="dida-editor-project">
+              <Picker
+                id="dida-editor-project"
+                label="清单"
+                value={projectId}
+                onValueChange={(next) => {
+                  setProjectId(next);
+                  // 换清单后原父任务不再同清单，清掉避免提交被平台拒绝
+                  setParentId('');
+                }}
+                options={projects.map((p) => ({
+                  value: p.id,
+                  label: p.closed ? `${p.name}（已关闭）` : p.name,
+                }))}
+              />
+            </Field>
+            <Field label="父任务" htmlFor="dida-editor-parent" hint="真父子关系要求父子同清单">
+              <Picker
+                id="dida-editor-parent"
+                label="父任务"
+                value={parentId}
+                onValueChange={setParentId}
+                options={parentOptions}
+              />
+            </Field>
           </div>
-          {items.length === 0 ? (
-            <p className="px-2.5 py-3 text-xs text-muted">
-              还没有子项。子项是任务内部的勾选条目；要建独立的任务请选上面的「父任务」。
-            </p>
-          ) : (
-            <ul className="flex flex-col">
-              {items.map((item, index) => (
-                <li
-                  key={item.key}
-                  className="flex items-center gap-2 border-b border-line px-2.5 py-1.5 last:border-b-0"
-                >
-                  <GripVertical size={13} aria-hidden className="shrink-0 text-muted" />
-                  <Checkbox
-                    checked={item.status === 1}
-                    aria-label={`标记「${item.title || `第 ${index + 1} 项`}」完成`}
-                    onChange={(event) =>
-                      patchItem(item.key, { status: event.target.checked ? 1 : 0 })
-                    }
-                  />
-                  <Input
-                    className="min-w-0 flex-1 border-0 bg-transparent px-0 py-0.5 hover:border-0"
-                    value={item.title}
-                    aria-label={`第 ${index + 1} 项子任务标题`}
-                    placeholder="子项标题"
-                    onChange={(event) => patchItem(item.key, { title: event.target.value })}
-                  />
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    aria-label={`删除第 ${index + 1} 项`}
-                    onClick={() => setItems((list) => list.filter((i) => i.key !== item.key))}
-                  >
-                    <Trash2 size={13} />
-                  </Button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
+        </section>
 
-        {task && <AssignBlock task={task} />}
+        {/* 内容：标题是主字段，备注与描述是从属补充 */}
+        <section className="rounded-xl border border-line bg-sunken/40 p-3.5">
+          <h4 className="mb-3 text-xs font-semibold uppercase tracking-wider text-muted">内容</h4>
+          <Field label="任务标题" htmlFor="dida-editor-title">
+            <Input
+              className="py-2 text-md font-medium"
+              id="dida-editor-title"
+              value={title}
+              onChange={(event) => setTitle(event.target.value)}
+              placeholder="要做什么"
+            />
+          </Field>
+          <div className="mt-4 flex flex-col gap-4">
+            <Field label="备注" htmlFor="dida-editor-content" hint="单行备注，显示在列表标题下方">
+              <Input
+                id="dida-editor-content"
+                value={content}
+                onChange={(event) => setContent(event.target.value)}
+                placeholder="补充说明或链接"
+              />
+            </Field>
+            <Field label="描述" htmlFor="dida-editor-desc" hint="多行正文，只在详情里展开">
+              <Textarea
+                id="dida-editor-desc"
+                value={desc}
+                onChange={(event) => setDesc(event.target.value)}
+                placeholder="验收标准、步骤、上下文"
+              />
+            </Field>
+          </div>
+        </section>
+
+        {/* 时间与调度：日期、时区、提醒与重复按同一口径排在一起 */}
+        <section className="rounded-xl border border-line bg-sunken/40 p-3.5">
+          <h4 className="mb-3 text-xs font-semibold uppercase tracking-wider text-muted">时间与调度</h4>
+          <div className="flex flex-col gap-4">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="开始时间" htmlFor="dida-editor-start">
+                <Input
+                  id="dida-editor-start"
+                  type={allDay ? 'date' : 'datetime-local'}
+                  value={allDay ? start.slice(0, 10) : start}
+                  onChange={(event) =>
+                    setStart(allDay ? `${event.target.value}T00:00` : event.target.value)
+                  }
+                />
+              </Field>
+              <Field label="截止时间" htmlFor="dida-editor-due">
+                <Input
+                  id="dida-editor-due"
+                  type={allDay ? 'date' : 'datetime-local'}
+                  value={allDay ? due.slice(0, 10) : due}
+                  onChange={(event) =>
+                    setDue(allDay ? `${event.target.value}T00:00` : event.target.value)
+                  }
+                />
+              </Field>
+            </div>
+            <p className="text-xs text-muted">开始留空则只设截止，截止留空则不设置截止时间。</p>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="时区" htmlFor="dida-editor-zone" hint="上面的时间按这个时区解释">
+                <Picker
+                  id="dida-editor-zone"
+                  label="时区"
+                  value={zone}
+                  onValueChange={setZone}
+                  options={ZONES}
+                />
+              </Field>
+              <Field label="优先级" htmlFor="dida-editor-priority">
+                <Picker
+                  id="dida-editor-priority"
+                  label="优先级"
+                  value={priority}
+                  onValueChange={setPriority}
+                  options={PRIORITIES.map((p) => ({ value: String(p.value), label: p.label }))}
+                />
+              </Field>
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field label="提醒" htmlFor="dida-editor-reminder" hint="相对截止时间的提前量">
+                <Picker
+                  id="dida-editor-reminder"
+                  label="提醒"
+                  value={reminder}
+                  onValueChange={setReminder}
+                  options={REMINDERS}
+                />
+              </Field>
+              <Field label="重复" htmlFor="dida-editor-repeat">
+                <Picker
+                  id="dida-editor-repeat"
+                  label="重复"
+                  value={repeat}
+                  onValueChange={setRepeat}
+                  options={REPEATS}
+                />
+              </Field>
+            </div>
+          </div>
+        </section>
+
+        {/* 标签与子项：低频/附属内容收在同一落点，滚动时也能看到分组标题 */}
+        <section className="rounded-xl border border-line bg-sunken/40 p-3.5">
+          <h4 className="mb-3 text-xs font-semibold uppercase tracking-wider text-muted">标签与子项</h4>
+          <div className="flex flex-col gap-4">
+            <Field label="标签" htmlFor="dida-editor-tags" hint="逗号分隔，留空清空全部标签">
+              <Input
+                id="dida-editor-tags"
+                value={tags}
+                onChange={(event) => setTags(event.target.value)}
+                placeholder="工作, 本周"
+              />
+            </Field>
+
+            <div className="flex items-center justify-between rounded-lg border border-line bg-bg px-2.5 py-2">
+              <span className="text-sm text-fg2">全天任务（只记日期）</span>
+              <Switch
+                checked={allDay}
+                onCheckedChange={setAllDay}
+                label="全天任务"
+              />
+            </div>
+
+            {/* 清单子项：与真父子任务分开，标题写清避免混淆 */}
+            <div className="rounded-lg border border-line">
+              <div className="flex items-center justify-between border-b border-line bg-sunken px-2.5 py-1.5">
+                <span className="text-xs font-semibold text-muted">
+                  清单子项
+                  {items.length > 0 && (
+                    <span className="ml-1.5 font-normal tabular-nums">
+                      {doneCount}/{items.length}
+                    </span>
+                  )}
+                </span>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() =>
+                    setItems((list) => [
+                      ...list,
+                      {
+                        key: nextKey(),
+                        id: '',
+                        title: '',
+                        status: 0,
+                        sort_order: list.length,
+                        start_date: null,
+                        is_all_day: false,
+                        time_zone: null,
+                        completed_time: null,
+                      },
+                    ])
+                  }
+                >
+                  <Plus size={13} />
+                  加一项
+                </Button>
+              </div>
+              {items.length === 0 ? (
+                <p className="px-2.5 py-3 text-xs text-muted">
+                  还没有子项。子项是任务内部的勾选条目；要建独立的任务请选上面的「父任务」。
+                </p>
+              ) : (
+                <ul className="flex flex-col">
+                  {items.map((item, index) => (
+                    <li
+                      key={item.key}
+                      className="flex items-center gap-2 border-b border-line px-2.5 py-1.5 last:border-b-0"
+                    >
+                      <GripVertical size={13} aria-hidden className="shrink-0 text-muted" />
+                      <Checkbox
+                        checked={item.status === 1}
+                        aria-label={`标记「${item.title || `第 ${index + 1} 项`}」完成`}
+                        onChange={(event) =>
+                          patchItem(item.key, { status: event.target.checked ? 1 : 0 })
+                        }
+                      />
+                      <Input
+                        className="min-w-0 flex-1 border-0 bg-transparent px-0 py-0.5 hover:border-0"
+                        value={item.title}
+                        aria-label={`第 ${index + 1} 项子任务标题`}
+                        placeholder="子项标题"
+                        onChange={(event) => patchItem(item.key, { title: event.target.value })}
+                      />
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        aria-label={`删除第 ${index + 1} 项`}
+                        onClick={() => setItems((list) => list.filter((i) => i.key !== item.key))}
+                      >
+                        <Trash2 size={13} />
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            {task && <AssignBlock task={task} />}
+          </div>
+        </section>
       </div>
   );
 

@@ -43,6 +43,9 @@ fn entry_json(entry: &McpEntry, key: TargetKey) -> Value {
         }
         map.insert("env".into(), Value::Object(object));
     }
+    if let Some(cwd) = &entry.cwd {
+        map.insert("cwd".into(), Value::String(cwd.clone()));
+    }
 
     match style {
         McpStyle::ZCode => {
@@ -157,6 +160,10 @@ pub fn from_body(name: &str, body: &Value, key: TargetKey) -> McpEntry {
             .filter_map(|(k, v)| v.as_str().map(|text| (k.clone(), text.to_string())))
             .collect()
     });
+    let cwd = object
+        .get("cwd")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
     let timeout_ms = object.get("timeoutMs").and_then(|v| v.as_u64());
 
     McpEntry {
@@ -169,6 +176,7 @@ pub fn from_body(name: &str, body: &Value, key: TargetKey) -> McpEntry {
         command,
         args,
         env,
+        cwd,
         timeout_ms,
     }
 }
@@ -219,6 +227,7 @@ mod tests {
                 "@modelcontextprotocol/server-github".into(),
             ]),
             env: Some(vec![("TOKEN".into(), "x".into())]),
+            cwd: None,
             timeout_ms: Some(30_000),
         }
     }

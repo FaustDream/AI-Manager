@@ -16,10 +16,11 @@
 //! 写库与用户话术留在调用方，避免两个模块对同一个账号各写一次。
 
 use super::credential::{Credential, CredentialUpdate};
-use crate::app::error::{AppError, ErrorKind, Result};
+use crate::app::error::{ErrorKind, Result};
 use crate::app::net::{Http, RealHttp};
 use crate::app::providers::{self, Provider};
 use crate::types::CreditSnapshot;
+use std::sync::OnceLock;
 
 /// 云端对「这份凭据还能不能用」的回答。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,9 +33,13 @@ pub enum CloudVerdict {
     Unavailable { reason: String },
 }
 
+/// 进程级共享的 HTTP 实例：构建一次 reqwest Client / 读配置 / 探测系统代理，
+/// 之后每次云端校验直接复用，避免逐账号重复构造的开销与日志噪声。
+static HTTP: OnceLock<RealHttp> = OnceLock::new();
+
 /// 用保存的凭据问一次云端。会发网络请求，调用方负责放到阻塞线程里。
 pub fn probe(iid: &str, cred: &Credential) -> CloudVerdict {
-    probe_with(iid, cred, &RealHttp::new())
+    probe_with(iid, cred, HTTP.get_or_init(RealHttp::new))
 }
 
 /// 同 `probe`，但允许注入 HTTP 实现（测试用）。
@@ -59,24 +64,22 @@ fn verdict_of(result: Result<(CreditSnapshot, Option<CredentialUpdate>)>) -> Clo
     }
 }
 
-/// 同步上下文里跑一次只读查询。与 `login.rs` 同一条路子：临时建一个单线程运行时，
-/// 不接管调用方已有的 tokio 上下文（刷新走的是阻塞线程池，那里没有运行时）。
+/// 同步上下文里跑一次只读查询。上游调用方（刷新/批量刷新凭据）都在
+/// `runtime::blocking` 即 spawn_blocking 里，那里没有 tokio 上下文，
+/// 直接复用进程级运行时即可，不必每次校验都临时建一个单线程运行时。
 fn run_credits(
     provider: &dyn Provider,
     cred: &Credential,
     http: &dyn Http,
 ) -> Result<(CreditSnapshot, Option<CredentialUpdate>)> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| AppError::new(ErrorKind::Io, format!("建云端校验运行时失败：{e}")))?;
-    runtime.block_on(provider.credits_with_update(cred, http))
+    crate::app::runtime::runtime().block_on(provider.credits_with_update(cred, http))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::accounts::credential::CredentialUpdate;
+    use crate::app::error::AppError;
 
     fn snapshot() -> CreditSnapshot {
         CreditSnapshot {

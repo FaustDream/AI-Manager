@@ -15,7 +15,10 @@ use crate::app::clients::Roots;
 use crate::app::error::Result;
 use crate::app::sessions::store::RawRow;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+
+/// wb.rs 写入的缓存键统一是 `wb:<source_key>:<session_id>`；回收只动这个前缀。
+const WB_CACHE_PREFIX: &str = "wb:";
 
 /// 消息条数与体积的缓存：**按会话**而不是按来源。
 ///
@@ -50,6 +53,29 @@ impl MsgCache {
             },
         );
     }
+
+    /// 轮末整集回收：`live` 只放本轮真正见到的缓存键，其余丢弃。
+    /// 调用方必须保证 `live` 覆盖本轮参与扫描的来源；没参与扫描的来源不该走这条路。
+    pub fn retain_live(&mut self, live: &HashSet<String>) {
+        self.entries.retain(|key, _| live.contains(key));
+    }
+
+    /// 单来源回收：只动 `wb:<source_key>:` 前缀，其他来源的键一个不碰。
+    pub fn retain_source(&mut self, source_key: &str, live: &HashSet<String>) {
+        let prefix = wb_prefix(source_key);
+        self.entries
+            .retain(|key, _| !key.starts_with(&prefix) || live.contains(key));
+    }
+
+    /// 来源被整体移除时清掉该来源的全部缓存键，同样不碰其他来源。
+    pub fn drop_source(&mut self, source_key: &str) {
+        let prefix = wb_prefix(source_key);
+        self.entries.retain(|key, _| !key.starts_with(&prefix));
+    }
+}
+
+fn wb_prefix(source_key: &str) -> String {
+    format!("{WB_CACHE_PREFIX}{source_key}:")
 }
 
 /// 一个来源的身份与指纹。`present=false` 表示这个客户端没装/没登录过。
@@ -103,35 +129,92 @@ pub fn scan_one(
     cache: &mut MsgCache,
     errors: &mut Vec<String>,
 ) -> Result<Vec<RawRow>> {
-    if let Some(ep) = wb::editions(roots).into_iter().find(|ep| ep.key == key) {
-        return Ok(wb::scan(&ep, cache, errors));
-    }
-    if let Some(src) = codebuddy::roots(roots)
+    let errors_before = errors.len();
+    let editions = wb::editions(roots);
+    let is_wb = editions.iter().any(|ep| ep.key == key);
+    let rows = if let Some(ep) = editions.iter().find(|ep| ep.key == key) {
+        wb::scan(ep, cache, errors)
+    } else if let Some(src) = codebuddy::roots(roots)
         .into_iter()
         .find(|s| s.platform == key)
     {
         // CodeBuddy 两端不再回写错误：目录在但会话为零只算「空来源」，不是读取失败
         // （见 codebuddy::scan 末尾），所以这条路径不需要 errors。
-        return Ok(codebuddy::scan(&src));
-    }
-    if key == "Trae CN" || key == "Trae" {
+        codebuddy::scan(&src)
+    } else if key == "Trae CN" || key == "Trae" {
         let label = trae::EDITIONS
             .iter()
             .find(|(edition, _, _)| *edition == key)
             .map(|(_, label, _)| *label)
             .unwrap_or(key);
-        return Ok(trae::scan(roots, key, label, errors));
-    }
-    if key == "qoder_plugin_cn" || key == "qoder_plugin_intl" {
+        trae::scan(roots, key, label, errors)
+    } else if key == "qoder_plugin_cn" || key == "qoder_plugin_intl" {
         let label = qoder_plugin::EDITIONS
             .iter()
             .find(|(edition, _, _)| *edition == key)
             .map(|(_, label, _)| *label)
             .unwrap_or(key);
-        return Ok(qoder_plugin::scan(roots, key, label, errors));
+        qoder_plugin::scan(roots, key, label, errors)
+    } else if key == "trae_plugin_cn" {
+        trae_plugin::scan(roots, key, "Trae CN 插件", errors)
+    } else {
+        others::scan_one(roots, key, errors)
+    };
+
+    // 只回收「本轮真正扫成功的 WB 来源」：缓存键只有 WB 系在写，其他来源没有条目；
+    // 指纹没变被跳过的来源根本不会走到这里，它的键原样保留，不会误删。
+    // 读取失败的来源也不回收，否则下一轮全部 cache miss，和「读失败保留上次索引」相悖。
+    if is_wb && errors.len() == errors_before {
+        let live: HashSet<String> = rows
+            .iter()
+            .filter(|row| row.source_key == key)
+            .map(|row| format!("{WB_CACHE_PREFIX}{key}:{}", row.session_id))
+            .collect();
+        cache.retain_source(key, &live);
     }
-    if key == "trae_plugin_cn" {
-        return Ok(trae_plugin::scan(roots, key, "Trae CN 插件", errors));
+    Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seeded() -> MsgCache {
+        let mut cache = MsgCache::default();
+        cache.put("wb:wb-desktop:s1", "fp", 1, 10);
+        cache.put("wb:wb-desktop:s2", "fp", 1, 10);
+        cache.put("wb:wb-ide:s3", "fp", 1, 10);
+        cache
     }
-    Ok(others::scan_one(roots, key, errors))
+
+    #[test]
+    fn retain_source_only_touches_that_source() {
+        let mut cache = seeded();
+        let live: HashSet<String> = ["wb:wb-desktop:s1".to_string()].into_iter().collect();
+        cache.retain_source("wb-desktop", &live);
+        assert!(cache.entries.contains_key("wb:wb-desktop:s1"));
+        assert!(!cache.entries.contains_key("wb:wb-desktop:s2"));
+        assert!(
+            cache.entries.contains_key("wb:wb-ide:s3"),
+            "本轮没参与扫描的来源不能误删"
+        );
+    }
+
+    #[test]
+    fn drop_source_clears_prefix_only() {
+        let mut cache = seeded();
+        cache.drop_source("wb-desktop");
+        assert_eq!(cache.entries.len(), 1);
+        assert!(cache.entries.contains_key("wb:wb-ide:s3"));
+    }
+
+    #[test]
+    fn retain_live_keeps_only_seen_keys() {
+        let mut cache = seeded();
+        let live: HashSet<String> = ["wb:wb-desktop:s1".to_string(), "wb:wb-ide:s3".to_string()]
+            .into_iter()
+            .collect();
+        cache.retain_live(&live);
+        assert_eq!(cache.entries.len(), 2);
+    }
 }

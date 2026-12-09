@@ -11,6 +11,7 @@ import {
   isCompleted,
   itemProgress,
   makeDebouncedSave,
+  plainTaskText,
   priorityLabel,
   quadrantOf,
   reminderLabel,
@@ -308,5 +309,16 @@ describe('防抖保存', () => {
     expect(cb).toHaveBeenCalledTimes(2);
     deb.cancel();
     vi.useRealTimers();
+  });
+});
+
+describe('plainTaskText', () => {
+  it('把 markdown 图片收成解码后的文件名，不再泄漏整条 URL', () => {
+    const raw = '![file](0a6f2ae0e9a7600000000110/%e4%bb%8a%e4%b8%9a%e7%a5%a8%e5%93%81.docx) 作业票和操作票';
+    expect(plainTaskText(raw)).toBe('今业票品.docx 作业票和操作票');
+  });
+
+  it('普通文本保持原样', () => {
+    expect(plainTaskText('整理技能规范')).toBe('整理技能规范');
   });
 });

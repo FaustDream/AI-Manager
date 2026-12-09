@@ -577,17 +577,18 @@ export default function DidaPage() {
               { value: 'done', label: '已完成', icon: Archive },
             ]}
           />
-          {tab === 'open' && !isNoteProject && (
-            <Segmented
-              label="任务视图"
-              value={mode}
-              onChange={setMode}
-              options={[
-                { value: 'list', label: '列表', icon: List },
-                { value: 'quadrant', label: '四象限', icon: LayoutGrid },
-              ]}
-            />
-          )}
+          {/* 视图切换常态保留；「已完成」页不支持四象限，禁用而不隐藏，
+              避免切标签后可用操作集合突变、头部高度跳动。 */}
+          <Segmented
+            label="任务视图"
+            value={mode}
+            onChange={setMode}
+            disabled={tab !== 'open' || isNoteProject}
+            options={[
+              { value: 'list', label: '列表', icon: List },
+              { value: 'quadrant', label: '四象限', icon: LayoutGrid },
+            ]}
+          />
           <Tooltip content={'刷新滴答清单数据\n从滴答重新拉取任务与清单，当前筛选与视图不变'}>
             <Button
               size="sm"
@@ -765,6 +766,7 @@ export default function DidaPage() {
               onCheckedChange={setShowCompleted}
               label="显示已完成"
               size="sm"
+              disabled={tab === 'done'}
             />
           </div>
         </div>
@@ -1089,11 +1091,13 @@ function Segmented<T extends string>({
   value,
   options,
   onChange,
+  disabled = false,
 }: {
   label: string;
   value: T;
   options: { value: T; label: string; icon?: LucideIcon }[];
   onChange: (next: T) => void;
+  disabled?: boolean;
 }) {
   return (
     <div
@@ -1111,6 +1115,7 @@ function Segmented<T extends string>({
             size="sm"
             variant="ghost"
             aria-pressed={active}
+            disabled={disabled}
             onClick={() => onChange(option.value)}
             className={cn('h-6 px-2.5', active && 'enabled:hover:bg-card')}
           >

@@ -32,6 +32,8 @@ pub struct McpEntry {
     pub command: Option<String>,
     pub args: Option<Vec<String>>,
     pub env: Option<Vec<(String, String)>>,
+    /// 工作目录。本地脚本型 MCP 常靠它解析相对路径，丢掉会导致部署后连不上。
+    pub cwd: Option<String>,
     pub timeout_ms: Option<u64>,
 }
 

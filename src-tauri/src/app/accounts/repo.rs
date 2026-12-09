@@ -96,6 +96,71 @@ pub fn list(db: &Db) -> Result<Vec<AccountView>> {
     Ok(out)
 }
 
+/// 单个账号的可见视图，口径与 `list` 完全一致（zcode 隐藏规则 + 别名/备注合并）。
+/// 用 `WHERE iid=?1` 只取目标行，给「推送一行账号」这类只需要单行的场景用；不解密凭据。
+pub fn one(db: &Db, iid: &str) -> Result<Option<AccountView>> {
+    let row = db.read(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT iid, platform, platform_label, name, expires_at, source,
+                    requires_checkin, secret_blob IS NOT NULL, sort_order,
+                    enabled, last_ok_at, last_fail_at, last_fail_kind
+             FROM accounts WHERE iid = ?1",
+        )?;
+        // 列序与 list_all 完全一致，避免两种取法长出不同的行
+        let rows = stmt.query_map([iid], |r| {
+            Ok(AccountView {
+                iid: r.get(0)?,
+                platform: r.get(1)?,
+                platform_label: r.get(2)?,
+                name: r.get(3)?,
+                alias: None,
+                note: None,
+                expires_at: r.get(4)?,
+                source: r.get(5)?,
+                requires_checkin: r.get::<_, i64>(6)? != 0,
+                has_secret: r.get::<_, i64>(7)? != 0,
+                sort_order: r.get(8)?,
+                enabled: r.get::<_, i64>(9)? != 0,
+                last_ok_at: r.get(10)?,
+                last_fail_at: r.get(11)?,
+                last_fail_kind: r.get(12)?,
+                checked_in: None,
+                checked_at: None,
+                balance: None,
+                quota: Default::default(),
+                quota_at: None,
+                lot_expires_at: None,
+                lot_amount: None,
+                expiring_10d: None,
+                next_at: None,
+                error: None,
+                login: None,
+                codebuddy: None,
+                zcode_quota: None,
+            })
+        })?;
+        let mut out = None;
+        for row in rows {
+            out = Some(row?);
+            break;
+        }
+        Ok(out)
+    })?;
+    let Some(mut row) = row else {
+        return Ok(None);
+    };
+    // 与 list 同一条隐藏规则：带影子标记的 zcode 行不可见
+    if row.platform == "zcode" && shadowed(db)?.contains(&row.iid) {
+        return Ok(None);
+    }
+    // 别名与备注在 db.read 之外读：同一个读连接再加锁会自锁
+    let aliases = alias_map(db);
+    let notes = notes_map(db);
+    row.alias = aliases.get(&row.iid).cloned();
+    row.note = notes.get(&row.iid).cloned();
+    Ok(Some(row))
+}
+
 /// 带影子标记的 ZCode 行。
 pub(crate) fn shadowed(db: &Db) -> Result<std::collections::HashSet<String>> {
     // 上界取「前缀末字符加一」：标记键是 `zcode.shadow:zcode:…`，冒号后面跟的是 `z`，

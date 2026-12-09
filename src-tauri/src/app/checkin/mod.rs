@@ -751,8 +751,14 @@ impl Service {
             Err(_) => return (0, 0),
         };
         let now = self.clock.now().timestamp_millis();
+        // details() 内部连做 4 次 rusqlite 读，不能占着 async worker（与 activity::round_for 同口径）
+        let db = self.db.clone();
         let task_flags =
-            crate::app::accounts::task_resolver::effective_all(&self.db).unwrap_or_default();
+            match blocking(move || crate::app::accounts::task_resolver::effective_all(&db)).await {
+                Ok(Ok(flags)) => flags,
+                // 外层：后台任务失败；内层：effective_all 自身失败——均沿用原静默缺省行为
+                Ok(Err(_)) | Err(_) => Default::default(),
+            };
         let mut iids = Vec::new();
         for account in accounts.into_iter().filter(|a| {
             a.has_secret
@@ -1305,8 +1311,14 @@ impl Service {
             }
         };
         round.scanned = accounts.len();
+        // details() 内部连做 4 次 rusqlite 读，不能占着 async worker（与 activity::round_for 同口径）
+        let db = self.db.clone();
         let task_flags =
-            crate::app::accounts::task_resolver::effective_all(&self.db).unwrap_or_default();
+            match blocking(move || crate::app::accounts::task_resolver::effective_all(&db)).await {
+                Ok(Ok(flags)) => flags,
+                // 外层：后台任务失败；内层：effective_all 自身失败——均沿用原静默缺省行为
+                Ok(Err(_)) | Err(_) => Default::default(),
+            };
         // 签到按需参与：只跑「账号级打开了签到」的号。解析不到结论时按缺省（关）处理——
         // 宁可这一轮少签一个，也不要把整个账号库都送进平台接口。
         let checkin_default = crate::app::task_registry::default_enabled("checkin");

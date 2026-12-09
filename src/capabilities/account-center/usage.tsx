@@ -291,7 +291,7 @@ function UsagePanel({
                         style={{ height: `${row.totals.total > 0 ? Math.max(3, pct) : 0}%` }}
                       />
                     </div>
-                    <span className="h-4 text-[10px] leading-4 tabular-nums text-muted">
+                    <span className="h-4 text-xs leading-4 tabular-nums text-muted">
                       {showLabel ? dayLabel(row.day) : ''}
                     </span>
                   </div>

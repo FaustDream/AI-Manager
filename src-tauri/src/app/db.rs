@@ -7,6 +7,7 @@
 use crate::app::error::{AppError, ErrorKind, Result};
 use crate::app::paths;
 use rusqlite::Connection;
+use std::cell::Cell;
 use std::sync::Mutex;
 
 pub(crate) const SCHEMA_VERSION: u32 = 6;
@@ -14,6 +15,46 @@ pub(crate) const SCHEMA_VERSION: u32 = 6;
 pub struct Db {
     write: Mutex<Connection>,
     read: Mutex<Connection>,
+}
+
+thread_local! {
+    /// 同线程重入标记：读写连接是非重入 Mutex，在 `read(|conn| ...)` 闭包里再取
+    /// `db.read()` 会永久死锁，busy_timeout 救不了（锁根本没拿到）。
+    /// 这里只做诊断，不改变线上行为：检测到重入仍放行。
+    static READ_BUSY: Cell<bool> = Cell::new(false);
+    static WRITE_BUSY: Cell<bool> = Cell::new(false);
+}
+
+/// 进入 read/write 时打标记，离开时恢复原值；支持嵌套与 `?` 提前返回。
+struct ReentryGuard {
+    slot: &'static std::thread::LocalKey<Cell<bool>>,
+    previous: bool,
+}
+
+impl ReentryGuard {
+    fn enter(slot: &'static std::thread::LocalKey<Cell<bool>>) -> (bool, Self) {
+        let previous = slot.with(|flag| flag.replace(true));
+        (previous, Self { slot, previous })
+    }
+}
+
+impl Drop for ReentryGuard {
+    fn drop(&mut self) {
+        self.slot.with(|flag| flag.set(self.previous));
+    }
+}
+
+/// 重入只报警不拦截：release 下继续走原路径，debug 下断言暴露调用点。
+fn warn_reentrant(which: &str) {
+    crate::app::log::log(
+        crate::app::log::Level::Error,
+        "db",
+        format!("检测到 Db::{which} 重入，非重入 Mutex 可能导致死锁"),
+    );
+    debug_assert!(
+        false,
+        "Db::{which} 重入：非重入 Mutex，闭包内不可再次调用 {which}"
+    );
 }
 
 impl Db {
@@ -327,12 +368,20 @@ impl Db {
 
     /// 写操作。调用方必须把它包在 spawn_blocking 里（见架构 §2）。
     pub fn write<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        let (reentrant, _guard) = ReentryGuard::enter(&WRITE_BUSY);
+        if reentrant {
+            warn_reentrant("write");
+        }
         let guard = self.write.lock().map_err(|_| poisoned())?;
         f(&guard)
     }
 
     /// 读操作。同样需要 spawn_blocking。
     pub fn read<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        let (reentrant, _guard) = ReentryGuard::enter(&READ_BUSY);
+        if reentrant {
+            warn_reentrant("read");
+        }
         let guard = self.read.lock().map_err(|_| poisoned())?;
         f(&guard)
     }

@@ -96,100 +96,116 @@ export function ProjectDialog({
       }
     >
       <div className="flex flex-col gap-4">
-        <Field label="清单名称" htmlFor="dida-project-name">
-          <Input
-            id="dida-project-name"
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-            placeholder="要建一个什么清单"
-          />
-        </Field>
+        {/* 基本信息：清单自身的身份，名称与颜色 */}
+        <section className="rounded-xl border border-line bg-sunken/40 p-3.5">
+          <h4 className="mb-3 text-xs font-semibold uppercase tracking-wider text-muted">基本信息</h4>
+          <div className="flex flex-col gap-4">
+            <Field label="清单名称" htmlFor="dida-project-name">
+              <Input
+                id="dida-project-name"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                placeholder="要建一个什么清单"
+              />
+            </Field>
 
-        <Field label="清单颜色" hint="从平台色板里选一种，留空为默认色">
-          <div className="flex flex-wrap items-center gap-2 pt-1">
-            {(options?.colors ?? []).map((c) => {
-              const active = color === c.value;
-              return (
-                <button
-                  key={c.value}
-                  type="button"
-                  aria-label={`颜色：${c.label}`}
-                  aria-pressed={active}
-                  onClick={() => setColor(active ? null : c.value)}
-                  className={
-                    'grid h-7 w-7 place-items-center rounded-full border transition-colors duration-[var(--dur-1)] ' +
-                    (active
-                      ? 'border-accent ring-2 ring-accent/30 ring-offset-1 ring-offset-bg'
-                      : 'border-line hover:border-line-strong')
-                  }
-                  style={{ backgroundColor: c.value }}
+            <Field label="清单颜色" hint="从平台色板里选一种，留空为默认色">
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {(options?.colors ?? []).map((c) => {
+                  const active = color === c.value;
+                  return (
+                    <button
+                      key={c.value}
+                      type="button"
+                      aria-label={`颜色：${c.label}`}
+                      aria-pressed={active}
+                      onClick={() => setColor(active ? null : c.value)}
+                      className={
+                        'grid h-6 w-6 place-items-center rounded-full border transition-colors duration-[var(--dur-1)] ' +
+                        (active
+                          ? 'border-accent ring-2 ring-accent/30 ring-offset-1 ring-offset-bg'
+                          : 'border-line hover:border-line-strong')
+                      }
+                      style={{ backgroundColor: c.value }}
+                    />
+                  );
+                })}
+                {color === null && (
+                  <button
+                    type="button"
+                    aria-pressed
+                    onClick={() => setColor(null)}
+                    className="inline-flex h-6 items-center text-xs text-muted underline underline-offset-2"
+                  >
+                    默认色
+                  </button>
+                )}
+              </div>
+            </Field>
+          </div>
+        </section>
+
+        {/* 平台选项：来自滴答平台的枚举与归属 */}
+        <section className="rounded-xl border border-line bg-sunken/40 p-3.5">
+          <h4 className="mb-3 text-xs font-semibold uppercase tracking-wider text-muted">平台选项</h4>
+          <div className="flex flex-col gap-4">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="视图类型" htmlFor="dida-project-view-mode">
+                <Picker
+                  id="dida-project-view-mode"
+                  label="视图类型"
+                  value={viewMode ?? ''}
+                  onValueChange={setViewMode}
+                  options={[
+                    { value: '', label: '默认' },
+                    ...(options?.view_modes ?? []).map((o) => ({ value: o.value, label: o.label })),
+                  ]}
                 />
-              );
-            })}
-            {color === null && (
-              <button
-                type="button"
-                aria-pressed
-                onClick={() => setColor(null)}
-                className="text-xs text-muted underline underline-offset-2"
-              >
-                默认色
-              </button>
-            )}
+              </Field>
+              <Field label="清单类型" htmlFor="dida-project-kind" hint="创建后不可更改">
+                <Picker
+                  id="dida-project-kind"
+                  label="清单类型"
+                  value={kind ?? ''}
+                  disabled={!!editing}
+                  onValueChange={setKind}
+                  options={[
+                    { value: '', label: '默认' },
+                    ...(options?.kinds ?? []).map((o) => ({ value: o.value, label: o.label })),
+                  ]}
+                />
+              </Field>
+            </div>
+
+            <Field label="文件夹" htmlFor="dida-project-group">
+              <Picker
+                id="dida-project-group"
+                label="文件夹"
+                value={groupId ?? ''}
+                onValueChange={(next) => setGroupId(next || null)}
+                options={folderOptions}
+              />
+            </Field>
           </div>
-        </Field>
+        </section>
 
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="视图类型" htmlFor="dida-project-view-mode">
-            <Picker
-              id="dida-project-view-mode"
-              label="视图类型"
-              value={viewMode ?? ''}
-              onValueChange={setViewMode}
-              options={[
-                { value: '', label: '默认' },
-                ...(options?.view_modes ?? []).map((o) => ({ value: o.value, label: o.label })),
-              ]}
+        {/* 本机设置：只影响本机聚合，不写回滴答 */}
+        <section className="rounded-xl border border-line bg-sunken/40 p-3.5">
+          <h4 className="mb-3 text-xs font-semibold uppercase tracking-wider text-muted">本机设置</h4>
+          <div className="flex items-center justify-between gap-3 rounded-md border border-line bg-bg px-2.5 py-2">
+            <div className="min-w-0">
+              <span className="text-sm text-fg2">在智能清单中显示</span>
+              <p className="mt-1 text-xs leading-relaxed text-muted">
+                本机视图配置：关闭后该清单不参与本工具「全部清单」聚合，不会写到滴答平台。
+              </p>
+            </div>
+            <Switch
+              checked={showInSmart}
+              onCheckedChange={setShowInSmart}
+              label="在智能清单中显示"
             />
-          </Field>
-          <Field label="清单类型" htmlFor="dida-project-kind" hint="创建后不可更改">
-            <Picker
-              id="dida-project-kind"
-              label="清单类型"
-              value={kind ?? ''}
-              disabled={!!editing}
-              onValueChange={setKind}
-              options={[
-                { value: '', label: '默认' },
-                ...(options?.kinds ?? []).map((o) => ({ value: o.value, label: o.label })),
-              ]}
-            />
-          </Field>
-        </div>
-
-        <Field label="文件夹" htmlFor="dida-project-group">
-          <Picker
-            id="dida-project-group"
-            label="文件夹"
-            value={groupId ?? ''}
-            onValueChange={(next) => setGroupId(next || null)}
-            options={folderOptions}
-          />
-        </Field>
-
-        <div className="flex items-center justify-between rounded-md border border-line bg-bg px-2.5 py-2">
-          <div className="min-w-0">
-            <span className="text-sm text-fg2">在智能清单中显示</span>
-            <p className="mt-0.5 text-xs text-muted">
-              本机视图配置：关闭后该清单不参与本工具「全部清单」聚合，不会写到滴答平台。
-            </p>
           </div>
-          <Switch
-            checked={showInSmart}
-            onCheckedChange={setShowInSmart}
-            label="在智能清单中显示"
-          />
-        </div>
+        </section>
       </div>
     </Dialog>
   );

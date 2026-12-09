@@ -7,7 +7,8 @@
 
 use super::credential::Credential;
 use super::repo;
-use super::{edition_of, uid_of};
+use super::{edition_of, uid_of, AccountView};
+use std::collections::HashSet;
 use crate::app::clients::Roots;
 use crate::app::config;
 use crate::app::db::Db;
@@ -389,20 +390,27 @@ fn precheck_switch(iid: &str, cred: &Credential) -> Result<()> {
     }
 }
 
-/// 现在能被切到客户端的账号 iid 集合。界面据此禁用切换按钮并说明原因，
+/// 现在能被切到客户端的账号 iid 集合。复用调用方已取到的 rows，避免为算这份集合
+/// 再全量 `repo::list` 一遍。界面据此禁用切换按钮并说明原因，
 /// 而不是让用户点了才在报错里学一次。判据与 `precheck_switch` 同源。
-pub fn switchable_iids(db: &Db) -> Result<Vec<String>> {
-    let mut out = Vec::new();
-    for row in repo::list(db)?.into_iter().filter(|r| r.has_secret) {
+pub fn switchable_from(db: &Db, rows: &[AccountView]) -> Result<HashSet<String>> {
+    let mut out = HashSet::new();
+    for row in rows.iter().filter(|r| r.has_secret) {
         let cred = match repo::secret_of(db, &row.iid)?.map(|bytes| Credential::parse(&bytes)) {
             Some(Ok(cred)) => cred,
             _ => continue,
         };
         if precheck_switch(&row.iid, &cred).is_ok() {
-            out.push(row.iid);
+            out.insert(row.iid.clone());
         }
     }
     Ok(out)
+}
+
+/// 薄包装：自己取全量 rows 再交给 `switchable_from`。
+/// 调用方若已持有 rows（如账号列表），直接用 `switchable_from` 省一次全量扫描。
+pub fn switchable_iids(db: &Db) -> Result<Vec<String>> {
+    Ok(switchable_from(db, &repo::list(db)?)?.into_iter().collect())
 }
 
 #[cfg(test)]

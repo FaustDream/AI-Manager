@@ -47,7 +47,7 @@ export function Drawer({
           <header className="flex shrink-0 items-start gap-3 border-b border-line px-6 py-4">
             <div className="min-w-0 flex-1">
               <RadixDialog.Title asChild>
-                <h3 className="text-lg leading-6 font-semibold tracking-tight">{title}</h3>
+                <h3 className="text-lg font-semibold tracking-tight">{title}</h3>
               </RadixDialog.Title>
               {subtitle && (
                 <RadixDialog.Description asChild>
@@ -66,7 +66,7 @@ export function Drawer({
               </button>
             </RadixDialog.Close>
           </header>
-          <div className="min-h-0 flex-1 overflow-auto px-5 py-4">{children}</div>
+          <div className="min-h-0 flex-1 overflow-auto overscroll-contain px-5 py-4">{children}</div>
           {footer && (
             <footer className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-line px-5 py-3">
               {footer}

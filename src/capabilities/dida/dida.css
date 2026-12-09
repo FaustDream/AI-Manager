@@ -1,33 +1,36 @@
 /* Hallmark · v2.0.0
- * theme: custom · idea: "A quiet control board for clearing a task queue" · vibe: precise, calm, signal-led
+ * theme: system-light · idea: "a calm desk for clearing a queue, in the app's own light" · vibe: quiet, exact, uncluttered
  * shape: app screen · scope: app · job: triage the next task · genre: modern-minimal
- * ground: graphite ink · ink: warm chalk · accent: signal honey · faces: Inter / Noto Sans SC
- * hero: a command rail with live counts and one primary action · signature: the priority matrix
- * posture: settled · axes: paper dark / display grotesk / accent warm
- * pre-emit critique: P5 H5 E4 S4 R4 V5 · weakest: E, the dense table still inherits generic table posture; ledger rows now carry priority spines and tabular numerals
+ * ground: near-white paper · ink: neutral graphite · accent: system blue · faces: Inter / Noto Sans SC
+ * hero: a compact command rail with live counts · signature: four standalone quadrant cards
+ * posture: settled · axes: paper light / display grotesk / accent cool
+ * pre-emit critique: P5 H5 E4 S4 R4 V5 · weakest: E, four empty quadrants still need mass; cards + dashed empty glyph carry it
  * copy: verbatim · floor: 0 FAIL
  */
+
+/* 滴答页复用全局浅色 token（index.css）：不再另起一套深色板。
+   --dida-* 只做语义别名，组件与页面共用同一套色阶。 */
 :root {
-  --dida-ink: oklch(22% 0.024 245);
-  --dida-ink-2: oklch(27% 0.027 245);
-  --dida-ink-3: oklch(32% 0.03 245);
-  --dida-ink-4: oklch(38% 0.032 245);
-  --dida-paper: oklch(96% 0.012 85);
-  --dida-paper-2: oklch(79% 0.015 85);
-  --dida-muted: oklch(66% 0.018 85);
-  --dida-line: oklch(39% 0.025 245);
-  --dida-line-strong: oklch(52% 0.028 245);
-  --dida-ember: oklch(75% 0.15 32);
-  --dida-ember-soft: oklch(31% 0.055 32);
-  --dida-honey: oklch(84% 0.135 78);
-  --dida-honey-soft: oklch(33% 0.06 78);
-  --dida-mint: oklch(78% 0.11 158);
-  --dida-mint-soft: oklch(31% 0.05 158);
-  --dida-sky: oklch(79% 0.095 220);
-  --dida-sky-soft: oklch(31% 0.05 220);
-  --dida-focus: oklch(88% 0.12 78);
-  --dida-shadow-color: oklch(12% 0.02 245 / 0.42);
-  --dida-shadow: 0 22px 62px var(--dida-shadow-color);
+  --dida-surface: var(--color-bg);
+  --dida-card: var(--color-card);
+  --dida-sunken: var(--color-sunken);
+  --dida-hover: var(--color-hover);
+  --dida-fg: var(--color-fg);
+  --dida-fg2: var(--color-fg2);
+  --dida-muted: var(--color-muted);
+  --dida-line: var(--color-line);
+  --dida-line-strong: var(--color-line-strong);
+  --dida-accent: var(--color-accent);
+  --dida-accent-strong: var(--color-accent-strong);
+  --dida-accent-soft: var(--color-accent-soft);
+  --dida-focus: var(--color-accent);
+  /* 四象限类别色：取全局语义色板，浅底上足够深，作小面积标识。 */
+  --dida-q1: var(--color-bad);
+  --dida-q2: var(--color-warn);
+  --dida-q3: var(--color-info);
+  --dida-q4: var(--color-ok);
+  --dida-card-shadow: 0 1px 2px oklch(24% 0.02 260 / 0.04);
+  --dida-card-shadow-hover: 0 8px 22px oklch(24% 0.02 260 / 0.08);
 }
 
 html,
@@ -35,93 +38,19 @@ body {
   overflow-x: clip;
 }
 
-.dida-shell {
-  --color-canvas: var(--dida-ink);
-  --color-bg: var(--dida-ink-2);
-  --color-card: var(--dida-ink-3);
-  --color-sunken: var(--dida-ink-2);
-  --color-hover: var(--dida-ink-3);
-  --color-scrim: var(--dida-shadow-color);
-  --color-fg: var(--dida-paper);
-  --color-fg2: var(--dida-paper-2);
-  --color-muted: var(--dida-muted);
-  --color-line: var(--dida-line);
-  --color-line-strong: var(--dida-line-strong);
-  --color-switch-off: var(--dida-ink-4);
-  --color-accent: var(--dida-honey);
-  --color-accent-strong: var(--dida-ember);
-  --color-accent-soft: var(--dida-honey-soft);
-  --color-on-accent: var(--dida-ink);
-  --color-ok: var(--dida-mint);
-  --color-ok-soft: var(--dida-mint-soft);
-  --color-warn: var(--dida-honey);
-  --color-warn-soft: var(--dida-honey-soft);
-  --color-bad: var(--dida-ember);
-  --color-bad-strong: var(--dida-ember);
-  --color-bad-soft: var(--dida-ember-soft);
-  --color-info: var(--dida-sky);
-  --color-info-soft: var(--dida-sky-soft);
-  --color-iris: var(--dida-sky);
-  --color-magenta: var(--dida-ember);
-  --shadow-card: var(--dida-shadow);
-  --shadow-pop: var(--dida-shadow);
-}
-
-body:has(.dida-shell) [role="dialog"] {
-  --color-canvas: var(--dida-ink);
-  --color-bg: var(--dida-ink-2);
-  --color-card: var(--dida-ink-2);
-  --color-sunken: var(--dida-ink-3);
-  --color-hover: var(--dida-ink-3);
-  --color-fg: var(--dida-paper);
-  --color-fg2: var(--dida-paper-2);
-  --color-muted: var(--dida-muted);
-  --color-line: var(--dida-line);
-  --color-line-strong: var(--dida-line-strong);
-  --color-switch-off: var(--dida-ink-4);
-  --color-accent: var(--dida-honey);
-  --color-accent-strong: var(--dida-ember);
-  --color-accent-soft: var(--dida-honey-soft);
-  --color-on-accent: var(--dida-ink);
-  --color-ok: var(--dida-mint);
-  --color-ok-soft: var(--dida-mint-soft);
-  --color-warn: var(--dida-honey);
-  --color-warn-soft: var(--dida-honey-soft);
-  --color-bad: var(--dida-ember);
-  --color-bad-strong: var(--dida-ember);
-  --color-bad-soft: var(--dida-ember-soft);
-  --color-info: var(--dida-sky);
-  --color-info-soft: var(--dida-sky-soft);
-  --shadow-card: var(--dida-shadow);
-  --shadow-pop: var(--dida-shadow);
-  color: var(--color-fg);
-}
-
+/* 页面主体就是浅色页的一段，不再是一块悬浮黑板。 */
 .dida-shell {
   position: relative;
   isolation: isolate;
   min-height: 100%;
   padding: 28px;
-  border-radius: 26px;
-  background: var(--dida-ink);
-  color: var(--color-fg);
-  box-shadow: var(--dida-shadow);
+  color: var(--dida-fg);
   font-family: var(--font-sans);
 }
 
-.dida-shell::before {
-  content: "";
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 4px;
-  border-radius: 26px 0 0 26px;
-  background: var(--dida-honey);
-  pointer-events: none;
-}
-
 .dida-shell ::selection {
-  background: var(--dida-honey);
-  color: var(--dida-ink);
+  background: var(--dida-accent-soft);
+  color: var(--dida-fg);
 }
 
 .dida-shell :focus-visible {
@@ -130,7 +59,7 @@ body:has(.dida-shell) [role="dialog"] {
 }
 
 .dida-shell input {
-  caret-color: var(--dida-honey);
+  caret-color: var(--dida-accent);
 }
 
 .dida-topbar {
@@ -149,28 +78,28 @@ body:has(.dida-shell) [role="dialog"] {
 
 .dida-brand__mark {
   display: grid;
-  width: 44px;
-  height: 44px;
+  width: 42px;
+  height: 42px;
   flex: none;
   place-items: center;
-  border-radius: 14px;
-  background: var(--dida-honey);
-  color: var(--dida-ink);
+  border-radius: 12px;
+  background: var(--dida-accent);
+  color: var(--color-on-accent);
 }
 
 .dida-brand h1 {
   margin: 0;
-  font-size: 28px;
+  font-size: 24px;
   font-weight: 650;
-  line-height: 1.1;
+  line-height: 1.15;
   overflow-wrap: break-word;
   min-width: 0;
   text-wrap: balance;
 }
 
 .dida-brand p {
-  margin: 4px 0 0;
-  color: var(--color-muted);
+  margin: 3px 0 0;
+  color: var(--dida-muted);
   font-size: 12px;
   line-height: 1.4;
 }
@@ -178,31 +107,31 @@ body:has(.dida-shell) [role="dialog"] {
 .dida-pulse {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 20px;
 }
 
 .dida-pulse__item {
   display: flex;
-  min-width: 64px;
+  min-width: 56px;
   flex-direction: column;
   align-items: flex-start;
 }
 
 .dida-pulse__value {
-  color: var(--dida-paper);
-  font-size: 30px;
+  color: var(--dida-fg);
+  font-size: 24px;
   font-weight: 650;
-  line-height: 1;
+  line-height: 1.1;
   font-variant-numeric: tabular-nums;
 }
 
 .dida-pulse__item--alert .dida-pulse__value {
-  color: var(--dida-ember);
+  color: var(--dida-q1);
 }
 
 .dida-pulse__label {
   margin-top: 4px;
-  color: var(--color-muted);
+  color: var(--dida-muted);
   font-size: 12px;
   line-height: 1.4;
 }
@@ -215,24 +144,9 @@ body:has(.dida-shell) [role="dialog"] {
   gap: 8px;
 }
 
-.dida-shell button[data-variant="primary"] {
-  border-color: var(--dida-honey);
-  background: var(--dida-honey);
-  color: var(--dida-ink);
-}
-
-.dida-shell button[data-variant="primary"]:enabled:hover {
-  border-color: var(--dida-ember);
-  background: var(--dida-ember);
-}
-
+/* primary 按钮跟随全局 accent，无需在页面层重定义。 */
 .dida-shell button[data-variant="ghost"] {
-  color: var(--color-fg2);
-}
-
-.dida-shell button[data-variant="ghost"]:enabled:hover {
-  background: var(--dida-ink-3);
-  color: var(--color-fg);
+  color: var(--dida-fg2);
 }
 
 .dida-shell button:not(:disabled):active {
@@ -246,19 +160,17 @@ body:has(.dida-shell) [role="dialog"] {
 }
 
 .dida-segment {
-  border-radius: 12px;
-  background: var(--dida-ink-3);
+  border-radius: 10px;
+  background: var(--dida-sunken);
   padding: 4px;
 }
 
 .dida-segment button {
-  border-radius: 9px;
+  border-radius: 7px;
 }
 
 .dida-segment button[aria-pressed="true"] {
-  border-color: var(--dida-line-strong);
-  background: var(--dida-ink-4);
-  color: var(--dida-paper);
+  color: var(--dida-fg);
   box-shadow: none;
 }
 
@@ -266,27 +178,28 @@ body:has(.dida-shell) [role="dialog"] {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
-  gap: 12px;
+  gap: 16px;
   margin-top: 24px;
-  padding: 16px;
-  border: 1px solid var(--color-line);
-  border-radius: 16px;
-  background: var(--dida-ink-2);
+  padding: 16px 18px;
+  border: 1px solid var(--dida-line);
+  border-radius: 14px;
+  background: var(--dida-surface);
 }
 
 .dida-toolbar label {
-  color: var(--color-muted);
+  color: var(--dida-muted);
   font-size: 12px;
+  font-weight: 500;
   line-height: 1.4;
 }
 
 .dida-toolbar input,
 .dida-toolbar [role="combobox"] {
   min-height: 36px;
-  border-color: var(--color-line-strong);
-  border-radius: 10px;
-  background: var(--dida-ink-3);
-  color: var(--color-fg);
+  border-color: var(--dida-line-strong);
+  border-radius: 9px;
+  background: var(--dida-card);
+  color: var(--dida-fg);
 }
 
 .dida-toolbar input::placeholder {
@@ -305,7 +218,7 @@ body:has(.dida-shell) [role="dialog"] {
 }
 
 .dida-switch label {
-  color: var(--color-muted);
+  color: var(--dida-muted);
   font-size: 12px;
   line-height: 1.4;
   cursor: pointer;
@@ -324,17 +237,17 @@ body:has(.dida-shell) [role="dialog"] {
   gap: 8px;
   margin-top: 16px;
   padding: 12px 16px;
-  border: 1px solid var(--dida-honey);
+  border: 1px solid var(--dida-accent);
   border-radius: 14px;
-  background: var(--dida-honey-soft);
+  background: var(--dida-accent-soft);
 }
 
 .dida-selection__count {
   margin-right: 4px;
   border-radius: 999px;
-  background: var(--dida-ink);
+  background: var(--dida-accent);
   padding: 4px 12px;
-  color: var(--dida-honey);
+  color: var(--color-on-accent);
   font-size: 12px;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
@@ -344,14 +257,11 @@ body:has(.dida-shell) [role="dialog"] {
   margin-top: 20px;
 }
 
+/* 四张独立卡片：无田字格、无分隔线，靠 gap 与卡片边界分组。 */
 .dida-matrix {
   display: grid;
-  grid-template-columns: minmax(0, 1.16fr) minmax(0, 0.84fr);
-  grid-template-rows: minmax(214px, auto) minmax(184px, auto);
-  overflow: hidden;
-  border: 1px solid var(--color-line);
-  border-radius: 20px;
-  background: var(--dida-ink-2);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
 }
 
 .dida-quadrant {
@@ -359,70 +269,75 @@ body:has(.dida-shell) [role="dialog"] {
   display: flex;
   min-width: 0;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
+  overflow: hidden;
   padding: 20px;
-  border-right: 1px solid var(--color-line);
-  border-bottom: 1px solid var(--color-line);
+  border: 1px solid var(--dida-line);
+  border-radius: 16px;
+  background: var(--dida-card);
+  box-shadow: var(--dida-card-shadow);
+  transition: border-color var(--dur-2) var(--ease-out), box-shadow var(--dur-2) var(--ease-out);
 }
 
-.dida-quadrant:nth-child(2n) {
-  border-right: 0;
+.dida-quadrant:hover {
+  border-color: var(--dida-line-strong);
+  box-shadow: var(--dida-card-shadow-hover);
 }
 
-.dida-quadrant:nth-child(n + 3) {
-  border-bottom: 0;
-}
-
+/* 类别色只作顶部一道细色条，不铺背景。 */
 .dida-quadrant::before {
   content: "";
   position: absolute;
-  inset: 0 auto 0 0;
-  width: 3px;
+  inset: 0 0 auto 0;
+  height: 3px;
   background: var(--dida-quadrant-accent);
 }
 
 .dida-quadrant--i {
-  --dida-quadrant-accent: var(--dida-ember);
-  --dida-quadrant-soft: var(--dida-ember-soft);
-  background: var(--dida-quadrant-soft);
+  --dida-quadrant-accent: var(--dida-q1);
 }
 
 .dida-quadrant--ii {
-  --dida-quadrant-accent: var(--dida-honey);
-  --dida-quadrant-soft: var(--dida-honey-soft);
-  background: var(--dida-quadrant-soft);
+  --dida-quadrant-accent: var(--dida-q2);
 }
 
 .dida-quadrant--iii {
-  --dida-quadrant-accent: var(--dida-sky);
-  --dida-quadrant-soft: var(--dida-sky-soft);
-  background: var(--dida-quadrant-soft);
+  --dida-quadrant-accent: var(--dida-q3);
 }
 
 .dida-quadrant--iv {
-  --dida-quadrant-accent: var(--dida-mint);
-  --dida-quadrant-soft: var(--dida-mint-soft);
-  background: var(--dida-quadrant-soft);
+  --dida-quadrant-accent: var(--dida-q4);
 }
 
 .dida-quadrant__head {
   display: flex;
-  align-items: baseline;
-  gap: 8px;
-  padding-left: 8px;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--dida-line);
 }
 
 .dida-quadrant__index {
-  color: var(--dida-quadrant-accent);
-  font-size: 20px;
-  font-weight: 650;
+  display: grid;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  place-items: center;
+  border-radius: 8px;
+  background: transparent;
+  background: color-mix(in oklab, var(--dida-quadrant-accent) 14%, transparent);
+  /* 序号是 13px/700 小字：同色淡底上实测 4.18~4.46:1，不达 4.5:1；改用 fg2，底色仍区分象限。 */
+  color: var(--color-fg2);
+  font-size: 13px;
+  font-weight: 700;
   line-height: 1;
+  font-variant-numeric: tabular-nums;
 }
 
 .dida-quadrant__head h2 {
   margin: 0;
-  color: var(--color-fg);
-  font-size: 15px;
+  color: var(--dida-fg);
+  font-size: 14px;
   font-weight: 600;
   line-height: 1.4;
   min-width: 0;
@@ -432,10 +347,10 @@ body:has(.dida-shell) [role="dialog"] {
 
 .dida-quadrant__count {
   margin-left: auto;
-  border: 1px solid var(--color-line);
+  border: 1px solid var(--dida-line);
   border-radius: 999px;
-  padding: 2px 8px;
-  color: var(--color-muted);
+  padding: 2px 9px;
+  color: var(--dida-muted);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
@@ -444,33 +359,48 @@ body:has(.dida-shell) [role="dialog"] {
   display: grid;
   align-content: start;
   gap: 8px;
-  min-height: 96px;
+  min-height: 132px;
 }
 
+/* 空状态：虚线小方块 + 文案，居中留白，不再孤零零吊一条横线。 */
 .dida-quadrant__empty {
-  margin: auto;
-  color: var(--color-muted);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 104px;
+  margin: 0;
+  color: var(--dida-muted);
   font-size: 12px;
-  line-height: 1.4;
+  line-height: 1.5;
   text-align: center;
+}
+
+.dida-quadrant__empty::before {
+  content: "";
+  width: 26px;
+  height: 26px;
+  border: 1.5px dashed var(--dida-line-strong);
+  border-radius: 8px;
 }
 
 .dida-task {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
+  gap: 10px;
   padding: 12px;
-  border: 1px solid var(--color-line);
-  border-radius: 12px;
-  background: var(--dida-ink-3);
+  border: 1px solid var(--dida-line);
+  border-radius: 10px;
+  background: var(--dida-sunken);
   box-shadow: inset 3px 0 0 var(--dida-quadrant-accent);
   cursor: pointer;
   transition: background-color var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out);
 }
 
 .dida-task:hover {
-  border-color: var(--color-line-strong);
-  background: var(--dida-ink-4);
+  border-color: var(--dida-line-strong);
+  background: var(--dida-hover);
 }
 
 .dida-task__body {
@@ -478,15 +408,18 @@ body:has(.dida-shell) [role="dialog"] {
   flex: 1;
 }
 
+/* 标题最多两行再省略：单行硬截会把长任务砍得没法读，点开编辑器才看得到全文。 */
 .dida-task__title {
-  display: block;
+  display: -webkit-box;
   overflow: hidden;
-  color: var(--color-fg);
+  color: var(--dida-fg);
   font-size: 13px;
   font-weight: 600;
   line-height: 1.45;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .dida-task__meta {
@@ -494,7 +427,7 @@ body:has(.dida-shell) [role="dialog"] {
   gap: 8px;
   overflow: hidden;
   margin-top: 4px;
-  color: var(--color-muted);
+  color: var(--dida-muted);
   font-size: 11px;
   line-height: 1.4;
   white-space: nowrap;
@@ -508,50 +441,69 @@ body:has(.dida-shell) [role="dialog"] {
 
 .dida-priority {
   flex: none;
-  border: 1px solid var(--color-line);
+  border: 1px solid var(--dida-line);
   border-radius: 999px;
   padding: 2px 8px;
-  background: var(--dida-ink-4);
-  color: var(--color-muted);
+  background: var(--dida-card);
+  color: var(--dida-muted);
   font-size: 11px;
   line-height: 1.4;
 }
 
 .dida-priority--high {
-  border-color: var(--dida-ember);
-  color: var(--dida-ember);
+  border-color: var(--dida-q1);
+  color: var(--dida-q1);
 }
 
 .dida-priority--medium {
-  border-color: var(--dida-honey);
-  color: var(--dida-honey);
+  border-color: var(--dida-q2);
+  color: var(--dida-q2);
 }
 
 .dida-priority--low {
-  border-color: var(--dida-sky);
-  color: var(--dida-sky);
+  border-color: var(--dida-q3);
+  color: var(--dida-q3);
 }
 
 .dida-ledger {
   overflow: hidden;
-  border: 1px solid var(--color-line);
-  border-radius: 20px;
-  background: var(--dida-ink-2);
+  border: 1px solid var(--dida-line);
+  border-radius: 16px;
+  background: var(--dida-card);
+  box-shadow: var(--dida-card-shadow);
 }
 
+/* 表头按「列名标签」处理：字距拉开、字重提一档，色阶高于数据行但低于正文。 */
 .dida-ledger th {
-  border-bottom: 1px solid var(--color-line-strong);
-  background: var(--dida-ink-3);
-  color: var(--color-muted);
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--dida-line-strong);
+  background: var(--dida-surface);
+  color: var(--dida-fg2);
   font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0;
+  font-weight: 650;
+  letter-spacing: 0.08em;
   text-transform: none;
 }
 
 .dida-ledger td {
-  border-bottom: 1px solid var(--color-line);
-  color: var(--color-fg);
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--dida-line);
+  color: var(--dida-fg);
+  vertical-align: middle;
+}
+
+/* 首末列固定宽度，左右留白收敛一点，避免标题列被两侧 padding 一起撑宽。 */
+.dida-ledger th:first-child,
+.dida-ledger td:first-child,
+.dida-ledger th:last-child,
+.dida-ledger td:last-child {
+  padding-inline: 10px;
+}
+
+/* 空值占位弱化为 muted 实色即可：60% 透明混到白卡上只有 2.74:1，读不出「—」。
+   muted 实色在近白底上是 6.85:1，既够轻又达标。 */
+.dida-ledger tbody td span[class="text-muted"] {
+  color: var(--color-muted);
 }
 
 .dida-ledger tbody tr {
@@ -559,47 +511,72 @@ body:has(.dida-shell) [role="dialog"] {
 }
 
 .dida-ledger tbody tr:hover {
-  background: var(--dida-ink-3);
+  background: var(--dida-sunken);
+}
+
+/* 无优先级行悬浮时补一道中性色脊，呼应 .dida-task 描边提亮；优先级行由下方规则保留原色。 */
+.dida-ledger tbody tr:hover td:first-child {
+  box-shadow: inset 3px 0 0 var(--dida-line-strong);
 }
 
 .dida-ledger tbody tr.dida-row--done {
-  color: var(--color-muted);
+  color: var(--dida-muted);
 }
 
 .dida-ledger tbody tr.dida-row--high td:first-child {
-  box-shadow: inset 3px 0 0 var(--dida-ember);
+  box-shadow: inset 3px 0 0 var(--dida-q1);
 }
 
 .dida-ledger tbody tr.dida-row--medium td:first-child {
-  box-shadow: inset 3px 0 0 var(--dida-honey);
+  box-shadow: inset 3px 0 0 var(--dida-q2);
 }
 
 .dida-ledger tbody tr.dida-row--low td:first-child {
-  box-shadow: inset 3px 0 0 var(--dida-sky);
+  box-shadow: inset 3px 0 0 var(--dida-q3);
 }
 
 .dida-statusbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
-  margin-top: 16px;
-  border-top: 1px solid var(--color-line);
-  padding-top: 12px;
-  color: var(--color-muted);
+  gap: 10px;
+  margin-top: 20px;
+  border-top: 1px solid var(--dida-line);
+  padding-top: 14px;
+  color: var(--dida-muted);
   font-size: 12px;
   line-height: 1.4;
+}
+
+/* 全选区标签提亮一档，与表格列名同一色阶。 */
+.dida-statusbar > span:nth-of-type(1) {
+  color: var(--dida-fg2);
+  font-weight: 500;
+  letter-spacing: 0.01em;
 }
 
 .dida-statusbar__grow {
   flex: 1;
 }
 
+/* 统计区用一道竖线从全选区分开，数字取前景色承担重点。 */
+.dida-statusbar > .tabular-nums {
+  border-left: 1px solid var(--dida-line-strong);
+  padding-left: 14px;
+  color: var(--dida-fg);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.dida-statusbar > span:last-child {
+  font-size: 11px;
+}
+
 .dida-state {
   min-height: 220px;
-  border: 1px solid var(--color-line);
-  border-radius: 20px;
-  background: var(--dida-ink-2);
+  border: 1px solid var(--dida-line);
+  border-radius: 16px;
+  background: var(--dida-card);
   padding: 28px;
 }
 
@@ -629,25 +606,12 @@ body:has(.dida-shell) [role="dialog"] {
 
   .dida-matrix {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: none;
-  }
-
-  .dida-quadrant,
-  .dida-quadrant:nth-child(2n),
-  .dida-quadrant:nth-child(n + 3) {
-    border-right: 0;
-    border-bottom: 1px solid var(--color-line);
-  }
-
-  .dida-quadrant:last-child {
-    border-bottom: 0;
   }
 }
 
 @media (max-width: 640px) {
   .dida-shell {
     padding: 16px;
-    border-radius: 20px;
   }
 
   .dida-brand h1 {
@@ -669,6 +633,7 @@ body:has(.dida-shell) [role="dialog"] {
 
 @media (prefers-reduced-motion: reduce) {
   .dida-task,
+  .dida-quadrant,
   .dida-shell button,
   .dida-ledger tbody tr {
     transition: none;

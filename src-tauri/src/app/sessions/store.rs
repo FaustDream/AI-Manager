@@ -893,7 +893,7 @@ fn clean_tags(tags: &[String]) -> Vec<String> {
 }
 
 /// 单行的正文命中摘要。查不到（会话没被索引 / 命中的只是其它行）返回 None。
-/// FTS 命中用 `snippet()`；短查询（instr 模式）从 body 现算一个窗口。
+/// FTS 命中用 `snippet()`；短查询（instr 模式）在 SQL 里截窗口，不再把整份 body 读进内存。
 fn snippet_of(
     conn: &rusqlite::Connection,
     raw: &str,
@@ -901,32 +901,46 @@ fn snippet_of(
     session_id: &str,
 ) -> Option<String> {
     if raw.chars().count() < TRIGRAM_MIN_CHARS {
-        let body: String = conn
+        // 命中位置与窗口都在 BLOB 上算：BLOB 的 instr / substr 是**字节**口径，
+        // 与改造前 `body.find(raw)` + 字节切片完全一致。TEXT 上的 instr 返回的是
+        // 字符序号，CJK 下会算出不同的窗口，不能用（命中集合由 body_clause 决定，
+        // 这里只影响摘要，但摘要口径也不能漂）。
+        // 窗口从命中点回退 40 字节起，长度 raw.len()+60+40，再多留 4 字节给末尾的
+        // char boundary 判定（原实现在 body 上判 `is_char_boundary(end)`）。
+        let (at1, window): (i64, Vec<u8>) = conn
             .query_row(
-                "SELECT body FROM session_text
-                 WHERE source_key = ?1 AND session_id = ?2",
-                rusqlite::params![source_key, session_id],
-                |row| row.get(0),
+                "SELECT instr(CAST(body AS BLOB), CAST(?1 AS BLOB)),
+                        substr(CAST(body AS BLOB),
+                               max(1, instr(CAST(body AS BLOB), CAST(?1 AS BLOB)) - 40),
+                               ?2)
+                 FROM session_text
+                 WHERE source_key = ?3 AND session_id = ?4",
+                rusqlite::params![raw, (raw.len() + 104) as i64, source_key, session_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .ok()?;
-        let at = body.find(raw)?;
-        // 窗口是字节偏移：回退 40 字节可能落在多字节字符中间，
-        // 两端都要对齐 char boundary（在这里 panic 过一次，见 crash 日志）
-        let mut start = (at as i64 - 40).max(0) as usize;
-        while start > 0 && !body.is_char_boundary(start) {
-            start += 1;
+        if at1 == 0 {
+            return None; // instr 找不到命中，等价于原来 `body.find(raw)?`
         }
-        let mut end = (at + raw.len() + 60).min(body.len());
-        while !body.is_char_boundary(end) {
-            end -= 1;
+        let at = (at1 - 1) as usize; // 0-based 字节偏移
+        let start0 = at.saturating_sub(40); // 窗口在整个 body 里的起点
+        let at_off = at - start0; // 命中词在窗口里的相对偏移（原逻辑固定为 40 或 at）
+        // 下面两步与改造前的 char-boundary 对齐逐字同口径，只是把 body 换成窗口。
+        let mut start_off = 0usize;
+        while start_off < at_off && !boundary_in_window(&window, start_off) {
+            start_off += 1;
+        }
+        let mut end_off = (at_off + raw.len() + 60).min(window.len());
+        while end_off > at_off && !boundary_in_window(&window, end_off) {
+            end_off -= 1;
         }
         let mut text = String::new();
-        if start > 0 {
+        if start0 + start_off > 0 {
             text.push('…');
         }
-        text.push_str(&body[start..at]);
+        text.push_str(std::str::from_utf8(&window[start_off..at_off]).ok()?);
         text.push('『');
-        text.push_str(&body[at..end.max(at)]);
+        text.push_str(std::str::from_utf8(&window[at_off..end_off.max(at_off)]).ok()?);
         text.push('』');
         return Some(text);
     }
@@ -940,6 +954,14 @@ fn snippet_of(
         |row| row.get::<_, String>(0),
     )
     .ok()
+}
+
+/// 窗口里的相对偏移是否为 UTF-8 字符边界。窗口起点可能切在字符中间，不能直接用
+/// `str::is_char_boundary`；有效 UTF-8 里「非 continuation byte 即为边界」，
+/// 偏移落在窗口末尾时视为边界（对应原实现 `body.is_char_boundary(body.len())`）。
+#[inline]
+fn boundary_in_window(window: &[u8], off: usize) -> bool {
+    off == window.len() || (window[off] & 0xC0) != 0x80
 }
 
 /// FTS 索引进度（facets 用）：indexed = 已有正文的行数，total = 可索引行数
@@ -1447,5 +1469,84 @@ mod tests {
             "摘要应含高亮：{snippet}"
         );
         assert!(snippet.starts_with('…'), "命中位置远超窗口，前面应是省略号");
+    }
+
+    /// 回归锁：短查询摘要的字节窗口必须与改造前的内存算法逐字一致。
+    /// 测试里重算旧算法作期望值，覆盖「CJK 前缀切在字符中间」与「命中词重复出现」
+    /// 两种最容易漂的情况：高亮必须是 body.find 找到的那一次，省略号规则也不变。
+    #[test]
+    fn short_query_snippet_window_matches_legacy_algorithm() {
+        fn legacy(body: &str, raw: &str) -> Option<String> {
+            let at = body.find(raw)?;
+            let mut start = (at as i64 - 40).max(0) as usize;
+            while start > 0 && !body.is_char_boundary(start) {
+                start += 1;
+            }
+            let mut end = (at + raw.len() + 60).min(body.len());
+            while !body.is_char_boundary(end) {
+                end -= 1;
+            }
+            let mut text = String::new();
+            if start > 0 {
+                text.push('…');
+            }
+            text.push_str(&body[start..at]);
+            text.push('『');
+            text.push_str(&body[at..end.max(at)]);
+            text.push('』');
+            Some(text)
+        }
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = Db::open_at(&dir.path().join("app.db")).unwrap();
+        let store = SqliteSessions::new(&db);
+        let bodies = [
+            ("s1", format!("{}登录成功", "那".repeat(100))),
+            ("s2", "登录A那那登录B".to_string()),
+            ("s3", format!("{}abc登录xyz{}", "你".repeat(7), "好".repeat(80))),
+        ];
+        let rows: Vec<RawRow> = bodies
+            .iter()
+            .map(|(sid, _)| {
+                let mut row = RawRow::empty("qoder", "qoder_cn", "Qoder CN");
+                row.session_id = (*sid).into();
+                row.title = (*sid).into();
+                row.last_at = 5;
+                row.has_body = true;
+                row
+            })
+            .collect();
+        store.replace_source("qoder_cn", &rows).unwrap();
+        db.write(|conn| {
+            for (sid, body) in &bodies {
+                conn.execute(
+                    "INSERT INTO session_text(source_key, session_id, fp, truncated, body)
+                     VALUES ('qoder_cn', ?1, '1:1', 0, ?2)",
+                    rusqlite::params![*sid, body.as_str()],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+
+        let filter = Filter {
+            q: Some("登录".into()),
+            ..Default::default()
+        };
+        let page = store.page(&filter, None, 100).unwrap();
+        assert_eq!(page.items.len(), bodies.len());
+        for item in &page.items {
+            let body = bodies
+                .iter()
+                .find(|(sid, _)| *sid == item.session_id)
+                .map(|(_, b)| b.as_str())
+                .unwrap();
+            assert_eq!(
+                item.snippet.as_deref(),
+                legacy(body, "登录").as_deref(),
+                "sid={} 摘要窗口与旧算法不一致",
+                item.session_id
+            );
+        }
     }
 }

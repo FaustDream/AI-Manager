@@ -566,9 +566,101 @@ pub fn mcp_claim(
     Ok(report)
 }
 
+/// 启动前体检：写配置之前先确认 command / 脚本参数 / cwd 在本机真实存在。
+///
+/// 过去只要配置文件写成功就算「部署成功」，路径写错也照样报绿——到了客户端
+/// 才弹 `MODULE_NOT_FOUND`。这一步把失败提前到部署时，并说清是哪个文件不在。
+/// 返回人类可读的问题列表，空表示通过。
+///
+/// 判定边界（宁可漏检，不误报）：
+/// - 裸命令（`npx` / `node` / `python` / `uvx`）由客户端自己的 PATH 解析，不校验；
+/// - URL、npm scope 包（`@scope/pkg`）、flag 参数都不当本地路径；
+/// - 相对路径按 cwd 解析；没写 cwd 就不猜客户端的工作目录，跳过以免误伤。
+pub fn preflight(entry: &McpEntry) -> Vec<String> {
+    let mut problems = Vec::new();
+
+    if let Some(command) = entry.command.as_deref().filter(|s| !s.trim().is_empty()) {
+        if looks_like_local_path(command) {
+            let path = resolve_path(command, entry.cwd.as_deref());
+            if !path.exists() {
+                problems.push(format!("命令不存在：{}", path.display()));
+            }
+        }
+    }
+
+    if let Some(args) = &entry.args {
+        for arg in args {
+            let relative_script = looks_like_script_name(arg);
+            if looks_like_local_path(arg) || (relative_script && entry.cwd.is_some()) {
+                let path = resolve_path(arg, entry.cwd.as_deref());
+                if !path.exists() {
+                    problems.push(format!("脚本/参数不存在：{}", path.display()));
+                }
+            }
+        }
+    }
+
+    if let Some(cwd) = entry.cwd.as_deref().filter(|s| !s.trim().is_empty()) {
+        let path = resolve_path(cwd, None);
+        if !path.is_dir() {
+            problems.push(format!("工作目录不存在：{}", path.display()));
+        }
+    }
+
+    problems
+}
+
+/// 这个 token 是不是指向本机文件的路径（而非包名 / URL / 开关）。
+fn looks_like_local_path(token: &str) -> bool {
+    let t = token.trim();
+    if t.is_empty() || t.starts_with('-') || t.starts_with('@') {
+        return false;
+    }
+    let lower = t.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("file://")
+    {
+        return false;
+    }
+    t.contains('/') || t.contains('\\')
+}
+
+/// 不带路径的脚本文件名（如 `server.py`）——只有配了 cwd 才校验得到。
+fn looks_like_script_name(token: &str) -> bool {
+    let lower = token.trim().to_ascii_lowercase();
+    if lower.contains('/') || lower.contains('\\') {
+        return false;
+    }
+    [".js", ".mjs", ".cjs", ".py", ".ts", ".tsx", ".sh", ".ps1", ".bat", ".cmd"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+}
+
+fn resolve_path(token: &str, cwd: Option<&str>) -> PathBuf {
+    let path = Path::new(token);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        match cwd {
+            Some(base) => Path::new(base).join(path),
+            None => path.to_path_buf(),
+        }
+    }
+}
+
 /// 写一条 MCP 到多个平台。冲突的平台不覆盖，交给界面列出来。
 pub fn mcp_add(hub: &Hub, entry: &McpEntry, keys: &[TargetKey]) -> DeployReport {
     let mut report = DeployReport::default();
+    // 体检不过就一条都不写：部分平台写成功、部分失败比全失败更让人误判。
+    let problems = preflight(entry);
+    if !problems.is_empty() {
+        let message = format!("启动前体检未通过：{}", problems.join("；"));
+        for key in keys {
+            let name = targets::key_name(*key);
+            let path = hub.mcp_path(*key).unwrap_or_default();
+            report.push(false, name, message.clone(), &path, false);
+        }
+        return report;
+    }
     for key in keys {
         let name = targets::key_name(*key);
         // 没有配置文件的平台也会落到下面那个 Err 分支（Unsupported），路径留空
@@ -922,6 +1014,93 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("\"mcpServers\""));
         assert!(text.contains("github"));
+    }
+
+    /// 体检：裸命令交给客户端 PATH，不当成缺文件误报。
+    #[test]
+    fn preflight_ignores_bare_commands_and_package_names() {
+        let bare = McpEntry {
+            command: Some("npx".into()),
+            args: Some(vec![
+                "-y".into(),
+                "@modelcontextprotocol/server-github".into(),
+                "https://example.com/mcp".into(),
+            ]),
+            ..Default::default()
+        };
+        assert!(preflight(&bare).is_empty(), "{:?}", preflight(&bare));
+    }
+
+    /// 体检：路径写错的脚本必须被拦下，且报出具体路径——原样复刻 rea 的故障。
+    #[test]
+    fn preflight_catches_missing_script_and_cwd() {
+        let broken = McpEntry {
+            name: "rea".into(),
+            command: Some("node".into()),
+            args: Some(vec![
+                "D:/AI Manager/data/mcp-servers/rea/scripts/rea.mjs".into(),
+                "mcp".into(),
+            ]),
+            cwd: Some("D:/AI Manager/data/mcp-servers/rea".into()),
+            ..Default::default()
+        };
+        let problems = preflight(&broken);
+        assert!(
+            problems.iter().any(|p| p.contains("脚本/参数不存在")),
+            "{problems:?}"
+        );
+        assert!(
+            problems.iter().any(|p| p.contains("工作目录不存在")),
+            "{problems:?}"
+        );
+    }
+
+    /// 体检：存在的相对脚本 + 正确 cwd 应放行。
+    #[test]
+    fn preflight_accepts_existing_relative_script() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("server.js");
+        std::fs::write(&script, "// ok").unwrap();
+        let good = McpEntry {
+            command: Some("node".into()),
+            args: Some(vec!["./server.js".into()]),
+            cwd: Some(dir.path().display().to_string()),
+            ..Default::default()
+        };
+        assert!(preflight(&good).is_empty(), "{:?}", preflight(&good));
+    }
+
+    /// 修复后的 rea 配置（npx 拉包）应通过体检——原样复刻修好的形状，
+    /// 防止有人把 cwd 或错误脚本路径改回去时体检失效。
+    #[test]
+    fn preflight_accepts_npx_based_rea_config() {
+        let rea = McpEntry {
+            name: "rea".into(),
+            command: Some("C:/Toolchain/nodejs/npx.cmd".into()),
+            args: Some(vec!["-y".into(), "rea-agents@7.0.0".into(), "mcp".into()]),
+            ..Default::default()
+        };
+        assert!(preflight(&rea).is_empty(), "{:?}", preflight(&rea));
+    }
+
+    /// 体检不过时，一条都不写进平台；报告里每个目标都给出失败原因。
+    #[test]
+    fn mcp_add_blocks_all_platforms_when_preflight_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = hub(dir.path());
+        let broken = McpEntry {
+            name: "rea".into(),
+            command: Some("node".into()),
+            args: Some(vec!["D:/definitely/missing/rea.mjs".into()]),
+            ..Default::default()
+        };
+        let report = mcp_add(&hub, &broken, &[TargetKey::QoderCn, TargetKey::CodeBuddy]);
+        assert_eq!(report.done(), 0, "{}", report.summary());
+        assert_eq!(report.failed(), 2);
+        assert!(report.first_error().unwrap().contains("脚本/参数不存在"));
+
+        let path = hub.mcp_path(TargetKey::QoderCn).unwrap();
+        assert!(!path.exists(), "体检失败时不能留下半成品配置");
     }
 
     #[test]

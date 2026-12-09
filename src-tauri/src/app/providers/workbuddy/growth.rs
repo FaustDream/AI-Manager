@@ -10,8 +10,9 @@ use crate::types::CreditLot;
 use serde::Serialize;
 use serde_json::{json, Value};
 
+/// 平台奖励积分汇总（个人中心「套餐与积分」的明细）。
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[cfg_attr(feature = "ts", ts(export, export_to = "../../../src/lib/types/"))]
+#[cfg_attr(feature = "ts", ts(export, export_to = "../../src/lib/types/"))]
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct RewardCredits {
     /// 服务端口径的总积分（`TotalDosage`）

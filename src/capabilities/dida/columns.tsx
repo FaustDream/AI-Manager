@@ -6,6 +6,7 @@ import {
   formatDueInZone,
   isCompleted,
   itemProgress,
+  plainTaskText,
   priorityLabel,
   reminderLabel,
   repeatLabel,
@@ -59,7 +60,7 @@ export function didaColumns(opts: {
                   done ? 'text-muted line-through' : 'text-fg',
                 )}
               >
-                {task.title}
+                {plainTaskText(task.title)}
               </span>
               {progress.total > 0 && (
                 <Hint
@@ -83,7 +84,9 @@ export function didaColumns(opts: {
               )}
             </span>
             {task.content && (
-              <span className="truncate text-xs text-muted">{task.content}</span>
+              <span className="break-all line-clamp-2 text-xs text-muted">
+                {plainTaskText(task.content)}
+              </span>
             )}
             {/* 子项直接在列表上勾选：不必为了打一个勾打开抽屉 */}
             {task.items.length > 0 && onToggleItem && (

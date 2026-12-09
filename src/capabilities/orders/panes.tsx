@@ -339,19 +339,19 @@ export function OverviewPane({
           {/* 三格改成卡中卡：数值本身是主内容，标签只做注解；右栏窄时竖排避免截断 */}
           <div className="mt-4 grid grid-cols-3 gap-2 lg:grid-cols-1">
             <div className={INNER_CARD}>
-              <div className="text-[11px] text-muted">平均单笔</div>
+              <div className="text-xs text-muted">平均单笔</div>
               <div className="mt-1 truncate text-sm font-semibold tabular-nums text-fg">
                 {money(avg)}
               </div>
             </div>
             <div className={INNER_CARD}>
-              <div className="text-[11px] text-muted">退款中</div>
+              <div className="text-xs text-muted">退款中</div>
               <div className="mt-1 truncate text-sm font-semibold tabular-nums text-fg">
                 {money(breakdown.slices.find((slice) => slice.key === 'refunding')?.amount ?? 0)}
               </div>
             </div>
             <div className={INNER_CARD}>
-              <div className="text-[11px] text-muted">已关闭</div>
+              <div className="text-xs text-muted">已关闭</div>
               <div className="mt-1 truncate text-sm font-semibold tabular-nums text-fg">
                 {money(breakdown.slices.find((slice) => slice.key === 'closed')?.amount ?? 0)}
               </div>
@@ -499,8 +499,10 @@ export function TrendsPane({
 
 export function ComparePane({ matrix }: { matrix: PlatformStateRow[] }) {
   return (
-    <div className="flex flex-col gap-3">
-      <Card className={ACCOUNT_CARD}>
+    // 宽屏把「平台金额结构」与平台卡并排：三张卡竖排后内容更高，补掉原先下方大片空白。
+    // 1.4fr 给堆叠条留足宽度（1440 下左栏约 660px，条长约 400px，分段仍读得出）。
+    <div className="grid gap-3 xl:grid-cols-[1.4fr_1fr]">
+      <Card className={cn(ACCOUNT_CARD, 'self-start')}>
         <BlockHead title="平台金额结构" note="按金额降序 · 分段颜色 = 状态" />
         <div className="mt-3">
           {matrix.length ? (
@@ -510,7 +512,7 @@ export function ComparePane({ matrix }: { matrix: PlatformStateRow[] }) {
           )}
         </div>
       </Card>
-      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-1">
         {matrix.map((row) => {
           const denom = row.amounts[0] + row.amounts[2] + row.amounts[3];
           const rate = denom > 0 ? (row.amounts[2] + row.amounts[3]) / denom : 0;
@@ -518,9 +520,9 @@ export function ComparePane({ matrix }: { matrix: PlatformStateRow[] }) {
             <div key={row.id} className={INNER_CARD}>
               <div className="flex items-baseline justify-between gap-2">
                 <span className="truncate text-sm font-medium text-fg">{row.label}</span>
-                <span className="text-xs tabular-nums text-muted">{row.count} 单</span>
+                <span className="text-right text-xs tabular-nums text-muted">{row.count} 单</span>
               </div>
-              <div className="mt-3 text-xl font-semibold tabular-nums text-fg">
+              <div className="mt-3 text-right text-xl font-semibold tabular-nums text-fg">
                 {money(row.amount)}
               </div>
               <div className="mt-1.5 flex items-center gap-2">
@@ -530,7 +532,9 @@ export function ComparePane({ matrix }: { matrix: PlatformStateRow[] }) {
                     style={{ width: `${row.share * 100}%` }}
                   />
                 </span>
-                <span className="text-xs tabular-nums text-muted">{percent(row.share)}</span>
+                <span className="w-11 shrink-0 text-right text-xs tabular-nums text-muted">
+                  {percent(row.share)}
+                </span>
               </div>
               <div className="mt-4 flex items-center justify-between text-xs text-muted">
                 <span>

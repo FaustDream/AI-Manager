@@ -417,7 +417,16 @@ impl Service {
                 };
             }
         };
-        let task_flags = accounts::task_resolver::effective_all(&self.db).unwrap_or_default();
+        // 与 checkin 的两处同类：4 次 rusqlite 读属于阻塞活，不能压在 async worker 上。
+        let db = self.db.clone();
+        let task_flags = match crate::app::runtime::blocking(move || {
+            accounts::task_resolver::effective_all(&db)
+        })
+        .await
+        {
+            Ok(Ok(flags)) => flags,
+            _ => Default::default(),
+        };
         let db = self.db.clone();
         let prefs = blocking(move || store::all(&db)).await.unwrap_or_default();
         let targets: Vec<AccountView> = accounts

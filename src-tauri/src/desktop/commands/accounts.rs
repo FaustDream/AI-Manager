@@ -11,25 +11,50 @@ pub async fn account_list(
 ) -> std::result::Result<Vec<crate::app::accounts::AccountView>, String> {
     let db = state.db.clone();
     // 数据库调用必须在阻塞线程里跑，否则界面在等结果期间没有响应
-    let mut rows = crate::app::runtime::blocking(move || {
-        let mut rows = crate::app::accounts::repo::list(&db)?;
-        // 余额 / 今日已签 从库里补出来：重扫与重启都不会把它们冲掉（契约 21）
-        crate::app::checkin::store::hydrate(&db, &mut rows, &crate::app::clock::SystemClock);
-        // ZCode 的额度读数挂在账号行上：最近一次刷新的结果，没刷过就是空
-        crate::app::zcode::quota::decorate(&db, &mut rows);
-        Ok::<_, AppError>(rows)
-    })
-    .await
+    let mut rows: Vec<crate::app::accounts::AccountView> = crate::app::runtime::blocking(
+        move || -> std::result::Result<Vec<crate::app::accounts::AccountView>, AppError> {
+            let mut rows = crate::app::accounts::repo::list(&db)?;
+            // 余额 / 今日已签 从库里补出来：重扫与重启都不会把它们冲掉（契约 21）
+            crate::app::checkin::store::hydrate(&db, &mut rows, &crate::app::clock::SystemClock);
+            // ZCode 的额度读数挂在账号行上：最近一次刷新的结果，没刷过就是空
+            crate::app::zcode::quota::decorate(&db, &mut rows);
+            // 脱敏在出口做一次：前端不必各自实现，也就不会有人漏掉
+            for row in &mut rows {
+                row.name = row.display_name();
+            }
+            // 登录态按各平台自己声明的凭据形态算，界面只渲染结论。
+            // 复用已取到的 rows 算可切换集合：login_state::decorate 内部会再
+            // repo::list 一遍（账号列表的第二次全量扫描），这里直接用同一份 rows，
+            // 判据与 decorate 一致：current_iids + switchable_from + compute。
+            if !rows.is_empty() {
+                let current: std::collections::HashSet<String> =
+                    crate::app::accounts::switch::current_iids()
+                        .into_iter()
+                        .collect();
+                let switchable = crate::app::accounts::switch::switchable_from(&db, &rows)?;
+                let now = chrono::Local::now().timestamp_millis();
+                for row in &mut rows {
+                    let Some(provider) = crate::app::providers::for_iid(&row.iid) else {
+                        // 平台键不在登记表里（历史遗留行）：留 None，界面回落旧日期渲染
+                        continue;
+                    };
+                    row.login = Some(crate::app::accounts::login_state::compute(
+                        &provider.credential_shape(),
+                        row.has_secret,
+                        row.expires_at,
+                        row.last_fail_kind.as_deref(),
+                        current.contains(&row.iid),
+                        switchable.contains(&row.iid),
+                        now,
+                    ));
+                }
+            }
+            Ok(rows)
+            },
+        )
+        .await
     .map_err(|e| err_text(AppError::new(ErrorKind::Io, e.to_string())))?
     .map_err(err_text)?;
-    // 脱敏在出口做一次：前端不必各自实现，也就不会有人漏掉
-    for row in &mut rows {
-        row.name = row.display_name();
-    }
-    // 登录态按各平台自己声明的凭据形态算，界面只渲染结论
-    crate::app::accounts::login_state::decorate(state.db.clone(), &mut rows)
-        .await
-        .map_err(err_text)?;
     // CodeBuddy 落位：两端登录态整批只读一遍，再按 uid 对到国内版行上
     crate::app::accounts::decorate_codebuddy(state.sessions.roots(), &mut rows).await;
     Ok(rows)
@@ -70,9 +95,17 @@ pub async fn model_free_quota(
     let (_, cred) = crate::app::accounts::load_credential(state.db.clone(), &iid)
         .await
         .map_err(err_text)?;
-    let uid = cred.meta_str("uid").map(str::to_string).unwrap_or_default();
+    // uid 先转成 Option 再 move 进闭包：latest 内部对 None 与 Some("") 一视同仁，
+    // 都走「不按账号过滤」那条路，与原写法口径一致
+    let uid = cred.meta_str("uid").map(str::to_string);
     let roots = crate::app::clients::Roots::system();
-    crate::app::model_quota::latest(&roots, intl, Some(&uid)).map_err(err_text)
+    // 递归扫会话 jsonl 是纯盘活：放阻塞线程，别让界面在等结果期间变灰
+    crate::app::runtime::blocking(move || {
+        crate::app::model_quota::latest(&roots, intl, uid.as_deref())
+    })
+    .await
+    .map_err(|e| err_text(AppError::new(ErrorKind::Io, e.to_string())))?
+    .map_err(err_text)
 }
 
 /// 主动刷新：发一次最小对话，取服务端下发的实时额度（本地快照只作参考）。

@@ -387,7 +387,7 @@ export function CatalogPage() {
         {activeQ.data && <Pagination total={activeQ.data.total} page={activeQ.data.page} pageSize={activeQ.data.page_size} loading={activeQ.isFetching} onPage={setPage} onPageSize={(size) => { setPageSize(size); setPage(1); }} />}
       </>
     ))}
-    {tab === 'follow' && followView === 'mine' && <CatalogFollowView onOpen={setMediaKey} search={search} />}
+    {tab === 'follow' && followView === 'mine' && <CatalogFollowView onOpen={setMediaKey} search={search} onBrowseAll={() => changeFollowView('all')} onClearSearch={() => searchChanged('')} />}
     {tab === 'overview' && (overviewQ.isError ? <StateBlock kind="error" title="概览读取失败" detail={errMsg(overviewQ.error)} onRetry={() => void overviewQ.refetch()} /> : overviewQ.isLoading ? <SkeletonBlock rows={8} /> : overviewQ.data && <Overview data={overviewQ.data} onOpen={setMediaKey} />)}
     {tab === 'ingestion' && <CatalogSources />}
     <CatalogDetailDrawer mediaKey={mediaKey} onClose={() => setMediaKey(null)} />

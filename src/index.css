@@ -235,6 +235,11 @@ tr:focus-visible,
 [role="option"]:focus-visible {
   outline-offset: -2px;
 }
+/* 命令面板输入框：焦点指示改由内嵌 ring 承担，外面的 outline 会被 overflow-hidden 裁成细线，
+   留着反而形成双环。类选择器优先级高于上面的 :focus-visible，只在面板内生效。 */
+.palette-search:focus-visible {
+  outline: none;
+}
 
 /* ══ 入场 / 退场 ═════════════════════════════════════════════════════════ */
 @keyframes fade-up {
@@ -359,7 +364,9 @@ tr:focus-visible,
     background-color: color-mix(in oklab, var(--color-accent) 22%, transparent);
   }
 }
-tr.switch-pending > td {
+/* 账号卡片是 <li>，不是 <tr>：此前写成 tr.switch-pending > td，高光从未生效过。
+   > * 让整张卡（含子 div）一起参与动画，且只作用于直接子元素，避免嵌套重复。 */
+li.switch-pending > * {
   animation: switch-pending 1s var(--ease-std) infinite;
 }
 @keyframes switch-flash {
@@ -370,7 +377,7 @@ tr.switch-pending > td {
     background-color: color-mix(in oklab, var(--color-accent) 10%, transparent);
   }
 }
-tr.switch-flash > td {
+li.switch-flash > * {
   animation: switch-flash 900ms var(--ease-out);
 }
 

@@ -105,7 +105,7 @@ export function CommandPalette({ items, placeholder }: { items: PaletteItem[]; p
           ref={inputRef}
           value={query}
           placeholder={placeholder ?? '搜索页面或动作…（Esc 关闭）'}
-          className="h-12 w-full border-b border-line bg-transparent px-4 text-md outline-none placeholder:text-muted focus-visible:outline-none"
+          className="palette-search h-12 w-full border-b border-line bg-transparent px-4 text-md outline-none placeholder:text-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
           // combobox 语义（P2-18）：读屏据此报「组合框，已展开，当前第 N 项」。
           role="combobox"
           aria-expanded="true"
@@ -132,7 +132,7 @@ export function CommandPalette({ items, placeholder }: { items: PaletteItem[]; p
           id="aim-palette-list"
           role="listbox"
           aria-label="搜索结果"
-          className="max-h-[52vh] overflow-auto py-1"
+          className="max-h-[52vh] overflow-auto overscroll-contain py-1"
         >
           {filtered.length === 0 && (
             <p className="px-3 py-4 text-center text-xs text-muted">没有匹配的页面或动作。</p>
@@ -148,7 +148,7 @@ export function CommandPalette({ items, placeholder }: { items: PaletteItem[]; p
               tabIndex={-1}
               className={cn(
                 'flex h-10 w-full cursor-pointer items-center gap-3 px-4 text-left text-md transition-colors duration-[var(--dur-1)]',
-                position === index ? 'bg-bg text-fg' : 'hover:bg-hover',
+                position === index ? 'bg-accent-soft text-accent-strong' : 'hover:bg-hover',
               )}
               onMouseEnter={() => setIndex(position)}
               onClick={() => runAt(position)}

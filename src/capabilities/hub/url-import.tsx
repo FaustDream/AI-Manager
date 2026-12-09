@@ -6,7 +6,7 @@ import { Button, Input } from '@/components/ui';
 import { Dialog } from '@/components/ui/dialog';
 import { runCmd, useBusy } from '@/lib/cmd';
 import { toast } from '@/components/ui/toast';
-import { reportText } from './parts';
+import { reportSummary } from './report-summary';
 
 function UrlImportDialog({
   kind,
@@ -40,7 +40,11 @@ function UrlImportDialog({
       } else {
         const result = await runCmd('hub_mcp_import_url', { url: value, targets: targets ?? [] });
         if (result === undefined) return;
-        toast(`已下载并保存进分发库：${result.names.join('、')}\n${reportText(result.report.steps)}`);
+        const summary = reportSummary(result.report.steps, {
+          success: '写入成功',
+          action: '写入',
+        });
+        toast(`已下载并保存进分发库：${result.names.join('、')}；${summary}`);
       }
       setUrl('');
       await qc.invalidateQueries({ queryKey: ['hub'] });
@@ -129,9 +133,11 @@ export function McpLocalDialog({
       if (!value) return;
       const result = await runCmd('hub_mcp_import_local', { path: value, targets });
       if (result === undefined) return;
-      toast(
-        `已导入本地文件：${result.names.join('、')}\n${reportText(result.report.steps)}`,
-      );
+      const summary = reportSummary(result.report.steps, {
+        success: '写入成功',
+        action: '写入',
+      });
+      toast(`已导入本地文件：${result.names.join('、')}；${summary}`);
       setPath('');
       await qc.invalidateQueries({ queryKey: ['hub'] });
       onClose();

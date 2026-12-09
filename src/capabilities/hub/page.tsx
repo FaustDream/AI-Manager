@@ -1,7 +1,8 @@
 // 技能与 MCP 分发：一页两个视图（技能 / MCP），都以卡片网格展示分发库条目。
 // 链接导入 / 手动导入进库，部署写本机所有目标；不再展示「软件自带」区块。
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { PaneCard, ItemCard, ItemGrid, PlatformTags, reportText } from './parts';
+import { PaneCard, ItemCard, ItemGrid, PlatformTags } from './parts';
+import { reportSummary } from './report-summary';
 import { ManualSkillDialog } from './manual-import';
 import { SkillUrlDialog, McpUrlDialog, McpLocalDialog } from './url-import';
 import { confirmAction } from '@/components/ui/confirm';
@@ -117,7 +118,7 @@ export default function HubPage() {
       const name = deployName!;
       const report = await runCmd('hub_skill_deploy', { name, targets: allKeys });
       if (report === undefined) return;
-      toast(reportText(report.steps) || '没有可写的软件');
+      toast(reportSummary(report.steps));
       setDeployName(null);
       refresh();
     });
@@ -127,7 +128,8 @@ export default function HubPage() {
       if (!mcpText.trim()) return;
       const r = await runCmd('hub_mcp_import', { text: mcpText, targets: mcpKeys });
       if (r === undefined) return;
-      toast(`写入 ${r.names.join('、')}\n${reportText(r.report.steps)}`);
+      const summary = reportSummary(r.report.steps, { success: '写入成功', action: '写入' });
+      toast(`${r.names.join('、')}：${summary}`);
       setMcpOpen(false);
       setMcpText('');
       refresh();
@@ -138,7 +140,7 @@ export default function HubPage() {
       const name = mcpDeployName!;
       const report = await runCmd('hub_mcp_deploy', { name, targets: mcpKeys });
       if (report === undefined) return;
-      toast(reportText(report.steps) || '没有可写的软件');
+      toast(reportSummary(report.steps));
       setMcpDeployName(null);
       refresh();
     });
@@ -149,13 +151,8 @@ export default function HubPage() {
     runBusy('deploy-all', async () => {
       const report = await runCmd('hub_skill_deploy_many', { names, targets: allKeys });
       if (report === undefined) return;
-      // 单条失败不中断整批：按 steps.ok 汇总，失败原因由 reportText 逐条带出。
-      const failed = report.steps.filter((s) => !s.ok).length;
-      toast(
-        failed > 0
-          ? `${report.steps.length - failed} 项成功，${failed} 项失败\n${reportText(report.steps)}`
-          : reportText(report.steps) || '没有可写的软件',
-      );
+      // 单条失败不中断整批：汇总只回一句，失败清单由 reportSummary 去重收口。
+      toast(reportSummary(report.steps, { success: `${names.length} 个技能部署成功` }));
       refresh();
     });
 
@@ -163,12 +160,7 @@ export default function HubPage() {
     runBusy('mcp-deploy-all', async () => {
       const report = await runCmd('hub_mcp_deploy_many', { names, targets: mcpKeys });
       if (report === undefined) return;
-      const failed = report.steps.filter((s) => !s.ok).length;
-      toast(
-        failed > 0
-          ? `${report.steps.length - failed} 项成功，${failed} 项失败\n${reportText(report.steps)}`
-          : reportText(report.steps) || '没有可写的软件',
-      );
+      toast(reportSummary(report.steps, { success: `${names.length} 条 MCP 部署成功` }));
       refresh();
     });
 
@@ -184,7 +176,7 @@ export default function HubPage() {
     runBusy(`delete:${name}`, async () => {
       const report = await runCmd('hub_skill_delete', { name });
       if (report === undefined) return;
-      toast(reportText(report.steps) || '已删除');
+      toast(reportSummary(report.steps, { success: '已删除', action: '删除', empty: '已删除' }));
       refresh();
     });
 
@@ -211,7 +203,7 @@ export default function HubPage() {
     runBusy(`mcp-delete:${name}`, async () => {
       const report = await runCmd('hub_mcp_delete', { name });
       if (report === undefined) return;
-      toast(reportText(report.steps) || '已删除');
+      toast(reportSummary(report.steps, { success: '已删除', action: '删除', empty: '已删除' }));
       refresh();
     });
 
